@@ -2,11 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { Chess, type Square } from 'chess.js';
 import { Eye, EyeOff } from 'lucide-react';
 import type { DrawShape } from 'chessground/draw';
+import type { Key } from 'chessground/types';
 import { ChessBoard } from '../components/ChessBoard';
 import { SwipeNextPill, SwipeVerdictRail } from '../components/GestureControls';
+import { InteractiveLinePlayer } from '../components/InteractiveLinePlayer';
 import { BAIT_DRILLS, CORE_CORPUS } from '../data/tacticsCorpus';
 import { updateCalibration, updateSkillDna } from '../db/database';
-import { applyUciMove, computeBoardPhysics, moveToUci, pvUciToSan, uciToSan, withFlippedTurn } from '../engine/physics';
+import { applyUciMove, computeBoardPhysics, moveToUci, uciToSan, withFlippedTurn } from '../engine/physics';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { stockfish, winProbForColor } from '../engine/stockfish';
 import { useSwipe } from '../hooks/useGestures';
@@ -23,6 +25,7 @@ interface VizChallenge {
   startFen: string;
   orientation: Color;
   sanList: string[];
+  pvUci: string[];
   targetSquares: Square[];
   prompt: string;
   finalFen: string;
@@ -64,6 +67,7 @@ async function buildVizChallenge(targetPlyDepth: number): Promise<VizChallenge> 
   const orientation = chess.turn() as Color;
   const sim = new Chess(chosen.fen);
   const sanList: string[] = [];
+  const pvUci: string[] = [];
   let lastMovedType: 'p' | 'n' | 'b' | 'r' | 'q' | 'k' = 'q';
   let lastMovedColor: Color = orientation;
 
@@ -87,6 +91,7 @@ async function buildVizChallenge(targetPlyDepth: number): Promise<VizChallenge> 
     const mv = applyUciMove(sim, uci);
     if (!mv) break;
     sanList.push(mv.san);
+    pvUci.push(moveToUci(mv));
     lastMovedType = mv.piece;
     lastMovedColor = mv.color;
   }
@@ -99,6 +104,7 @@ async function buildVizChallenge(targetPlyDepth: number): Promise<VizChallenge> 
       startFen: chosen.fen,
       orientation,
       sanList,
+      pvUci,
       targetSquares: allHanging,
       prompt: 'Tap any undefended piece after these moves',
       finalFen: sim.fen(),
@@ -113,6 +119,7 @@ async function buildVizChallenge(targetPlyDepth: number): Promise<VizChallenge> 
       startFen: chosen.fen,
       orientation,
       sanList,
+      pvUci,
       targetSquares: matching,
       prompt: `Where is ${matching.length > 1 ? 'a' : 'the'} ${colorLabel} ${pieceLabel} after these moves?`,
       finalFen: sim.fen(),
@@ -124,6 +131,7 @@ async function buildVizChallenge(targetPlyDepth: number): Promise<VizChallenge> 
     startFen: chosen.fen,
     orientation,
     sanList,
+    pvUci,
     targetSquares: oppKing,
     prompt: `Where is their King after these moves?`,
     finalFen: sim.fen(),
@@ -182,6 +190,9 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
   const [viz, setViz] = useState<VizChallenge | null>(null);
   const [vizLoading, setVizLoading] = useState(false);
   const [vizRevealed, setVizRevealed] = useState(false);
+  const [vizReplayFen, setVizReplayFen] = useState<string | null>(null);
+  const [vizLastMove, setVizLastMove] = useState<[Key, Key] | undefined>(undefined);
+  const [vizReplayShapes, setVizReplayShapes] = useState<DrawShape[]>([]);
   const [vizStatus, setVizStatus] = useState<string | null>(null);
   const [vizStreak, setVizStreak] = useState(0);
 
@@ -201,6 +212,8 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
   const bait: BaitDrillItem = shuffledBaits[baitIdx % shuffledBaits.length];
   const [baitPhase, setBaitPhase] = useState<'VERDICT' | 'PROVE_REFUTE' | 'DONE'>('VERDICT');
   const [baitFen, setBaitFen] = useState(bait.fen);
+  const [baitLastMove, setBaitLastMove] = useState<[Key, Key] | undefined>(undefined);
+  const [baitReplayShapes, setBaitReplayShapes] = useState<DrawShape[]>([]);
   const [baitRefuteStep, setBaitRefuteStep] = useState(0);
   const [baitWrongCount, setBaitWrongCount] = useState(0);
   const [baitTimeLeft, setBaitTimeLeft] = useState(profile.calibration.baitSeconds);
@@ -209,6 +222,9 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
   const loadNextViz = async (depth: number) => {
     setVizLoading(true);
     setVizRevealed(false);
+    setVizReplayFen(null);
+    setVizLastMove(undefined);
+    setVizReplayShapes([]);
     setVizStatus(null);
     try {
       const next = await buildVizChallenge(depth);
@@ -385,6 +401,8 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
     setBaitIdx(idx);
     setBaitPhase('VERDICT');
     setBaitFen(next.fen);
+    setBaitLastMove(undefined);
+    setBaitReplayShapes([]);
     setBaitRefuteStep(0);
     setBaitWrongCount(0);
     setBaitTimeLeft(profile.calibration.baitSeconds);
@@ -432,9 +450,7 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
       await updateSkillDna('baitResistance', -6, false, 'Hope Chess');
       if (nextWrong >= 2) {
         setBaitPhase('DONE');
-        setBaitStatus(
-          `Out of tries · Punish with ${pvUciToSan(baitFen, bait.refutationPvUci.slice(baitRefuteStep))}`
-        );
+        setBaitStatus('Out of tries · Step through how to punish it below.');
       } else {
         setBaitStatus(`${mv.san} is wrong (1 try left)`);
       }
@@ -570,11 +586,13 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
         <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
           <div className="flex flex-col items-center">
             <ChessBoard
-              fen={vizRevealed ? viz.finalFen : viz.startFen}
+              fen={vizRevealed ? (vizReplayFen ?? viz.finalFen) : viz.startFen}
               orientation={viz.orientation}
               mode={vizRevealed ? 'viewOnly' : 'selectSquare'}
               fogMode={vizRevealed ? 'none' : profile.calibration.vizFogMode}
-              highlightedSquares={vizRevealed ? viz.targetSquares : []}
+              lastMove={vizRevealed ? vizLastMove : undefined}
+              shapes={vizRevealed ? vizReplayShapes : []}
+              highlightedSquares={vizRevealed && (!vizReplayFen || vizReplayFen === viz.finalFen) ? viz.targetSquares : []}
               onSquareClick={handleVizSquareClick}
               sizeClass="w-full max-w-[540px]"
             />
@@ -593,17 +611,32 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
                 <span className="font-mono text-xs text-[#8a7a67]">{vizStreak}/2</span>
               </div>
 
-              <div className="flex flex-wrap gap-2">
-                {viz.sanList.map((san, idx) => (
-                  <span
-                    key={idx}
-                    className="salon-inset rounded-sm px-3 py-1.5 font-mono text-sm font-medium text-[#f4ead8]"
-                  >
-                    <span className="mr-1.5 text-[#8a7a67]">{idx + 1}.</span>
-                    {san}
-                  </span>
-                ))}
-              </div>
+              {!vizRevealed ? (
+                <div className="flex flex-wrap gap-2">
+                  {viz.sanList.map((san, idx) => (
+                    <span
+                      key={idx}
+                      className="salon-inset rounded-sm px-3 py-1.5 font-mono text-sm font-medium text-[#f4ead8]"
+                    >
+                      <span className="mr-1.5 text-[#8a7a67]">{idx + 1}.</span>
+                      {san}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <InteractiveLinePlayer
+                  baseFen={viz.startFen}
+                  pvUci={viz.pvUci}
+                  initialStep={viz.pvUci.length}
+                  label="Step through the moves live"
+                  tone="brass"
+                  onStepChange={(step) => {
+                    setVizReplayFen(step.fen);
+                    setVizLastMove(step.lastMove);
+                    setVizReplayShapes(step.nextArrow ? [step.nextArrow] : []);
+                  }}
+                />
+              )}
 
               {vizStatus && (
                 <div
@@ -709,7 +742,8 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
               fen={baitFen}
               orientation={new Chess(bait.fen).turn() as Color}
               mode={baitPhase === 'PROVE_REFUTE' ? 'play' : 'viewOnly'}
-              shapes={baitArrow}
+              lastMove={baitPhase === 'DONE' ? baitLastMove : undefined}
+              shapes={baitPhase === 'VERDICT' ? baitArrow : baitPhase === 'DONE' ? baitReplayShapes : []}
               onMove={handleBaitRefuteMove}
               sizeClass="w-full max-w-[540px]"
             />
@@ -749,6 +783,21 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
                 >
                   {baitStatus}
                 </div>
+              )}
+
+              {baitPhase === 'DONE' && (
+                <InteractiveLinePlayer
+                  baseFen={bait.fen}
+                  pvUci={bait.isSound ? bait.refutationPvUci : [bait.temptingUci, ...bait.refutationPvUci]}
+                  initialStep={bait.isSound ? 1 : 2}
+                  label={bait.isSound ? 'Why it works — step live' : 'How to punish it — step live'}
+                  tone={bait.isSound ? 'good' : 'danger'}
+                  onStepChange={(step) => {
+                    setBaitFen(step.fen);
+                    setBaitLastMove(step.lastMove);
+                    setBaitReplayShapes(step.nextArrow ? [step.nextArrow] : []);
+                  }}
+                />
               )}
             </div>
 

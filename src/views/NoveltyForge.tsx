@@ -3,8 +3,9 @@ import { Chess } from 'chess.js';
 import { Bookmark, Dices, RotateCcw, Swords } from 'lucide-react';
 import type { Key } from 'chessground/types';
 import { ChessBoard } from '../components/ChessBoard';
+import { InteractiveLinePlayer, type ReplayStep } from '../components/InteractiveLinePlayer';
 import { db, updateSkillDna } from '../db/database';
-import { applyUciMove, computeBoardPhysics, moveToUci, pvUciToSan } from '../engine/physics';
+import { applyUciMove, computeBoardPhysics, moveToUci } from '../engine/physics';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { scoreCpForColor, stockfish } from '../engine/stockfish';
 import type { Color, NoveltyRecord, NoveltyTelemetry } from '../types';
@@ -59,6 +60,8 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
   const [verdict, setVerdict] = useState<NoveltyRecord['soundnessVerdict']>('SOUND');
   const [evalCp, setEvalCp] = useState<number>(20);
   const [refutationPv, setRefutationPv] = useState<string[]>([]);
+  const [previewStep, setPreviewStep] = useState<ReplayStep | null>(null);
+  const [previewResetKey, setPreviewResetKey] = useState(0);
   const [telemetry, setTelemetry] = useState<NoveltyTelemetry>({
     tempoEfficiency: 100,
     mobilityDelta: 0,
@@ -150,6 +153,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
     setMovesUci(nextUcis);
     setMovesSan(nextSans);
     setLastMove([from as Key, to as Key]);
+    setPreviewStep(null);
     setSavedNotice(null);
 
     if (sparMode && !chess.isGameOver() && chess.turn() !== userColor) {
@@ -184,6 +188,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
     setMovesSan([]);
     setLastMove(undefined);
     setRefutationPv([]);
+    setPreviewStep(null);
     setEvalCp(20);
     setVerdict('SOUND');
     setSavedNotice(null);
@@ -304,14 +309,31 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
         <div className="flex flex-col items-center">
           <ChessBoard
-            fen={fen}
+            fen={previewStep ? previewStep.fen : fen}
             orientation={userColor}
-            mode="play"
+            mode={previewStep ? 'viewOnly' : 'play'}
             interactiveColor={sparMode ? userColor : 'both'}
-            lastMove={lastMove}
+            lastMove={previewStep ? previewStep.lastMove : lastMove}
+            shapes={previewStep?.nextArrow ? [previewStep.nextArrow] : []}
             onMove={handleMove}
             sizeClass="w-full max-w-[540px]"
           />
+          {previewStep && (
+            <div className="mt-2 flex w-full max-w-[540px] items-center justify-between rounded-sm border border-[#a6342f]/40 bg-[#a6342f]/15 px-3 py-1.5 text-xs text-[#e58982]">
+              <span>Previewing punishment (step {previewStep.index})</span>
+              <button
+                type="button"
+                onClick={() => {
+                  sfx.play('toggle');
+                  setPreviewStep(null);
+                  setPreviewResetKey((k) => k + 1);
+                }}
+                className="font-semibold text-[#f4ead8] underline decoration-[#c8a15a]/50 hover:text-[#dfbe7a] cursor-pointer"
+              >
+                Back to live board
+              </button>
+            </div>
+          )}
           {movesSan.length > 0 && (
             <div className="mt-2.5 w-full max-w-[540px] truncate font-mono text-xs text-[#9e8f7b]">
               {movesSan.join(' ')}
@@ -355,9 +377,15 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
           </div>
 
           {refutationPv.length > 0 && (
-            <div className="rounded-sm border border-[#a6342f]/40 bg-[#a6342f]/15 px-3 py-2 font-mono text-xs text-[#e58982]">
-              Punished by: {pvUciToSan(fen, refutationPv)}
-            </div>
+            <InteractiveLinePlayer
+              key={previewResetKey}
+              baseFen={fen}
+              pvUci={refutationPv}
+              initialStep={0}
+              label="How they punish you — step live"
+              tone="danger"
+              onStepChange={(step) => setPreviewStep(step.index === 0 ? null : step)}
+            />
           )}
 
           <div className="flex gap-2">
@@ -405,6 +433,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
                       setVerdict(n.soundnessVerdict);
                       setTelemetry(n.telemetry);
                       setRefutationPv(n.refutationPv ?? []);
+                      setPreviewStep(null);
                     }}
                     className="flex w-full items-center justify-between rounded-xs px-2.5 py-2 text-left text-xs text-[#d4c4ac] transition hover:bg-[#241c16] cursor-pointer"
                   >

@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
-import { Check, Crosshair, Lightbulb } from 'lucide-react';
+import { Crosshair, Lightbulb } from 'lucide-react';
+import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
 import { ChessBoard } from '../components/ChessBoard';
 import { HoldButton, SwipeNextPill } from '../components/GestureControls';
+import { InteractiveLinePlayer } from '../components/InteractiveLinePlayer';
 import { db, recordFailureModeTag, updateSkillDna } from '../db/database';
 import { queueMomentToFsrs } from '../engine/fsrsManager';
-import { applyUciMove, moveToUci, pvUciToSan } from '../engine/physics';
+import { applyUciMove, moveToUci } from '../engine/physics';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { stockfish, winProbForColor } from '../engine/stockfish';
 import { useSwipe } from '../hooks/useGestures';
@@ -91,6 +93,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
 
   const [fen, setFen] = useState<string>(current?.fen ?? new Chess().fen());
   const [lastMove, setLastMove] = useState<[Key, Key] | undefined>(undefined);
+  const [replayShapes, setReplayShapes] = useState<DrawShape[]>([]);
   const [activePv, setActivePv] = useState<string[]>(current?.bestPvUci ?? []);
   const [pvStep, setPvStep] = useState(0);
   const [pliesProved, setPliesProved] = useState(0);
@@ -112,15 +115,11 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   const [secondsLeft, setSecondsLeft] = useState(timeLimit);
   const flaggedRef = useRef(false);
 
-  const bestSanLine = useMemo(
-    () => (current ? pvUciToSan(current.fen, current.bestPvUci) : ''),
-    [current?.id, current?.fen, current?.bestPvUci]
-  );
-
   useEffect(() => {
     if (!current) return;
     setFen(current.fen);
     setLastMove(undefined);
+    setReplayShapes([]);
     setActivePv(current.bestPvUci);
     setPvStep(0);
     setPliesProved(0);
@@ -160,9 +159,9 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
 
     if (reason === 'time') {
       sfx.play('wrong');
-      setFeedback({ type: 'error', text: `Time up · Best: ${bestSanLine}` });
+      setFeedback({ type: 'error', text: 'Time up · Step through the best moves below.' });
     } else if (reason === 'strikes') {
-      setFeedback({ type: 'error', text: `Out of tries · Best: ${bestSanLine}` });
+      setFeedback({ type: 'error', text: 'Out of tries · Step through the best moves below.' });
     }
 
     await db.moments.update(current.id, {
@@ -211,6 +210,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setPliesProved(0);
     setSteelmanPliesDone(0);
     setLastMove(undefined);
+    setReplayShapes([]);
     setFeedback(null);
   };
 
@@ -472,6 +472,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             mode={!diagnosticDone && !solvedState ? 'selectSquare' : solvedState ? 'viewOnly' : 'play'}
             interactiveColor={current.sideToPlay}
             lastMove={lastMove}
+            shapes={solvedState ? replayShapes : []}
             highlightedSquares={diagnosticSolvedByClick ? confirmedDiagSquares : []}
             onSquareClick={handleDiagnosticClick}
             onMove={handleUserMove}
@@ -567,7 +568,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                     setHintsUsed(2);
                     setFeedback({
                       type: 'info',
-                      text: `Best: ${bestSanLine}`,
+                      text: 'Answer shown — step through the moves live on the board.',
                     });
                     await finalizeSolve(true, 'reveal');
                   }}
@@ -577,21 +578,26 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
 
             {solvedState && (
               <div className="space-y-4">
-                <div className="salon-inset rounded-sm p-3.5">
-                  <div
-                    className={`flex items-center gap-1.5 font-mono text-xs font-semibold ${
-                      failedOutcome ? 'text-[#e58982]' : 'text-[#88c29d]'
-                    }`}
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    {bestSanLine}
-                  </div>
-                  <ul className="mt-2 space-y-1 text-xs text-[#b7a690]">
+                <InteractiveLinePlayer
+                  baseFen={current.fen}
+                  pvUci={current.bestPvUci}
+                  initialStep={failedOutcome ? 1 : current.bestPvUci.length}
+                  label={failedOutcome ? 'Best moves — tap or use arrows' : 'Winning line — replay live'}
+                  tone={failedOutcome ? 'danger' : 'good'}
+                  onStepChange={(step) => {
+                    setFen(step.fen);
+                    setLastMove(step.lastMove);
+                    setReplayShapes(step.nextArrow ? [step.nextArrow] : []);
+                  }}
+                />
+
+                {(current.causalAnalysis?.causalBreakdown ?? []).length > 0 && (
+                  <ul className="salon-inset space-y-1 rounded-sm p-3 text-xs text-[#b7a690]">
                     {(current.causalAnalysis?.causalBreakdown ?? []).map((line, i) => (
                       <li key={i}>{line}</li>
                     ))}
                   </ul>
-                </div>
+                )}
 
                 <div>
                   <div className="mb-1.5 text-[11px] text-[#8a7a67]">Why did you miss it?</div>

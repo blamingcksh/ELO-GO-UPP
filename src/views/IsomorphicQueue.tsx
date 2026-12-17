@@ -1,16 +1,18 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import { Check, Layers } from 'lucide-react';
+import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
 import { ChessBoard } from '../components/ChessBoard';
 import { HoldButton, SwipeNextPill } from '../components/GestureControls';
+import { InteractiveLinePlayer } from '../components/InteractiveLinePlayer';
 import { updateSkillDna } from '../db/database';
 import {
   gradeAndAdvanceCard,
   resolveReviewDrill,
   type ResolvedFsrsDrill,
 } from '../engine/fsrsManager';
-import { applyUciMove, moveToUci, pvUciToSan } from '../engine/physics';
+import { applyUciMove, moveToUci } from '../engine/physics';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { stockfish, winProbForColor } from '../engine/stockfish';
 import { useSwipe } from '../hooks/useGestures';
@@ -53,6 +55,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   const [fen, setFen] = useState<string>(new Chess().fen());
   const [orientation, setOrientation] = useState<Color>('w');
   const [lastMove, setLastMove] = useState<[Key, Key] | undefined>(undefined);
+  const [replayShapes, setReplayShapes] = useState<DrawShape[]>([]);
   const [activePv, setActivePv] = useState<string[]>([]);
   const [pvStep, setPvStep] = useState(0);
   const [pliesProved, setPliesProved] = useState(0);
@@ -63,11 +66,6 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(TIME_LIMIT);
   const finishedRef = useRef(false);
-
-  const sanLine = useMemo(
-    () => (drill ? pvUciToSan(drill.fen, drill.pvUci) : ''),
-    [drill?.fen, drill?.pvUci]
-  );
 
   useEffect(() => {
     let cancelled = false;
@@ -81,6 +79,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       setFen(resolved.fen);
       setOrientation(new Chess(resolved.fen).turn() as Color);
       setLastMove(undefined);
+      setReplayShapes([]);
       setActivePv(resolved.pvUci);
       setPvStep(0);
       setPliesProved(0);
@@ -116,9 +115,9 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
 
     if (reason === 'time') {
       sfx.play('wrong');
-      setFeedback(`Time up · Best: ${sanLine}`);
+      setFeedback('Time up · Step through the best moves below.');
     } else if (reason === 'strikes') {
-      setFeedback(`Out of tries · Best: ${sanLine}`);
+      setFeedback('Out of tries · Step through the best moves below.');
     }
 
     const timeTaken = TIME_LIMIT - secondsLeft;
@@ -342,6 +341,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
             mode={solved ? 'viewOnly' : 'play'}
             interactiveColor={orientation}
             lastMove={lastMove}
+            shapes={solved ? replayShapes : []}
             onMove={handleMove}
             sizeClass="w-full max-w-[540px]"
           />
@@ -374,11 +374,19 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
               </div>
             )}
 
-            {solved && gradeLabel && (
-              <div className="rounded-sm border border-[#4c8662]/40 bg-[#4c8662]/12 p-3.5">
-                <div className="text-xs font-semibold text-[#88c29d]">{gradeLabel}</div>
-                <div className="mt-1 font-mono text-xs text-[#b7a690]">{sanLine}</div>
-              </div>
+            {solved && (
+              <InteractiveLinePlayer
+                baseFen={drill.fen}
+                pvUci={drill.pvUci}
+                initialStep={wrongCount > 0 || secondsLeft === 0 ? 1 : drill.pvUci.length}
+                label={gradeLabel ?? 'Best moves — step live'}
+                tone={wrongCount >= MAX_STRIKES || secondsLeft === 0 ? 'danger' : 'good'}
+                onStepChange={(step) => {
+                  setFen(step.fen);
+                  setLastMove(step.lastMove);
+                  setReplayShapes(step.nextArrow ? [step.nextArrow] : []);
+                }}
+              />
             )}
 
             {!solved && (
@@ -387,7 +395,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
                   label="Hold for answer"
                   onConfirm={async () => {
                     setWrongCount(MAX_STRIKES);
-                    setFeedback(`Best: ${sanLine}`);
+                    setFeedback('Answer shown — step through the moves live on the board.');
                     await finishCard(2, true, 'reveal');
                   }}
                 />
