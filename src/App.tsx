@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Brain,
   Crosshair,
-  Flame,
   Home,
   Layers,
   Sparkles,
@@ -111,7 +110,11 @@ export function App() {
         <div>
           <div className="mb-8 border-b border-[#c8a15a]/15 px-2.5 pb-4">
             <div className="flex items-center gap-2.5">
-              <Flame className="h-4 w-4 text-[#c8a15a]" />
+              <img
+                src={`${import.meta.env.BASE_URL}icon-192.png`}
+                alt="ELO GO UPP"
+                className="h-7 w-7 rounded-sm border border-[#c8a15a]/35 object-cover shadow-sm"
+              />
               <span className="font-serif text-lg font-semibold tracking-wide text-[#f4ead8]">
                 ELO GO UPP
               </span>
