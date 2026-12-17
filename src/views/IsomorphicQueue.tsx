@@ -11,6 +11,7 @@ import {
   type ResolvedFsrsDrill,
 } from '../engine/fsrsManager';
 import { applyUciMove, moveToUci } from '../engine/physics';
+import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { stockfish, winProbForColor } from '../engine/stockfish';
 import { useSwipe } from '../hooks/useGestures';
 import type { Color, FsrsCardRecord } from '../types';
@@ -83,7 +84,15 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   useEffect(() => {
     if (!activeCard || solved) return;
     const id = window.setInterval(() => {
-      setSecondsLeft((s) => (s <= 1 ? 0 : s - 1));
+      setSecondsLeft((s) => {
+        if (s <= 1) {
+          sfx.play('wrong');
+          return 0;
+        }
+        const next = s - 1;
+        if (next <= 5) sfx.play('tick');
+        return next;
+      });
     }, 1000);
     return () => window.clearInterval(id);
   }, [activeCard?.id, solved]);
@@ -121,6 +130,9 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       3: 'Good',
       4: 'Easy',
     };
+    if (!revealed) {
+      sfx.play('solve');
+    }
     setGradeLabel(`${ratingNames[rating] ?? 'Graded'} · ${updated.stage}`);
     await updateSkillDna(
       'isomorphicTransfer',
@@ -160,11 +172,13 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
     }
 
     if (!accepted) {
+      sfx.play('wrong');
       setWrongCount((w) => w + 1);
       setFeedback(`${mv.san} misses the pattern`);
       return;
     }
 
+    playChessMoveSound(mv, chess.inCheck());
     setFen(fenAfterUser);
     setLastMove([from as Key, to as Key]);
     setFeedback(null);
@@ -190,7 +204,9 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       }
     }
 
-    if (oppUci && applyUciMove(chess, oppUci)) {
+    const oppMv = oppUci ? applyUciMove(chess, oppUci) : null;
+    if (oppUci && oppMv) {
+      window.setTimeout(() => playChessMoveSound(oppMv, chess.inCheck()), 110);
       setFen(chess.fen());
       setLastMove([oppUci.slice(0, 2) as Key, oppUci.slice(2, 4) as Key]);
       if (chess.isGameOver() || (nextBranchPv !== null && nextBranchPv.length === 0)) {

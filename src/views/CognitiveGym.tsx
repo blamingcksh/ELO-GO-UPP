@@ -7,6 +7,7 @@ import { SwipeNextPill, SwipeVerdictRail } from '../components/GestureControls';
 import { BAIT_DRILLS, CORE_CORPUS } from '../data/tacticsCorpus';
 import { updateCalibration, updateSkillDna } from '../db/database';
 import { applyUciMove, computeBoardPhysics, moveToUci, withFlippedTurn } from '../engine/physics';
+import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { stockfish, winProbForColor } from '../engine/stockfish';
 import { useSwipe } from '../hooks/useGestures';
 import type { BaitDrillItem, Color, SkillProfileRecord } from '../types';
@@ -241,11 +242,16 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
     const id = window.setInterval(() => {
       setRadarTimeLeft((t) => {
         if (t <= 0.2) {
+          sfx.play('wrong');
           setRadarDone(true);
           setRadarStatus(`Out of time · ${radar.targetSquares.join(', ')}`);
           return 0;
         }
-        return Math.max(0, Math.round((t - 0.2) * 10) / 10);
+        const next = Math.max(0, Math.round((t - 0.2) * 10) / 10);
+        if (next <= 2.0 && Math.abs(next - Math.round(next)) < 0.05) {
+          sfx.play('tick');
+        }
+        return next;
       });
     }, 200);
     return () => window.clearInterval(id);
@@ -256,17 +262,21 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
     const id = window.setInterval(() => {
       setBaitTimeLeft((t) => {
         if (t <= 1) {
+          sfx.play('wrong');
           setBaitPhase('DONE');
           setBaitStatus(bait.explanation);
           return 0;
         }
-        return t - 1;
+        const next = t - 1;
+        if (next <= 3) sfx.play('tick');
+        return next;
       });
     }, 1000);
     return () => window.clearInterval(id);
   }, [mode, baitPhase, bait.id]);
 
   const cycleFog = async () => {
+    sfx.play('toggle');
     const order: Array<'ghost' | 'blind' | 'none'> = ['ghost', 'blind', 'none'];
     const idx = order.indexOf(profile.calibration.vizFogMode);
     await updateCalibration({ vizFogMode: order[(idx + 1) % order.length] });
@@ -278,6 +288,7 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
     setVizRevealed(true);
     const hit = viz.targetSquares.includes(sq as Square);
     if (hit) {
+      sfx.play('solve');
       const nextStreak = vizStreak + 1;
       setVizStreak(nextStreak);
       setVizStatus(`Exact · ${sq}`);
@@ -287,6 +298,7 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
       }
       await updateSkillDna('plyDepth', 20, true);
     } else {
+      sfx.play('wrong');
       setVizStreak(0);
       setVizStatus(`Drift · expected ${viz.targetSquares.join(', ')}`);
       if (profile.calibration.vizPlyDepth > 3) {
@@ -302,6 +314,7 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
     if (radarClicks.includes(sq)) return;
 
     if (!radar.targetSquares.includes(sq)) {
+      sfx.play('wrong');
       setRadarDone(true);
       setRadarStatus(`Miss · ${radar.targetSquares.join(', ')}`);
       await updateSkillDna('blunderRadar', -10, false, 'Tunnel Vision');
@@ -312,12 +325,15 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
     const next = [...radarClicks, sq];
     setRadarClicks(next);
     if (next.length >= radar.targetSquares.length) {
+      sfx.play('solve');
       setRadarDone(true);
       setRadarStatus(`Clear · ${(profile.calibration.radarSeconds - radarTimeLeft).toFixed(1)}s`);
       const nextSec = Math.max(2.5, Math.round((profile.calibration.radarSeconds - 0.5) * 10) / 10);
       await updateCalibration({ radarSeconds: nextSec });
       await updateSkillDna('blunderRadar', 18, true);
       await onRefreshData();
+    } else {
+      sfx.play('toggle');
     }
   };
 
@@ -344,9 +360,12 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
 
     setRadarDone(true);
     if (accepted) {
+      playChessMoveSound(mv, chess.inCheck());
+      window.setTimeout(() => sfx.play('solve'), 120);
       setRadarStatus(`Spotted · ${mv.san}`);
       await updateSkillDna('prophylaxis', 20, true);
     } else {
+      sfx.play('wrong');
       setRadarStatus(`Missed · ${radar.killerUci}`);
       await updateSkillDna('prophylaxis', -10, false, 'Tunnel Vision');
     }
@@ -375,18 +394,21 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
     if (claimSound === bait.isSound) {
       if (!bait.isSound) {
         const sim = new Chess(bait.fen);
-        applyUciMove(sim, bait.temptingUci);
+        const temptMv = applyUciMove(sim, bait.temptingUci);
+        if (temptMv) playChessMoveSound(temptMv, sim.inCheck());
         setBaitFen(sim.fen());
         setBaitRefuteStep(0);
         setBaitPhase('PROVE_REFUTE');
         setBaitStatus('Now refute it on the board');
       } else {
+        sfx.play('solve');
         setBaitPhase('DONE');
         setBaitStatus(`Sound · ${bait.explanation}`);
         await updateSkillDna('baitResistance', 18, true);
         await onRefreshData();
       }
     } else {
+      sfx.play('wrong');
       setBaitPhase('DONE');
       setBaitStatus(`Wrong · ${bait.explanation}`);
       await updateSkillDna('baitResistance', -12, false, 'Hope Chess');
@@ -401,13 +423,17 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
     if (!mv) return;
     const uci = moveToUci(mv);
     if (uci !== bait.refutationPvUci[baitRefuteStep]) {
+      sfx.play('wrong');
       setBaitStatus(`${mv.san} fails · try again`);
       await updateSkillDna('baitResistance', -6, false, 'Hope Chess');
       await onRefreshData();
       return;
     }
 
+    playChessMoveSound(mv, chess.inCheck());
+
     if (baitRefuteStep + 1 >= bait.refutationPvUci.length || chess.isGameOver()) {
+      window.setTimeout(() => sfx.play('solve'), 120);
       setBaitFen(chess.fen());
       setBaitPhase('DONE');
       setBaitStatus(`Refuted · ${bait.explanation}`);
@@ -417,9 +443,12 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
     }
 
     const oppUci = bait.refutationPvUci[baitRefuteStep + 1];
-    if (oppUci && applyUciMove(chess, oppUci)) {
+    const oppMv = oppUci ? applyUciMove(chess, oppUci) : null;
+    if (oppUci && oppMv) {
+      window.setTimeout(() => playChessMoveSound(oppMv, chess.inCheck()), 110);
       setBaitFen(chess.fen());
       if (baitRefuteStep + 2 >= bait.refutationPvUci.length || chess.isGameOver()) {
+        window.setTimeout(() => sfx.play('solve'), 220);
         setBaitPhase('DONE');
         setBaitStatus(`Refuted · ${bait.explanation}`);
         await updateSkillDna('baitResistance', 24, true);
@@ -428,6 +457,7 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
         setBaitStatus(`${mv.san} · finish line`);
       }
     } else {
+      window.setTimeout(() => sfx.play('solve'), 120);
       setBaitFen(chess.fen());
       setBaitPhase('DONE');
       setBaitStatus(`Refuted · ${bait.explanation}`);
@@ -485,7 +515,10 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
             <button
               key={tab.id}
               type="button"
-              onClick={() => setMode(tab.id)}
+              onClick={() => {
+                if (mode !== tab.id) sfx.play('toggle');
+                setMode(tab.id);
+              }}
               className={`rounded-xs px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
                 mode === tab.id
                   ? 'bg-[#2a2018] text-[#f4ead8]'

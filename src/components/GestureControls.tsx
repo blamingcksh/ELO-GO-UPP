@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { sfx } from '../engine/soundHaptics';
 import { useSwipe } from '../hooks/useGestures';
 
 interface HoldButtonProps {
@@ -39,6 +40,7 @@ export const HoldButton: React.FC<HoldButtonProps> = ({
     if (disabled) return;
     firedRef.current = false;
     startRef.current = performance.now();
+    sfx.vibrate(8);
 
     const tick = (now: number) => {
       if (startRef.current === null) return;
@@ -47,6 +49,7 @@ export const HoldButton: React.FC<HoldButtonProps> = ({
       if (pct >= 1 && !firedRef.current) {
         firedRef.current = true;
         stop();
+        sfx.play('holdConfirm');
         onConfirm();
         return;
       }
@@ -97,8 +100,14 @@ export const SwipeVerdictRail: React.FC<SwipeVerdictRailProps> = ({
   disabled = false,
 }) => {
   const { dragX, bind } = useSwipe({
-    onSwipeLeft: onRefute,
-    onSwipeRight: onSound,
+    onSwipeLeft: () => {
+      sfx.play('swipe');
+      onRefute();
+    },
+    onSwipeRight: () => {
+      sfx.play('swipe');
+      onSound();
+    },
     threshold: 52,
     disabled,
   });
@@ -156,8 +165,14 @@ export const SwipeNextPill: React.FC<SwipeNextPillProps> = ({
   onNext,
   disabled = false,
 }) => {
+  const triggerNext = () => {
+    if (disabled) return;
+    sfx.play('swipe');
+    onNext();
+  };
+
   const { dragX, bind } = useSwipe({
-    onSwipeLeft: onNext,
+    onSwipeLeft: triggerNext,
     threshold: 44,
     disabled,
   });
@@ -165,9 +180,7 @@ export const SwipeNextPill: React.FC<SwipeNextPillProps> = ({
   return (
     <div
       {...bind}
-      onClick={() => {
-        if (!disabled) onNext();
-      }}
+      onClick={triggerNext}
       className={`swipe-surface flex h-10 w-full items-center justify-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#1e1712] text-xs tracking-wide text-[#d4c4ac] transition hover:border-[#c8a15a]/50 hover:text-[#f5ecdc] ${
         disabled ? 'opacity-35 pointer-events-none' : 'cursor-grab active:cursor-grabbing'
       }`}

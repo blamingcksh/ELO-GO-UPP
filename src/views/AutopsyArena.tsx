@@ -7,6 +7,7 @@ import { HoldButton, SwipeNextPill } from '../components/GestureControls';
 import { db, recordFailureModeTag, updateSkillDna } from '../db/database';
 import { queueMomentToFsrs } from '../engine/fsrsManager';
 import { applyUciMove, moveToUci } from '../engine/physics';
+import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { stockfish, winProbForColor } from '../engine/stockfish';
 import { useSwipe } from '../hooks/useGestures';
 import type {
@@ -110,9 +111,12 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       setSecondsLeft((prev) => {
         if (prev <= 1) {
           timerActiveRef.current = false;
+          sfx.play('wrong');
           return 0;
         }
-        return prev - 1;
+        const next = prev - 1;
+        if (next <= 5) sfx.play('tick');
+        return next;
       });
     }, 1000);
     return () => window.clearInterval(id);
@@ -162,11 +166,13 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   const handleDiagnosticClick = (sq: string) => {
     if (diagnosticDone || solvedState) return;
     if (current.diagnosticTargetSquares.includes(sq)) {
+      sfx.play('toggle');
       setDiagnosticSolvedByClick(true);
       setConfirmedDiagSquares(current.diagnosticTargetSquares);
       setDiagnosticDone(true);
       setDiagMessage(null);
     } else {
+      sfx.play('wrong');
       setDiagMessage(`Not ${sq}`);
     }
   };
@@ -189,6 +195,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       await updateSkillDna(dnaKey, -14, false);
       await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: false });
     } else {
+      sfx.play('solve');
       const clean = wrongAttempts === 0 && hintsUsed === 0 && secondsLeft > 0;
       await updateSkillDna(dnaKey, clean ? 22 : 8, true);
       await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: clean });
@@ -218,6 +225,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           : 50;
 
         if (winBefore - winAfter > 13 && uci !== current.bestPvUci[steelmanPliesDone]) {
+          sfx.play('wrong');
           setWrongAttempts((w) => w + 1);
           setHintsUsed((h) => Math.min(2, h + 1));
           setFeedback({
@@ -227,6 +235,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           return;
         }
 
+        playChessMoveSound(mv, chess.inCheck());
         setFen(fenAfterUser);
         setLastMove([from as Key, to as Key]);
         const nextPlies = steelmanPliesDone + 1;
@@ -238,7 +247,9 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         }
 
         const replyUci = afterRes.bestMove;
-        if (replyUci && applyUciMove(chess, replyUci)) {
+        const replyMv = replyUci ? applyUciMove(chess, replyUci) : null;
+        if (replyUci && replyMv) {
+          window.setTimeout(() => playChessMoveSound(replyMv, chess.inCheck()), 110);
           setFen(chess.fen());
           setLastMove([replyUci.slice(0, 2) as Key, replyUci.slice(2, 4) as Key]);
           setSteelmanPliesDone(nextPlies + 1);
@@ -275,6 +286,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     }
 
     if (!accepted) {
+      sfx.play('wrong');
       const nextWrong = wrongAttempts + 1;
       setWrongAttempts(nextWrong);
       setHintsUsed((h) => Math.min(2, h + 1));
@@ -289,6 +301,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       return;
     }
 
+    playChessMoveSound(mv, chess.inCheck());
     setFen(fenAfterUser);
     setLastMove([from as Key, to as Key]);
     const nextProved = pliesProved + 1;
@@ -314,7 +327,9 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       }
     }
 
-    if (oppUci && applyUciMove(chess, oppUci)) {
+    const oppMv = oppUci ? applyUciMove(chess, oppUci) : null;
+    if (oppUci && oppMv) {
+      window.setTimeout(() => playChessMoveSound(oppMv, chess.inCheck()), 110);
       setFen(chess.fen());
       setLastMove([oppUci.slice(0, 2) as Key, oppUci.slice(2, 4) as Key]);
       if (chess.isGameOver() || (nextBranchPv !== null && nextBranchPv.length === 0)) {

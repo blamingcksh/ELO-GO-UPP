@@ -6,9 +6,12 @@ import {
   Home,
   Layers,
   Sparkles,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { DEFAULT_SKILL_PROFILE, db, ensureSkillProfile } from './db/database';
 import { seedCoreCorpus } from './engine/importer';
+import { sfx } from './engine/soundHaptics';
 import { stockfish, type EngineState } from './engine/stockfish';
 import type {
   FsrsCardRecord,
@@ -36,6 +39,7 @@ export function App() {
   const [structures, setStructures] = useState<StructureDepthRecord[]>([]);
   const [novelties, setNovelties] = useState<NoveltyRecord[]>([]);
   const [booted, setBooted] = useState(false);
+  const [soundOn, setSoundOn] = useState(() => sfx.isEnabled());
 
   const refreshData = useCallback(async () => {
     const [p, g, m, f, s, n] = await Promise.all([
@@ -55,6 +59,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const unsubSfx = sfx.onEnabledChange(setSoundOn);
     const unsub = stockfish.onStateChange((st, msg) => {
       setEngineState(st);
       if (msg) setEngineError(msg);
@@ -67,7 +72,10 @@ export function App() {
       stockfish.init().catch(() => undefined);
     })();
 
-    return unsub;
+    return () => {
+      unsub();
+      unsubSfx();
+    };
   }, [refreshData]);
 
   const pendingMomentsCount = moments.filter((m) => !m.solved).length;
@@ -118,7 +126,10 @@ export function App() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setTab(item.id)}
+                  onClick={() => {
+                    if (tab !== item.id) sfx.play('toggle');
+                    setTab(item.id);
+                  }}
                   className={`relative flex items-center justify-between rounded-sm px-3 py-2.5 text-sm transition cursor-pointer ${
                     active
                       ? 'bg-[#241c16] text-[#f4ead8] font-medium'
@@ -143,14 +154,25 @@ export function App() {
           </nav>
         </div>
 
-        <div
-          title={engineError || `Stockfish 18 WASM: ${engineState}`}
-          className="flex items-center gap-2.5 border-t border-[#c8a15a]/12 px-3 pt-4 text-xs text-[#8a7a67]"
-        >
-          <span className={`h-2 w-2 rounded-full ${dotColor}`} />
-          <span className="capitalize">
-            {engineState === 'analyzing' ? 'Calculating' : engineState}
-          </span>
+        <div className="flex items-center justify-between border-t border-[#c8a15a]/12 px-3 pt-4 text-xs text-[#8a7a67]">
+          <div
+            title={engineError || `Stockfish 18 WASM: ${engineState}`}
+            className="flex items-center gap-2.5"
+          >
+            <span className={`h-2 w-2 rounded-full ${dotColor}`} />
+            <span className="capitalize">
+              {engineState === 'analyzing' ? 'Calculating' : engineState}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => sfx.toggleEnabled()}
+            title={soundOn ? 'Mute sound & haptics' : 'Enable sound & haptics'}
+            aria-label={soundOn ? 'Mute sound' : 'Unmute sound'}
+            className="rounded-sm p-1 text-[#8a7a67] transition hover:text-[#dfbe7a] cursor-pointer"
+          >
+            {soundOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5 opacity-55" />}
+          </button>
         </div>
       </aside>
 
@@ -207,7 +229,10 @@ export function App() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setTab(item.id)}
+              onClick={() => {
+                if (tab !== item.id) sfx.play('toggle');
+                setTab(item.id);
+              }}
               className={`relative flex flex-col items-center gap-0.5 rounded-sm px-3 py-1 text-[10px] font-medium transition cursor-pointer ${
                 active ? 'text-[#f4ead8]' : 'text-[#877765] hover:text-[#d4c4ac]'
               }`}

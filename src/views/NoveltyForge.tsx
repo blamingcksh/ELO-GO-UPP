@@ -5,6 +5,7 @@ import type { Key } from 'chessground/types';
 import { ChessBoard } from '../components/ChessBoard';
 import { db, updateSkillDna } from '../db/database';
 import { applyUciMove, computeBoardPhysics, moveToUci } from '../engine/physics';
+import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { scoreCpForColor, stockfish } from '../engine/stockfish';
 import type { Color, NoveltyRecord, NoveltyTelemetry } from '../types';
 
@@ -117,6 +118,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
         if (cancelled || !reply) return;
         const replyMv = applyUciMove(chess, reply);
         if (replyMv) {
+          playChessMoveSound(replyMv, chess.inCheck());
           setFen(chess.fen());
           setMovesUci([reply]);
           setMovesSan([replyMv.san]);
@@ -138,6 +140,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
     const mv = chess.move(promotion ? { from, to, promotion } : { from, to });
     if (!mv) return;
 
+    playChessMoveSound(mv, chess.inCheck());
     const uci = moveToUci(mv);
     const nextFen = chess.fen();
     const nextUcis = [...movesUci, uci];
@@ -155,6 +158,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
         const reply = await stockfish.getBestMove(nextFen, 10, is960);
         const replyMv = reply ? applyUciMove(chess, reply) : null;
         if (reply && replyMv) {
+          window.setTimeout(() => playChessMoveSound(replyMv, chess.inCheck()), 90);
           setFen(chess.fen());
           setMovesUci([...nextUcis, reply]);
           setMovesSan([...nextSans, replyMv.san]);
@@ -200,6 +204,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
       createdAt: Date.now(),
     };
     await db.novelties.put(rec);
+    sfx.play('solve');
     if (movesUci.length >= 4 && (verdict === 'SOUND' || verdict === 'SHARP_GAMBIT')) {
       await updateSkillDna('prophylaxis', 12, true);
     }
@@ -223,6 +228,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
           <button
             type="button"
             onClick={() => {
+              sfx.play('toggle');
               const nextColor: Color = userColor === 'w' ? 'b' : 'w';
               setUserColor(nextColor);
               if (movesUci.length > 0) evaluateCurrentPosition(fen, nextColor);
@@ -240,8 +246,14 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
 
           <button
             type="button"
-            onClick={() => resetBoard(true)}
-            onDoubleClick={() => resetBoard(false)}
+            onClick={() => {
+              sfx.play('toggle');
+              resetBoard(true);
+            }}
+            onDoubleClick={() => {
+              sfx.play('toggle');
+              resetBoard(false);
+            }}
             title="Tap for new 960 · Double-tap for standard"
             className={`flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
               is960
@@ -255,7 +267,10 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
 
           <button
             type="button"
-            onClick={() => setSparMode((s) => !s)}
+            onClick={() => {
+              sfx.play('toggle');
+              setSparMode((s) => !s);
+            }}
             className={`flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
               sparMode
                 ? 'border-[#a6342f]/55 bg-[#a6342f]/20 text-[#e58982]'
