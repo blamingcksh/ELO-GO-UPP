@@ -1,0 +1,145 @@
+@import "tailwindcss";
+@import "chessground/assets/chessground.base.css";
+@import "chessground/assets/chessground.cburnett.css";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    --vienna-bg: #120e0b;
+    --vienna-panel: #1b1511;
+    --vienna-elevated: #241c16;
+    --vienna-brass: #c8a15a;
+    --vienna-ivory: #eae0ce;
+    --vienna-tobacco: #9e8f7b;
+    --vienna-oxblood: #a6342f;
+    --vienna-baize: #4c8662;
+  }
+
+  body {
+    background-color: #120e0b;
+    background-image:
+      radial-gradient(ellipse 70% 55% at 32% 14%, rgba(200, 161, 90, 0.085), transparent 65%),
+      radial-gradient(ellipse 50% 45% at 80% 85%, rgba(166, 52, 47, 0.045), transparent 60%);
+    background-attachment: fixed;
+    color: #eae0ce;
+    overscroll-behavior-y: none;
+  }
+
+  .font-serif {
+    font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+  }
+
+  .font-mono, code, pre, .tabular-nums {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Subtle physical paper/linen grain across the salon */
+.vienna-grain::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 50;
+  opacity: 0.028;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* Salon Card Surface: Smoked Walnut + Hairline Brass */
+.salon-card {
+  background: linear-gradient(180deg, rgba(33, 26, 20, 0.92) 0%, rgba(24, 19, 15, 0.96) 100%);
+  border: 1px solid rgba(200, 161, 90, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(234, 224, 206, 0.045),
+    0 14px 36px rgba(0, 0, 0, 0.42);
+}
+
+.salon-inset {
+  background: rgba(14, 10, 8, 0.58);
+  border: 1px solid rgba(200, 161, 90, 0.12);
+}
+
+/* Hand-Inlaid Boxwood (#e0cfaf) & Burnished Mahogany (#7d5438) Board */
+.crucible-board cg-board {
+  background-color: #e0cfaf;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Crect width='8' height='8' fill='%23e0cfaf'/%3E%3Cg fill='%237d5438'%3E%3Crect x='1' y='0' width='1' height='1'/%3E%3Crect x='3' y='0' width='1' height='1'/%3E%3Crect x='5' y='0' width='1' height='1'/%3E%3Crect x='7' y='0' width='1' height='1'/%3E%3Crect x='0' y='1' width='1' height='1'/%3E%3Crect x='2' y='1' width='1' height='1'/%3E%3Crect x='4' y='1' width='1' height='1'/%3E%3Crect x='6' y='1' width='1' height='1'/%3E%3Crect x='1' y='2' width='1' height='1'/%3E%3Crect x='3' y='2' width='1' height='1'/%3E%3Crect x='5' y='2' width='1' height='1'/%3E%3Crect x='7' y='2' width='1' height='1'/%3E%3Crect x='0' y='3' width='1' height='1'/%3E%3Crect x='2' y='3' width='1' height='1'/%3E%3Crect x='4' y='3' width='1' height='1'/%3E%3Crect x='6' y='3' width='1' height='1'/%3E%3Crect x='1' y='4' width='1' height='1'/%3E%3Crect x='3' y='4' width='1' height='1'/%3E%3Crect x='5' y='4' width='1' height='1'/%3E%3Crect x='7' y='4' width='1' height='1'/%3E%3Crect x='0' y='5' width='1' height='1'/%3E%3Crect x='2' y='5' width='1' height='1'/%3E%3Crect x='4' y='5' width='1' height='1'/%3E%3Crect x='6' y='5' width='1' height='1'/%3E%3Crect x='1' y='6' width='1' height='1'/%3E%3Crect x='3' y='6' width='1' height='1'/%3E%3Crect x='5' y='6' width='1' height='1'/%3E%3Crect x='7' y='6' width='1' height='1'/%3E%3Crect x='0' y='7' width='1' height='1'/%3E%3Crect x='2' y='7' width='1' height='1'/%3E%3Crect x='4' y='7' width='1' height='1'/%3E%3Crect x='6' y='7' width='1' height='1'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 100% 100%;
+  border-radius: 3px;
+}
+
+.crucible-board coords {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9px;
+  font-weight: 600;
+  opacity: 0.78;
+}
+
+.crucible-board coords.ranks coord:nth-child(odd),
+.crucible-board coords.files coord:nth-child(even) {
+  color: #5b3b24;
+}
+
+.crucible-board coords.ranks coord:nth-child(even),
+.crucible-board coords.files coord:nth-child(odd) {
+  color: #efe2c6;
+}
+
+/* Warm Candlelit Board Highlights */
+.crucible-board cg-board square.move-dest {
+  background: radial-gradient(rgba(62, 112, 82, 0.78) 18%, rgba(0, 0, 0, 0) 21%);
+}
+
+.crucible-board cg-board square.oc.move-dest {
+  background: radial-gradient(transparent 0%, transparent 78%, rgba(166, 52, 47, 0.8) 80%);
+}
+
+.crucible-board cg-board square.selected {
+  background-color: rgba(200, 161, 90, 0.45);
+}
+
+.crucible-board cg-board square.last-move {
+  background-color: rgba(212, 175, 106, 0.42);
+}
+
+.crucible-board cg-board square.check {
+  background: radial-gradient(ellipse at center, rgba(166, 52, 47, 0.94) 0%, rgba(166, 52, 47, 0.42) 55%, rgba(166, 52, 47, 0) 80%);
+}
+
+/* Slight warm patina on pieces so they feel carved in boxwood & ebony */
+.crucible-board cg-board piece {
+  filter: drop-shadow(0 2px 2px rgba(20, 12, 6, 0.35));
+}
+
+/* Fog Modes for Visualization Depth Maxxer */
+.fog-ghost cg-board piece {
+  opacity: 0.24;
+  filter: blur(2.4px) sepia(0.35);
+  transition: opacity 0.22s ease, filter 0.22s ease;
+}
+
+.fog-blind cg-board piece {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+
+.swipe-surface {
+  touch-action: pan-y;
+  user-select: none;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(200, 161, 90, 0.2);
+  border-radius: 2px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(200, 161, 90, 0.35);
+}

@@ -1,0 +1,388 @@
+import { Chess, type Square } from 'chess.js';
+import { db } from '../db/database';
+import type {
+  AutopsyLens,
+  Color,
+  GameRecord,
+  MomentRecord,
+  StructureDepthRecord,
+} from '../types';
+import { extractFingerprint } from './isomorphism';
+import {
+  analyzeCausalDiff,
+  applyUciMove,
+  classifyStructureLabel,
+  computeBoardPhysics,
+  moveToUci,
+  oppositeColor,
+} from './physics';
+import { stockfish, winProbForColor, type AnalysisResult } from './stockfish';
+
+export interface MineProgress {
+  gameIndex: number;
+  totalGames: number;
+  ply: number;
+  totalPlies: number;
+  status: string;
+}
+
+async function bumpStructureDepth(
+  structureHash: string,
+  sampleFen: string,
+  alreadyAnalyzed: boolean
+): Promise<StructureDepthRecord> {
+  const existing = await db.structureDepth.get(structureHash);
+  if (alreadyAnalyzed && existing) {
+    return existing;
+  }
+  const visits = existing ? (alreadyAnalyzed ? existing.visits : existing.visits + 1) : 1;
+  const depthLayer = Math.min(4, Math.max(1, visits)) as 1 | 2 | 3 | 4;
+  const record: StructureDepthRecord = {
+    structureHash,
+    label: existing?.label ?? classifyStructureLabel(sampleFen),
+    visits,
+    depthLayer,
+    lastSeen: Date.now(),
+  };
+  await db.structureDepth.put(record);
+  return record;
+}
+
+function buildDiagnostic(fen: string): { prompt: string; squares: Square[] } {
+  const chess = new Chess(fen);
+  const stm = chess.turn() as Color;
+  const phys = computeBoardPhysics(fen, stm);
+
+  if (phys.overloadedSquares.length > 0) {
+    return {
+      prompt: 'Blind Scan: Click the overloaded enemy defender before moving.',
+      squares: phys.overloadedSquares,
+    };
+  }
+  if (phys.enemyHangingSquares.length > 0) {
+    return {
+      prompt: 'Blind Scan: Click an undefended or under-defended enemy piece.',
+      squares: phys.enemyHangingSquares,
+    };
+  }
+  return {
+    prompt: '',
+    squares: [],
+  };
+}
+
+export async function mineGamesDeepAutopsy(
+  games: GameRecord[],
+  onProgress?: (p: MineProgress) => void
+): Promise<MomentRecord[]> {
+  await stockfish.init();
+  await stockfish.setChess960(false);
+
+  const allExtracted: MomentRecord[] = [];
+
+  for (let gIdx = 0; gIdx < games.length; gIdx++) {
+    const game = games[gIdx];
+    const chess = new Chess();
+    chess.loadPgn(game.pgn);
+    const history = chess.history({ verbose: true });
+    if (history.length < 8) continue;
+
+    // Replay positions
+    const sim = new Chess();
+    const fens: string[] = [sim.fen()];
+    const ucis: string[] = [];
+    for (const mv of history) {
+      ucis.push(moveToUci(mv));
+      sim.move(mv);
+      fens.push(sim.fen());
+    }
+
+    const midFen = fens[Math.min(fens.length - 1, 12)];
+    const depthRec = await bumpStructureDepth(game.structureHash, midFen, game.analyzed);
+
+    const startPly = Math.min(6, Math.max(0, history.length - 6));
+    const evalCache = new Map<number, AnalysisResult>();
+
+    const getEval = async (plyIdx: number): Promise<AnalysisResult> => {
+      const cached = evalCache.get(plyIdx);
+      if (cached) return cached;
+      const res = await stockfish.analyze(fens[plyIdx], { depth: 8, multiPv: 1, movetime: 75 });
+      evalCache.set(plyIdx, res);
+      return res;
+    };
+
+    const gameMoments: MomentRecord[] = [];
+    let biggestFallback: {
+      ply: number;
+      swing: number;
+      lens: AutopsyLens;
+      fen: string;
+      playedUci: string;
+      pv: string[];
+      steelman?: string;
+    } | null = null;
+
+    for (let ply = startPly; ply < history.length; ply++) {
+      onProgress?.({
+        gameIndex: gIdx + 1,
+        totalGames: games.length,
+        ply: ply + 1,
+        totalPlies: history.length,
+        status: `Mining Game ${gIdx + 1}/${games.length} • Ply ${ply + 1}/${history.length}`,
+      });
+
+      const fenBefore = fens[ply];
+      const fenAfter = fens[ply + 1];
+      const turnBefore = new Chess(fenBefore).turn() as Color;
+      const turnAfter = new Chess(fenAfter).turn() as Color;
+      const playedUci = ucis[ply];
+
+      const beforeEval = await getEval(ply);
+      const afterEval = await getEval(ply + 1);
+      if (!beforeEval.lines[0] || !afterEval.lines[0]) continue;
+
+      const winBeforeUser = winProbForColor(beforeEval.lines[0], turnBefore, game.userColor);
+      const winAfterUser = winProbForColor(afterEval.lines[0], turnAfter, game.userColor);
+      const userDelta = winAfterUser - winBeforeUser; // negative = bad for user
+
+      const moveNumber = Math.floor(ply / 2) + 1;
+
+      if (turnBefore === game.userColor) {
+        const drop = -userDelta;
+        if (drop >= 12 && afterEval.lines[0].pv.length > 0 && afterEval.bestMove) {
+          // Lens 1: ROLE_REVERSAL — flip board to punish user's own blunder
+          const deep = await stockfish.analyze(fenAfter, { depth: 11, multiPv: 1, movetime: 130 });
+          const pv = deep.lines[0]?.pv.slice(0, 5) ?? afterEval.lines[0].pv.slice(0, 5);
+          if (pv.length > 0) {
+            const causal = analyzeCausalDiff(fenAfter, null, pv);
+            const diag = buildDiagnostic(fenAfter);
+            gameMoments.push({
+              id: `${game.id}-rr-${ply}`,
+              gameId: game.id,
+              moveNumber,
+              fen: fenAfter,
+              lens: 'ROLE_REVERSAL',
+              sideToPlay: oppositeColor(game.userColor),
+              userPlayedUci: playedUci,
+              bestPvUci: pv,
+              winDropPct: Math.round(drop),
+              causalSummary: `You played ${history[ply].san} (-${Math.round(drop)}% Win). Play the opponent's side and punish yourself.`,
+              causalAnalysis: causal,
+              diagnosticPrompt: diag.prompt,
+              diagnosticTargetSquares: diag.squares,
+              solved: false,
+              attempts: 0,
+              due: Date.now(),
+              depthLayer: depthRec.depthLayer,
+              fingerprint: extractFingerprint(fenAfter, pv),
+            });
+          }
+        } else {
+          // Check Lens 4: INITIATIVE_DROP
+          const physBefore = computeBoardPhysics(fenBefore, game.userColor);
+          const bestFirst = beforeEval.bestMove;
+          if (
+            (winBeforeUser >= 54 || physBefore.kingRingPressure >= 1) &&
+            drop >= 7 &&
+            bestFirst &&
+            bestFirst !== playedUci
+          ) {
+            const deep = await stockfish.analyze(fenBefore, { depth: 11, multiPv: 1, movetime: 130 });
+            const pv = deep.lines[0]?.pv.slice(0, 5) ?? beforeEval.lines[0].pv.slice(0, 5);
+            if (pv.length > 0) {
+              const causal = analyzeCausalDiff(fenBefore, playedUci, pv);
+              const diag = buildDiagnostic(fenBefore);
+              gameMoments.push({
+                id: `${game.id}-init-${ply}`,
+                gameId: game.id,
+                moveNumber,
+                fen: fenBefore,
+                lens: 'INITIATIVE_DROP',
+                sideToPlay: game.userColor,
+                userPlayedUci: playedUci,
+                bestPvUci: pv,
+                winDropPct: Math.round(drop),
+                causalSummary: `Passive move ${history[ply].san} surrendered attacking momentum (-${Math.round(drop)}% Win). Find the sharper continuation.`,
+                causalAnalysis: causal,
+                diagnosticPrompt: diag.prompt,
+                diagnosticTargetSquares: diag.squares,
+                solved: false,
+                attempts: 0,
+                due: Date.now(),
+                depthLayer: depthRec.depthLayer,
+                fingerprint: extractFingerprint(fenBefore, pv),
+              });
+            }
+          }
+        }
+
+        if (!biggestFallback || drop > biggestFallback.swing) {
+          biggestFallback = {
+            ply,
+            swing: drop,
+            lens: 'ROLE_REVERSAL',
+            fen: fenAfter,
+            playedUci,
+            pv: afterEval.lines[0].pv.slice(0, 4),
+          };
+        }
+      } else {
+        // Opponent moved
+        const oppGift = userDelta; // positive = opponent blundered in user's favor
+        if (oppGift >= 13 && ply + 1 < history.length) {
+          const userNextUci = ucis[ply + 1];
+          const userNextEval = await getEval(ply + 2);
+          const turnAfterUser = new Chess(fens[ply + 2]).turn() as Color;
+          const winAfterUserReply = userNextEval.lines[0]
+            ? winProbForColor(userNextEval.lines[0], turnAfterUser, game.userColor)
+            : winAfterUser;
+
+          if (winAfterUser - winAfterUserReply >= 8 || (afterEval.bestMove && userNextUci !== afterEval.bestMove)) {
+            // Lens 2: MISSED_PUNISHMENT
+            const deep = await stockfish.analyze(fenAfter, { depth: 11, multiPv: 1, movetime: 130 });
+            const pv = deep.lines[0]?.pv.slice(0, 5) ?? afterEval.lines[0].pv.slice(0, 5);
+            if (pv.length > 0) {
+              const causal = analyzeCausalDiff(fenAfter, userNextUci, pv);
+              const diag = buildDiagnostic(fenAfter);
+              gameMoments.push({
+                id: `${game.id}-mp-${ply}`,
+                gameId: game.id,
+                moveNumber,
+                fen: fenAfter,
+                lens: 'MISSED_PUNISHMENT',
+                sideToPlay: game.userColor,
+                userPlayedUci: userNextUci,
+                bestPvUci: pv,
+                winDropPct: Math.round(oppGift),
+                causalSummary: `Opponent gifted ${history[ply].san} (+${Math.round(oppGift)}% swing), and you missed the sharpest punish (${history[ply + 1].san}). Execute the kill.`,
+                causalAnalysis: causal,
+                diagnosticPrompt: diag.prompt,
+                diagnosticTargetSquares: diag.squares,
+                solved: false,
+                attempts: 0,
+                due: Date.now(),
+                depthLayer: depthRec.depthLayer,
+                fingerprint: extractFingerprint(fenAfter, pv),
+              });
+            }
+          }
+
+          // Lens 3: STEELMAN_DUEL — independent of whether user caught the blunder!
+          if (oppGift >= 14 && beforeEval.bestMove && beforeEval.bestMove !== playedUci) {
+            const steelChess = new Chess(fenBefore);
+            if (applyUciMove(steelChess, beforeEval.bestMove)) {
+              const steelFen = steelChess.fen();
+              const deep = await stockfish.analyze(steelFen, { depth: 11, multiPv: 1, movetime: 130 });
+              const pv = deep.lines[0]?.pv.slice(0, 6) ?? [];
+              if (pv.length > 0) {
+                const causal = analyzeCausalDiff(steelFen, null, pv);
+                const diag = buildDiagnostic(steelFen);
+                gameMoments.push({
+                  id: `${game.id}-sm-${ply}`,
+                  gameId: game.id,
+                  moveNumber,
+                  fen: steelFen,
+                  lens: 'STEELMAN_DUEL',
+                  sideToPlay: game.userColor,
+                  userPlayedUci: playedUci,
+                  bestPvUci: pv,
+                  steelmanReplyUci: beforeEval.bestMove,
+                  winDropPct: Math.round(oppGift),
+                  causalSummary: `Opponent blundered ${history[ply].san}. Steelman mode replaced it with Stockfish's sharpest test (${beforeEval.bestMove}). Hold/counterattack for 6 plies.`,
+                  causalAnalysis: causal,
+                  diagnosticPrompt: diag.prompt,
+                  diagnosticTargetSquares: diag.squares,
+                  solved: false,
+                  attempts: 0,
+                  due: Date.now(),
+                  depthLayer: depthRec.depthLayer,
+                  fingerprint: extractFingerprint(steelFen, pv),
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Guarantee at least 1 moment per game, and cap at 4 highest-leverage per game (12 total across 3 games)
+    if (gameMoments.length === 0 && biggestFallback && biggestFallback.pv.length > 0) {
+      const causal = analyzeCausalDiff(biggestFallback.fen, biggestFallback.playedUci, biggestFallback.pv);
+      const diag = buildDiagnostic(biggestFallback.fen);
+      gameMoments.push({
+        id: `${game.id}-fb-${biggestFallback.ply}`,
+        gameId: game.id,
+        moveNumber: Math.floor(biggestFallback.ply / 2) + 1,
+        fen: biggestFallback.fen,
+        lens: biggestFallback.lens,
+        sideToPlay: oppositeColor(game.userColor),
+        userPlayedUci: biggestFallback.playedUci,
+        bestPvUci: biggestFallback.pv,
+        winDropPct: Math.max(5, Math.round(biggestFallback.swing)),
+        causalSummary: `Critical turning point around move ${Math.floor(biggestFallback.ply / 2) + 1}. Punish the structural weakness.`,
+        causalAnalysis: causal,
+        diagnosticPrompt: diag.prompt,
+        diagnosticTargetSquares: diag.squares,
+        solved: false,
+        attempts: 0,
+        due: Date.now(),
+        depthLayer: depthRec.depthLayer,
+        fingerprint: extractFingerprint(biggestFallback.fen, biggestFallback.pv),
+      });
+    }
+
+    // Prioritize diverse lenses and Fractal Depth priority
+    const selected = pickDiverseTopMoments(gameMoments, 4, depthRec.depthLayer);
+    for (const m of selected) {
+      await db.moments.put(m);
+      allExtracted.push(m);
+    }
+
+    await db.games.update(game.id, { analyzed: true });
+  }
+
+  return allExtracted;
+}
+
+function lensPriorityBoost(lens: AutopsyLens, depthLayer: 1 | 2 | 3 | 4): number {
+  if (depthLayer === 1) {
+    return lens === 'ROLE_REVERSAL' ? 12 : lens === 'MISSED_PUNISHMENT' ? 8 : 0;
+  }
+  if (depthLayer === 2) {
+    return lens === 'INITIATIVE_DROP' ? 12 : lens === 'MISSED_PUNISHMENT' ? 8 : 2;
+  }
+  // L3–L4: Steelman and quiet attack prophylaxis take priority
+  return lens === 'STEELMAN_DUEL' ? 15 : lens === 'INITIATIVE_DROP' ? 10 : 0;
+}
+
+function pickDiverseTopMoments(
+  moments: MomentRecord[],
+  limit: number,
+  depthLayer: 1 | 2 | 3 | 4
+): MomentRecord[] {
+  const sorted = [...moments].sort(
+    (a, b) =>
+      b.winDropPct +
+      lensPriorityBoost(b.lens, depthLayer) -
+      (a.winDropPct + lensPriorityBoost(a.lens, depthLayer))
+  );
+  const picked: MomentRecord[] = [];
+  const usedLenses = new Set<AutopsyLens>();
+
+  // First pass: at most 1 per lens for maximum training diversity
+  for (const m of sorted) {
+    if (picked.length >= limit) break;
+    if (!usedLenses.has(m.lens)) {
+      picked.push(m);
+      usedLenses.add(m.lens);
+    }
+  }
+  // Second pass: fill remaining slots by Fractal-weighted Win% impact
+  for (const m of sorted) {
+    if (picked.length >= limit) break;
+    if (!picked.some((p) => p.id === m.id)) {
+      picked.push(m);
+    }
+  }
+  return picked;
+}

@@ -1,0 +1,406 @@
+import React, { useEffect, useState } from 'react';
+import { Chess } from 'chess.js';
+import { Bookmark, Dices, RotateCcw, Swords } from 'lucide-react';
+import type { Key } from 'chessground/types';
+import { ChessBoard } from '../components/ChessBoard';
+import { db, updateSkillDna } from '../db/database';
+import { applyUciMove, computeBoardPhysics, moveToUci } from '../engine/physics';
+import { scoreCpForColor, stockfish } from '../engine/stockfish';
+import type { Color, NoveltyRecord, NoveltyTelemetry } from '../types';
+
+interface NoveltyForgeProps {
+  novelties: NoveltyRecord[];
+  onRefreshData: () => Promise<void>;
+}
+
+function generateChess960Fen(): string {
+  const rank = Array<string>(8).fill('');
+  const darkSquares = [0, 2, 4, 6];
+  const lightSquares = [1, 3, 5, 7];
+
+  const b1 = darkSquares[Math.floor(Math.random() * darkSquares.length)];
+  const b2 = lightSquares[Math.floor(Math.random() * lightSquares.length)];
+  rank[b1] = 'B';
+  rank[b2] = 'B';
+
+  const emptyAfterBishops = () =>
+    rank.map((v, i) => (v === '' ? i : -1)).filter((i) => i !== -1);
+
+  const e1 = emptyAfterBishops();
+  rank[e1[Math.floor(Math.random() * e1.length)]] = 'Q';
+
+  const e2 = emptyAfterBishops();
+  rank[e2[Math.floor(Math.random() * e2.length)]] = 'N';
+
+  const e3 = emptyAfterBishops();
+  rank[e3[Math.floor(Math.random() * e3.length)]] = 'N';
+
+  const rem = emptyAfterBishops();
+  rank[rem[0]] = 'R';
+  rank[rem[1]] = 'K';
+  rank[rem[2]] = 'R';
+
+  const whiteRow = rank.join('');
+  const blackRow = whiteRow.toLowerCase();
+  return `${blackRow}/pppppppp/8/8/8/8/PPPPPPPP/${whiteRow} w - - 0 1`;
+}
+
+export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefreshData }) => {
+  const [is960, setIs960] = useState(false);
+  const [startFen, setStartFen] = useState<string>(new Chess().fen());
+  const [fen, setFen] = useState<string>(startFen);
+  const [movesUci, setMovesUci] = useState<string[]>([]);
+  const [movesSan, setMovesSan] = useState<string[]>([]);
+  const [lastMove, setLastMove] = useState<[Key, Key] | undefined>(undefined);
+  const [sparMode, setSparMode] = useState(false);
+  const [userColor, setUserColor] = useState<Color>('w');
+
+  const [verdict, setVerdict] = useState<NoveltyRecord['soundnessVerdict']>('SOUND');
+  const [evalCp, setEvalCp] = useState<number>(20);
+  const [refutationPv, setRefutationPv] = useState<string[]>([]);
+  const [telemetry, setTelemetry] = useState<NoveltyTelemetry>({
+    tempoEfficiency: 100,
+    mobilityDelta: 0,
+    centerControl: 0,
+    kingRingRisk: 0,
+  });
+  const [analyzing, setAnalyzing] = useState(false);
+  const [weaponName, setWeaponName] = useState('');
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    stockfish.setChess960(is960).catch(() => undefined);
+  }, [is960]);
+
+  const evaluateCurrentPosition = async (currentFen: string, targetColor: Color = userColor) => {
+    setAnalyzing(true);
+    try {
+      const turn = new Chess(currentFen).turn() as Color;
+      const res = await stockfish.analyze(currentFen, { depth: 11, multiPv: 1, movetime: 140, is960 });
+      const top = res.lines[0];
+      const cpUser = top ? scoreCpForColor(top, turn, targetColor) : 0;
+      setEvalCp(cpUser);
+
+      const nextVerdict: NoveltyRecord['soundnessVerdict'] =
+        cpUser >= -65 ? 'SOUND' : cpUser >= -160 ? 'SHARP_GAMBIT' : 'BUSTED';
+      setVerdict(nextVerdict);
+      setRefutationPv(nextVerdict === 'BUSTED' ? (top?.pv.slice(0, 5) ?? []) : []);
+
+      const physUser = computeBoardPhysics(currentFen, targetColor);
+      const physStart = computeBoardPhysics(startFen, targetColor);
+      const mobilityDelta = physUser.mobility - physStart.mobility;
+      const tempoEfficiency = Math.max(
+        30,
+        Math.min(100, Math.round(75 + mobilityDelta * 2 + physUser.centerControl * 3 - Math.max(0, -cpUser) / 15))
+      );
+
+      setTelemetry({
+        tempoEfficiency,
+        mobilityDelta,
+        centerControl: physUser.centerControl,
+        kingRingRisk: physUser.hangingSquares.length * 25,
+      });
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!sparMode || userColor !== 'b' || movesUci.length > 0 || analyzing) return;
+    let cancelled = false;
+    (async () => {
+      setAnalyzing(true);
+      try {
+        const chess = new Chess(startFen);
+        if (chess.turn() !== 'w') return;
+        const reply = await stockfish.getBestMove(startFen, 10, is960);
+        if (cancelled || !reply) return;
+        const replyMv = applyUciMove(chess, reply);
+        if (replyMv) {
+          setFen(chess.fen());
+          setMovesUci([reply]);
+          setMovesSan([replyMv.san]);
+          setLastMove([reply.slice(0, 2) as Key, reply.slice(2, 4) as Key]);
+          await evaluateCurrentPosition(chess.fen(), 'b');
+        }
+      } finally {
+        if (!cancelled) setAnalyzing(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [sparMode, userColor, startFen, movesUci.length]);
+
+  const handleMove = async (from: string, to: string, promotion?: string) => {
+    if (analyzing) return;
+    const chess = new Chess(fen);
+    const mv = chess.move(promotion ? { from, to, promotion } : { from, to });
+    if (!mv) return;
+
+    const uci = moveToUci(mv);
+    const nextFen = chess.fen();
+    const nextUcis = [...movesUci, uci];
+    const nextSans = [...movesSan, mv.san];
+
+    setFen(nextFen);
+    setMovesUci(nextUcis);
+    setMovesSan(nextSans);
+    setLastMove([from as Key, to as Key]);
+    setSavedNotice(null);
+
+    if (sparMode && !chess.isGameOver() && chess.turn() !== userColor) {
+      setAnalyzing(true);
+      try {
+        const reply = await stockfish.getBestMove(nextFen, 10, is960);
+        const replyMv = reply ? applyUciMove(chess, reply) : null;
+        if (reply && replyMv) {
+          setFen(chess.fen());
+          setMovesUci([...nextUcis, reply]);
+          setMovesSan([...nextSans, replyMv.san]);
+          setLastMove([reply.slice(0, 2) as Key, reply.slice(2, 4) as Key]);
+          await evaluateCurrentPosition(chess.fen(), userColor);
+          return;
+        }
+      } finally {
+        setAnalyzing(false);
+      }
+    }
+
+    await evaluateCurrentPosition(nextFen, userColor);
+  };
+
+  const resetBoard = (use960: boolean, nextColor: Color = userColor) => {
+    const freshFen = use960 ? generateChess960Fen() : new Chess().fen();
+    setIs960(use960);
+    setUserColor(nextColor);
+    setStartFen(freshFen);
+    setFen(freshFen);
+    setMovesUci([]);
+    setMovesSan([]);
+    setLastMove(undefined);
+    setRefutationPv([]);
+    setEvalCp(20);
+    setVerdict('SOUND');
+    setSavedNotice(null);
+  };
+
+  const handleSaveArsenal = async () => {
+    if (movesUci.length === 0) return;
+    const rec: NoveltyRecord = {
+      id: `nov-${Date.now()}`,
+      name: weaponName.trim() || `${is960 ? '960 ' : ''}${movesSan.slice(0, 4).join(' ')}`,
+      startFen,
+      movesUci,
+      is960,
+      soundnessVerdict: verdict,
+      evalCp,
+      telemetry,
+      refutationPv: refutationPv.length > 0 ? refutationPv : undefined,
+      createdAt: Date.now(),
+    };
+    await db.novelties.put(rec);
+    if (movesUci.length >= 4 && (verdict === 'SOUND' || verdict === 'SHARP_GAMBIT')) {
+      await updateSkillDna('prophylaxis', 12, true);
+    }
+    setWeaponName('');
+    setSavedNotice('Saved');
+    await onRefreshData();
+  };
+
+  const verdictColor =
+    verdict === 'SOUND'
+      ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
+      : verdict === 'SHARP_GAMBIT'
+        ? 'border-[#c8a15a]/45 bg-[#c8a15a]/15 text-[#dfbe7a]'
+        : 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]';
+
+  return (
+    <div className="space-y-4">
+      {/* Salon Control Strip */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const nextColor: Color = userColor === 'w' ? 'b' : 'w';
+              setUserColor(nextColor);
+              if (movesUci.length > 0) evaluateCurrentPosition(fen, nextColor);
+            }}
+            aria-label={`Side: ${userColor === 'w' ? 'White' : 'Black'}`}
+            className="flex items-center gap-2 rounded-sm border border-[#c8a15a]/22 bg-[#1b1511] px-3 py-1.5 text-xs font-medium text-[#eae0ce] transition hover:border-[#c8a15a]/50 cursor-pointer"
+          >
+            <span
+              className={`h-2.5 w-2.5 rounded-full ring-1 ring-[#c8a15a]/50 ${
+                userColor === 'w' ? 'bg-[#f4ead8]' : 'bg-[#2a2018]'
+              }`}
+            />
+            {userColor === 'w' ? 'White' : 'Black'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => resetBoard(true)}
+            onDoubleClick={() => resetBoard(false)}
+            title="Tap for new 960 · Double-tap for standard"
+            className={`flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+              is960
+                ? 'border-[#c8a15a]/55 bg-[#c8a15a]/15 text-[#dfbe7a]'
+                : 'border-[#c8a15a]/18 bg-[#1b1511] text-[#9e8f7b] hover:text-[#f4ead8]'
+            }`}
+          >
+            <Dices className="h-3.5 w-3.5" />
+            960
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSparMode((s) => !s)}
+            className={`flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+              sparMode
+                ? 'border-[#a6342f]/55 bg-[#a6342f]/20 text-[#e58982]'
+                : 'border-[#c8a15a]/18 bg-[#1b1511] text-[#9e8f7b] hover:text-[#f4ead8]'
+            }`}
+          >
+            <Swords className="h-3.5 w-3.5" />
+            Spar
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className={`rounded-sm border px-2.5 py-1 font-mono text-xs font-semibold ${verdictColor}`}>
+            {evalCp >= 0 ? `+${(evalCp / 100).toFixed(2)}` : (evalCp / 100).toFixed(2)}
+          </span>
+          <button
+            type="button"
+            onClick={() => resetBoard(is960)}
+            title="Reset"
+            className="flex h-8 w-8 items-center justify-center rounded-sm border border-[#c8a15a]/20 bg-[#1b1511] text-[#9e8f7b] hover:border-[#c8a15a]/45 hover:text-[#f4ead8] cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Board-First Lab */}
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
+        <div className="flex flex-col items-center">
+          <ChessBoard
+            fen={fen}
+            orientation={userColor}
+            mode="play"
+            interactiveColor={sparMode ? userColor : 'both'}
+            lastMove={lastMove}
+            onMove={handleMove}
+            sizeClass="w-full max-w-[540px]"
+          />
+          {movesSan.length > 0 && (
+            <div className="mt-2.5 w-full max-w-[540px] truncate font-mono text-xs text-[#9e8f7b]">
+              {movesSan.join(' ')}
+            </div>
+          )}
+        </div>
+
+        <div className="salon-card space-y-4 rounded-sm p-5">
+          <div className="flex items-baseline justify-between border-b border-[#c8a15a]/12 pb-2.5">
+            <span className="font-serif text-lg font-medium text-[#f4ead8]">
+              {analyzing ? 'Evaluating...' : verdict.replace('_', ' ')}
+            </span>
+            {savedNotice && <span className="text-xs text-[#88c29d]">{savedNotice}</span>}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="salon-inset rounded-sm p-3">
+              <div className="text-[11px] text-[#8a7a67]">Tempo</div>
+              <div className="mt-0.5 font-mono text-lg font-semibold text-[#f4ead8]">
+                {telemetry.tempoEfficiency}%
+              </div>
+            </div>
+            <div className="salon-inset rounded-sm p-3">
+              <div className="text-[11px] text-[#8a7a67]">Mobility</div>
+              <div className="mt-0.5 font-mono text-lg font-semibold text-[#88c29d]">
+                {telemetry.mobilityDelta >= 0 ? `+${telemetry.mobilityDelta}` : telemetry.mobilityDelta}
+              </div>
+            </div>
+            <div className="salon-inset rounded-sm p-3">
+              <div className="text-[11px] text-[#8a7a67]">Center</div>
+              <div className="mt-0.5 font-mono text-lg font-semibold text-[#dfbe7a]">
+                {telemetry.centerControl}/8
+              </div>
+            </div>
+            <div className="salon-inset rounded-sm p-3">
+              <div className="text-[11px] text-[#8a7a67]">Risk</div>
+              <div className="mt-0.5 font-mono text-lg font-semibold text-[#e58982]">
+                {telemetry.kingRingRisk}%
+              </div>
+            </div>
+          </div>
+
+          {refutationPv.length > 0 && (
+            <div className="rounded-sm border border-[#a6342f]/40 bg-[#a6342f]/15 px-3 py-2 font-mono text-xs text-[#e58982]">
+              Refutation: {refutationPv.join(' ')}
+            </div>
+          )}
+
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={weaponName}
+              onChange={(e) => setWeaponName(e.target.value)}
+              placeholder="Name this opening..."
+              className="salon-inset w-full rounded-sm px-3 py-2 text-xs text-[#f4ead8] placeholder-[#6e6050] focus:border-[#c8a15a]/50 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={movesUci.length === 0}
+              onClick={handleSaveArsenal}
+              title="Save to Arsenal"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm bg-[#c8a15a] text-[#140f0b] transition hover:bg-[#d9b672] disabled:opacity-30 cursor-pointer"
+            >
+              <Bookmark className="h-4 w-4" />
+            </button>
+          </div>
+
+          {novelties.length > 0 && (
+            <div className="space-y-1.5 border-t border-[#c8a15a]/12 pt-3">
+              <div className="text-[11px] font-medium text-[#8a7a67]">
+                Arsenal ({novelties.length})
+              </div>
+              <div className="max-h-40 space-y-1 overflow-y-auto">
+                {novelties.map((n) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => {
+                      const sim = new Chess(n.startFen);
+                      const loadedSan: string[] = [];
+                      for (const u of n.movesUci) {
+                        const mv = applyUciMove(sim, u);
+                        loadedSan.push(mv ? mv.san : u);
+                      }
+                      setIs960(n.is960);
+                      setStartFen(n.startFen);
+                      setFen(sim.fen());
+                      setMovesUci(n.movesUci);
+                      setMovesSan(loadedSan);
+                      setEvalCp(n.evalCp);
+                      setVerdict(n.soundnessVerdict);
+                      setTelemetry(n.telemetry);
+                      setRefutationPv(n.refutationPv ?? []);
+                    }}
+                    className="flex w-full items-center justify-between rounded-xs px-2.5 py-2 text-left text-xs text-[#d4c4ac] transition hover:bg-[#241c16] cursor-pointer"
+                  >
+                    <span className="truncate">{n.name}</span>
+                    <span className="ml-2 shrink-0 font-mono text-[11px] text-[#dfbe7a]">
+                      {n.evalCp >= 0 ? `+${(n.evalCp / 100).toFixed(1)}` : (n.evalCp / 100).toFixed(1)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

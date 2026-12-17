@@ -1,0 +1,183 @@
+import { createEmptyCard, fsrs, Rating, type Grade } from 'ts-fsrs';
+import { db } from '../db/database';
+import type {
+  CorpusItem,
+  FailureMode,
+  FsrsCardRecord,
+  FsrsStage,
+  MomentRecord,
+} from '../types';
+import { findIsomorphicSibling, type IsomorphicMatch } from './isomorphism';
+
+const scheduler = fsrs({
+  request_retention: 0.9,
+  enable_fuzz: false,
+  enable_short_term: true,
+});
+
+export interface GradeMetrics {
+  solvedFirstTry: boolean;
+  hintsUsed: number;
+  timeTakenSec: number;
+  timeLimitSec: number;
+  failureMode?: FailureMode;
+}
+
+export interface ResolvedFsrsDrill {
+  fen: string;
+  pvUci: string[];
+  title: string;
+  corpusId: string | null;
+  structuralScore: number;
+  visualOverlap: number;
+  transformApplied: IsomorphicMatch['transformApplied'];
+}
+
+export async function queueMomentToFsrs(
+  moment: MomentRecord,
+  failureMode?: FailureMode,
+  opts?: { skipAnchor?: boolean }
+): Promise<FsrsCardRecord> {
+  const existing = await db.fsrsCards.where('originMomentId').equals(moment.id).first();
+  if (existing) {
+    if (failureMode && existing.lastFailureMode !== failureMode) {
+      await db.fsrsCards.update(existing.id, { lastFailureMode: failureMode });
+    }
+    return existing;
+  }
+
+  const now = new Date();
+  const emptyCard = createEmptyCard(now);
+  const record: FsrsCardRecord = {
+    id: `fsrs-${moment.id}`,
+    originMomentId: moment.id,
+    originFen: moment.fen,
+    originPvUci: moment.bestPvUci,
+    fingerprint: moment.fingerprint,
+    card: emptyCard,
+    stage: opts?.skipAnchor ? 'ISOMORPHIC_1' : 'ANCHOR',
+    seenCorpusIds: [],
+    lastFailureMode: failureMode ?? moment.failureMode,
+    due: now.getTime(),
+  };
+
+  await db.fsrsCards.put(record);
+
+  // Also add to corpus as user_mined so future mistakes can match against it
+  const minedCorpusItem: CorpusItem = {
+    id: `mined-${moment.id}`,
+    fen: moment.fen,
+    pvUci: moment.bestPvUci,
+    rating: 1300 + moment.depthLayer * 150,
+    motifs: moment.fingerprint.motifs,
+    title: `${moment.lens.replace(/_/g, ' ')} (Move ${moment.moveNumber})`,
+    fingerprint: moment.fingerprint,
+    source: 'user_mined',
+  };
+  await db.corpus.put(minedCorpusItem);
+
+  return record;
+}
+
+export function computeStrictGrade(metrics: GradeMetrics): Grade {
+  if (!metrics.solvedFirstTry && metrics.hintsUsed >= 2) {
+    return Rating.Again;
+  }
+  if (!metrics.solvedFirstTry || metrics.hintsUsed > 0 || metrics.timeTakenSec > metrics.timeLimitSec * 0.8) {
+    return Rating.Hard;
+  }
+  if (metrics.timeTakenSec <= metrics.timeLimitSec * 0.4 && metrics.hintsUsed === 0 && metrics.solvedFirstTry) {
+    return Rating.Easy;
+  }
+  return Rating.Good;
+}
+
+function nextStage(current: FsrsStage, grade: Grade): FsrsStage {
+  if (grade === Rating.Again) {
+    return current === 'ANCHOR' ? 'ANCHOR' : 'ISOMORPHIC_1';
+  }
+  if (grade === Rating.Hard) {
+    return current === 'ANCHOR' ? 'ISOMORPHIC_1' : current;
+  }
+  switch (current) {
+    case 'ANCHOR':
+      return 'ISOMORPHIC_1';
+    case 'ISOMORPHIC_1':
+      return 'ISOMORPHIC_2';
+    case 'ISOMORPHIC_2':
+      return 'MASTERED';
+    case 'MASTERED':
+      return 'MASTERED';
+  }
+}
+
+export async function gradeAndAdvanceCard(
+  record: FsrsCardRecord,
+  metrics: GradeMetrics,
+  solvedCorpusId: string | null
+): Promise<{ updated: FsrsCardRecord; rating: Grade }> {
+  const grade = computeStrictGrade(metrics);
+  const now = new Date();
+  const result = scheduler.next(record.card, now, grade);
+
+  const nextSeen = solvedCorpusId
+    ? Array.from(new Set([...record.seenCorpusIds, solvedCorpusId]))
+    : record.seenCorpusIds;
+
+  const updated: FsrsCardRecord = {
+    ...record,
+    card: result.card,
+    stage: nextStage(record.stage, grade),
+    seenCorpusIds: nextSeen,
+    lastFailureMode: metrics.failureMode ?? record.lastFailureMode,
+    due: result.card.due.getTime(),
+  };
+
+  await db.fsrsCards.put(updated);
+  return { updated, rating: grade };
+}
+
+export async function resolveReviewDrill(record: FsrsCardRecord): Promise<ResolvedFsrsDrill> {
+  if (record.stage === 'ANCHOR') {
+    return {
+      fen: record.originFen,
+      pvUci: record.originPvUci,
+      title: 'Anchor Position (Exact Game Blunder)',
+      corpusId: null,
+      structuralScore: 1,
+      visualOverlap: 1,
+      transformApplied: 'NONE',
+    };
+  }
+
+  const corpus = await db.corpus.toArray();
+  const exclude = [...record.seenCorpusIds, `mined-${record.originMomentId}`];
+  const match = findIsomorphicSibling(record.fingerprint, record.originFen, corpus, exclude);
+
+  if (!match) {
+    return {
+      fen: record.originFen,
+      pvUci: record.originPvUci,
+      title: 'Anchor Replay',
+      corpusId: null,
+      structuralScore: 1,
+      visualOverlap: 1,
+      transformApplied: 'NONE',
+    };
+  }
+
+  return {
+    fen: match.item.fen,
+    pvUci: match.item.pvUci,
+    title: match.item.title,
+    corpusId: match.item.id,
+    structuralScore: match.structuralScore,
+    visualOverlap: match.visualOverlap,
+    transformApplied: match.transformApplied,
+  };
+}
+
+export async function getDueFsrsCards(): Promise<FsrsCardRecord[]> {
+  const now = Date.now();
+  return db.fsrsCards.where('due').belowOrEqual(now).toArray();
+}

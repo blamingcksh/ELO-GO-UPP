@@ -1,0 +1,233 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Brain,
+  Crosshair,
+  Flame,
+  Home,
+  Layers,
+  Sparkles,
+} from 'lucide-react';
+import { DEFAULT_SKILL_PROFILE, db, ensureSkillProfile } from './db/database';
+import { seedCoreCorpus } from './engine/importer';
+import { stockfish, type EngineState } from './engine/stockfish';
+import type {
+  FsrsCardRecord,
+  GameRecord,
+  MomentRecord,
+  NoveltyRecord,
+  SkillProfileRecord,
+  StructureDepthRecord,
+} from './types';
+import { AutopsyArena } from './views/AutopsyArena';
+import { CognitiveGym } from './views/CognitiveGym';
+import { CommandDeck, type NavTab } from './views/CommandDeck';
+import { IsomorphicQueue } from './views/IsomorphicQueue';
+import { NoveltyForge } from './views/NoveltyForge';
+
+export function App() {
+  const [tab, setTab] = useState<NavTab>('deck');
+  const [engineState, setEngineState] = useState<EngineState>(stockfish.getState());
+  const [engineError, setEngineError] = useState<string | undefined>(undefined);
+
+  const [profile, setProfile] = useState<SkillProfileRecord>(DEFAULT_SKILL_PROFILE);
+  const [games, setGames] = useState<GameRecord[]>([]);
+  const [moments, setMoments] = useState<MomentRecord[]>([]);
+  const [fsrsCards, setFsrsCards] = useState<FsrsCardRecord[]>([]);
+  const [structures, setStructures] = useState<StructureDepthRecord[]>([]);
+  const [novelties, setNovelties] = useState<NoveltyRecord[]>([]);
+  const [booted, setBooted] = useState(false);
+
+  const refreshData = useCallback(async () => {
+    const [p, g, m, f, s, n] = await Promise.all([
+      ensureSkillProfile(),
+      db.games.orderBy('playedAt').reverse().toArray(),
+      db.moments.toArray(),
+      db.fsrsCards.toArray(),
+      db.structureDepth.toArray(),
+      db.novelties.orderBy('createdAt').reverse().toArray(),
+    ]);
+    setProfile(p);
+    setGames(g);
+    setMoments(m);
+    setFsrsCards(f);
+    setStructures(s.sort((a, b) => b.visits - a.visits));
+    setNovelties(n);
+  }, []);
+
+  useEffect(() => {
+    const unsub = stockfish.onStateChange((st, msg) => {
+      setEngineState(st);
+      if (msg) setEngineError(msg);
+    });
+
+    (async () => {
+      await seedCoreCorpus();
+      await refreshData();
+      setBooted(true);
+      stockfish.init().catch(() => undefined);
+    })();
+
+    return unsub;
+  }, [refreshData]);
+
+  const pendingMomentsCount = moments.filter((m) => !m.solved).length;
+  const now = Date.now();
+  const dueFsrsCount = fsrsCards.filter((c) => c.due <= now).length;
+
+  const navItems: Array<{
+    id: NavTab;
+    label: string;
+    icon: typeof Home;
+    badge?: number;
+  }> = [
+    { id: 'deck', label: 'Salon', icon: Home },
+    { id: 'autopsy', label: 'Autopsy', icon: Crosshair, badge: pendingMomentsCount || undefined },
+    { id: 'fsrs', label: 'FSRS', icon: Layers, badge: dueFsrsCount || undefined },
+    { id: 'gym', label: 'Gym', icon: Brain },
+    { id: 'forge', label: 'Forge', icon: Sparkles },
+  ];
+
+  const dotColor =
+    engineState === 'ready'
+      ? 'bg-[#69a37e] shadow-[0_0_8px_rgba(105,163,126,0.65)]'
+      : engineState === 'analyzing'
+        ? 'bg-[#c8a15a] animate-pulse shadow-[0_0_8px_rgba(200,161,90,0.75)]'
+        : engineState === 'error'
+          ? 'bg-[#a6342f]'
+          : 'bg-[#8f7e6a] animate-pulse';
+
+  return (
+    <div className="vienna-grain min-h-screen text-[#eae0ce] lg:flex">
+      {/* Desktop Vienna Walnut Rail */}
+      <aside className="hidden lg:flex lg:w-48 lg:shrink-0 lg:flex-col lg:justify-between border-r border-[#c8a15a]/15 bg-[#16110d]/95 px-3 py-6">
+        <div>
+          <div className="mb-8 border-b border-[#c8a15a]/15 px-2.5 pb-4">
+            <div className="flex items-center gap-2.5">
+              <Flame className="h-4 w-4 text-[#c8a15a]" />
+              <span className="font-serif text-lg font-semibold tracking-wide text-[#f4ead8]">
+                ELO GO UPP
+              </span>
+            </div>
+          </div>
+
+          <nav className="flex flex-col gap-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`relative flex items-center justify-between rounded-sm px-3 py-2.5 text-sm transition cursor-pointer ${
+                    active
+                      ? 'bg-[#241c16] text-[#f4ead8] font-medium'
+                      : 'text-[#9e8f7b] hover:bg-[#1d1611] hover:text-[#dfd2bc]'
+                  }`}
+                >
+                  {active && (
+                    <span className="absolute inset-y-1.5 left-0 w-[2px] bg-[#c8a15a]" />
+                  )}
+                  <span className="flex items-center gap-3">
+                    <Icon className={`h-4 w-4 ${active ? 'text-[#c8a15a]' : 'text-[#756756]'}`} />
+                    {item.label}
+                  </span>
+                  {item.badge !== undefined && (
+                    <span className="rounded-sm border border-[#a6342f]/40 bg-[#a6342f]/20 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#e58982]">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div
+          title={engineError || `Stockfish 18 WASM: ${engineState}`}
+          className="flex items-center gap-2.5 border-t border-[#c8a15a]/12 px-3 pt-4 text-xs text-[#8a7a67]"
+        >
+          <span className={`h-2 w-2 rounded-full ${dotColor}`} />
+          <span className="capitalize">
+            {engineState === 'analyzing' ? 'Calculating' : engineState}
+          </span>
+        </div>
+      </aside>
+
+      {/* Main Salon Table */}
+      <main className="mx-auto w-full max-w-5xl flex-1 px-4 pt-4 pb-24 md:px-8 md:pt-7 lg:py-8">
+        {!booted ? (
+          <div className="flex h-[70vh] items-center justify-center">
+            <div className="h-2 w-2 rounded-full bg-[#c8a15a] animate-ping" />
+          </div>
+        ) : (
+          <>
+            {tab === 'deck' && (
+              <CommandDeck
+                profile={profile}
+                games={games}
+                pendingMomentsCount={pendingMomentsCount}
+                dueFsrsCount={dueFsrsCount}
+                structures={structures}
+                onRefreshData={refreshData}
+                onNavigate={setTab}
+              />
+            )}
+            {tab === 'autopsy' && (
+              <AutopsyArena
+                moments={moments}
+                profile={profile}
+                onRefreshData={refreshData}
+                onGoToCommandDeck={() => setTab('deck')}
+              />
+            )}
+            {tab === 'fsrs' && (
+              <IsomorphicQueue
+                allCards={fsrsCards}
+                onRefreshData={refreshData}
+                onGoToAutopsy={() => setTab('autopsy')}
+              />
+            )}
+            {tab === 'gym' && (
+              <CognitiveGym profile={profile} onRefreshData={refreshData} />
+            )}
+            {tab === 'forge' && (
+              <NoveltyForge novelties={novelties} onRefreshData={refreshData} />
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Mobile Walnut & Brass Dock */}
+      <nav className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-[#c8a15a]/20 bg-[#16110d]/95 px-2 py-2 shadow-[0_-12px_36px_rgba(0,0,0,0.75)] backdrop-blur-md lg:hidden">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`relative flex flex-col items-center gap-0.5 rounded-sm px-3 py-1 text-[10px] font-medium transition cursor-pointer ${
+                active ? 'text-[#f4ead8]' : 'text-[#877765] hover:text-[#d4c4ac]'
+              }`}
+            >
+              {active && (
+                <span className="absolute -top-2 inset-x-2 h-[2px] bg-[#c8a15a]" />
+              )}
+              <Icon className={`h-4 w-4 ${active ? 'text-[#c8a15a]' : ''}`} />
+              <span>{item.label}</span>
+              {item.badge !== undefined && (
+                <span className="absolute -top-0.5 right-1 flex h-4 min-w-4 items-center justify-center rounded-sm bg-[#a6342f] px-1 font-mono text-[9px] font-bold text-[#f7efe0]">
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}
+
+export default App;

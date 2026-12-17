@@ -1,0 +1,507 @@
+import React, { useState } from 'react';
+import {
+  ArrowRight,
+  Brain,
+  Crosshair,
+  Flame,
+  Layers,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react';
+import {
+  importFromChessCom,
+  importFromLichess,
+  importFromPgnText,
+  importSampleGames,
+  type SyncOptions,
+  type SyncResult,
+} from '../engine/importer';
+import { mineGamesDeepAutopsy, type MineProgress } from '../engine/miner';
+import type {
+  Color,
+  FailureMode,
+  GameRecord,
+  SkillProfileRecord,
+  StructureDepthRecord,
+} from '../types';
+
+export type NavTab = 'deck' | 'autopsy' | 'fsrs' | 'gym' | 'forge';
+
+interface CommandDeckProps {
+  profile: SkillProfileRecord;
+  games: GameRecord[];
+  pendingMomentsCount: number;
+  dueFsrsCount: number;
+  structures: StructureDepthRecord[];
+  onRefreshData: () => Promise<void>;
+  onNavigate: (tab: NavTab) => void;
+}
+
+const DNA_LABELS: Array<{ key: keyof SkillProfileRecord['dna']; label: string }> = [
+  { key: 'blunderRadar', label: 'Radar' },
+  { key: 'plyDepth', label: 'Depth' },
+  { key: 'quietAttack', label: 'Attack' },
+  { key: 'baitResistance', label: 'Bait' },
+  { key: 'steelmanSurvival', label: 'Steelman' },
+  { key: 'isomorphicTransfer', label: 'Transfer' },
+  { key: 'prophylaxis', label: 'Prophylaxis' },
+];
+
+type SyncSource = 'lichess' | 'chesscom' | 'pgn';
+type SyncPreset = 'new_only' | '1' | '5' | '10' | '20';
+
+function presetToSyncOptions(preset: SyncPreset): SyncOptions {
+  if (preset === 'new_only') return { limit: 20, onlyNew: true };
+  return { limit: parseInt(preset, 10), onlyNew: false };
+}
+
+export const CommandDeck: React.FC<CommandDeckProps> = ({
+  profile,
+  games,
+  pendingMomentsCount,
+  dueFsrsCount,
+  structures,
+  onRefreshData,
+  onNavigate,
+}) => {
+  const [source, setSource] = useState<SyncSource>('lichess');
+  const [lichessUser, setLichessUser] = useState(
+    () => localStorage.getItem('crucible_lichess_user') ?? ''
+  );
+  const [chessComUser, setChessComUser] = useState(
+    () => localStorage.getItem('crucible_chesscom_user') ?? ''
+  );
+  const [syncPreset, setSyncPreset] = useState<SyncPreset>('5');
+  const [pgnText, setPgnText] = useState('');
+  const [pgnColor, setPgnColor] = useState<Color>('w');
+
+  const [mining, setMining] = useState<MineProgress | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [syncReport, setSyncReport] = useState<{
+    message: string;
+    extractedCount: number;
+  } | null>(null);
+
+  const weakestDna = DNA_LABELS.reduce((min, item) =>
+    profile.dna[item.key] < profile.dna[min.key] ? item : min
+  );
+
+  const avgDna = Math.round(
+    Object.values(profile.dna).reduce((sum, v) => sum + v, 0) /
+      Object.values(profile.dna).length
+  );
+
+  const failureEntries = (
+    Object.entries(profile.failureHistogram) as Array<[FailureMode, number]>
+  ).filter(([, count]) => count > 0);
+
+  const runMiningPipeline = async (loader: () => Promise<SyncResult>) => {
+    setErrorMsg(null);
+    setSyncReport(null);
+    try {
+      setMining({
+        gameIndex: 0,
+        totalGames: 1,
+        ply: 0,
+        totalPlies: 1,
+        status: 'Syncing...',
+      });
+      const res = await loader();
+      if (res.toMine.length === 0) {
+        setSyncReport({
+          message: `Up to date · ${res.skippedExisting} cached`,
+          extractedCount: 0,
+        });
+        await onRefreshData();
+        return;
+      }
+
+      const extracted = await mineGamesDeepAutopsy(res.toMine, (p) => setMining(p));
+      setSyncReport({
+        message: `${extracted.length} moments from ${res.toMine.length} game${res.toMine.length === 1 ? '' : 's'}`,
+        extractedCount: extracted.length,
+      });
+      await onRefreshData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMining(null);
+    }
+  };
+
+  const remineGames = async (targetGames: GameRecord[]) => {
+    if (targetGames.length === 0 || mining) return;
+    await runMiningPipeline(async () => ({
+      fetched: targetGames.length,
+      toMine: targetGames,
+      skippedExisting: 0,
+      skippedAborts: 0,
+    }));
+  };
+
+  const handlePrimarySync = () => {
+    const opts = presetToSyncOptions(syncPreset);
+    if (source === 'lichess') {
+      runMiningPipeline(() => importFromLichess(lichessUser, opts));
+    } else if (source === 'chesscom') {
+      runMiningPipeline(() => importFromChessCom(chessComUser, opts));
+    } else {
+      runMiningPipeline(() => importFromPgnText(pgnText, pgnColor));
+    }
+  };
+
+  const activeInputValue = source === 'lichess' ? lichessUser : chessComUser;
+  const canSync =
+    !mining &&
+    (source === 'pgn' ? pgnText.trim().length > 0 : activeInputValue.trim().length > 0);
+
+  return (
+    <div className="space-y-6">
+      {/* Salon Masthead */}
+      <div className="flex items-end justify-between border-b border-[#c8a15a]/15 pb-3.5">
+        <div className="flex items-baseline gap-3">
+          <h1 className="font-serif text-3xl font-semibold tracking-tight text-[#f4ead8]">
+            Salon
+          </h1>
+          <span className="border-l border-[#c8a15a]/25 pl-3 text-xs tracking-wide text-[#c8a15a]">
+            {weakestDna.label}
+          </span>
+        </div>
+
+        <div className="flex items-baseline gap-3">
+          <span className="font-mono text-xs text-[#8a7a67]">
+            {profile.totalSolved}/{profile.totalAttempted}
+          </span>
+          <span className="font-serif text-2xl font-semibold text-[#dfbe7a]">
+            {avgDna}
+          </span>
+        </div>
+      </div>
+
+      {/* Unified Sync Ledger */}
+      <section className="salon-card rounded-sm p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex rounded-sm border border-[#c8a15a]/18 bg-[#120e0b]/70 p-0.5">
+            {(
+              [
+                { id: 'lichess', label: 'Lichess' },
+                { id: 'chesscom', label: 'Chess.com' },
+                { id: 'pgn', label: 'PGN' },
+              ] as const
+            ).map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setSource(s.id)}
+                className={`rounded-xs px-3 py-1 text-xs font-medium transition cursor-pointer ${
+                  source === s.id
+                    ? 'bg-[#2a2018] text-[#f4ead8]'
+                    : 'text-[#8c7b67] hover:text-[#dfd2bc]'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {source !== 'pgn' && (
+              <select
+                aria-label="Sync game count"
+                value={syncPreset}
+                onChange={(e) => setSyncPreset(e.target.value as SyncPreset)}
+                className="rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] px-2.5 py-1 font-mono text-xs text-[#dfbe7a] focus:border-[#c8a15a] focus:outline-none cursor-pointer"
+              >
+                <option value="new_only">New</option>
+                <option value="1">1</option>
+                <option value="5">5</option>
+                <option value="10">10</option>
+                <option value="20">20</option>
+              </select>
+            )}
+
+            <button
+              type="button"
+              disabled={Boolean(mining)}
+              onClick={() => runMiningPipeline(importSampleGames)}
+              className="flex items-center gap-1.5 rounded-sm border border-[#a6342f]/40 bg-[#a6342f]/15 px-3 py-1 text-xs font-medium text-[#e58982] transition hover:bg-[#a6342f]/25 disabled:opacity-40 cursor-pointer"
+            >
+              <Flame className="h-3.5 w-3.5" />
+              Sample
+            </button>
+          </div>
+        </div>
+
+        {source !== 'pgn' ? (
+          <div className="mt-3 flex gap-2">
+            <input
+              type="text"
+              value={activeInputValue}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (source === 'lichess') {
+                  setLichessUser(val);
+                  localStorage.setItem('crucible_lichess_user', val);
+                } else {
+                  setChessComUser(val);
+                  localStorage.setItem('crucible_chesscom_user', val);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && canSync) handlePrimarySync();
+              }}
+              placeholder={source === 'lichess' ? 'Lichess handle' : 'Chess.com handle'}
+              className="salon-inset w-full rounded-sm px-3.5 py-2 text-sm text-[#f4ead8] placeholder-[#6e6050] focus:border-[#c8a15a]/50 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={!canSync}
+              onClick={handlePrimarySync}
+              className="flex shrink-0 items-center gap-2 rounded-sm bg-[#c8a15a] px-4 py-2 text-xs font-semibold tracking-wide text-[#140f0b] transition hover:bg-[#d9b672] disabled:opacity-35 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${mining ? 'animate-spin' : ''}`} />
+              Sync
+            </button>
+          </div>
+        ) : (
+          <div className="mt-3 space-y-2.5">
+            <textarea
+              rows={3}
+              value={pgnText}
+              onChange={(e) => setPgnText(e.target.value)}
+              placeholder="Paste PGN..."
+              className="salon-inset w-full rounded-sm p-3 font-mono text-xs text-[#eae0ce] placeholder-[#6e6050] focus:border-[#c8a15a]/50 focus:outline-none"
+            />
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setPgnColor((c) => (c === 'w' ? 'b' : 'w'))}
+                className="flex items-center gap-2 rounded-sm border border-[#c8a15a]/25 bg-[#120e0b] px-3 py-1 text-xs text-[#dfd2bc] cursor-pointer"
+              >
+                <span
+                  className={`h-2.5 w-2.5 rounded-full ring-1 ring-[#c8a15a]/40 ${
+                    pgnColor === 'w' ? 'bg-[#f4ead8]' : 'bg-[#2a2018]'
+                  }`}
+                />
+                {pgnColor === 'w' ? 'White' : 'Black'}
+              </button>
+              <button
+                type="button"
+                disabled={!canSync}
+                onClick={handlePrimarySync}
+                className="rounded-sm bg-[#c8a15a] px-4 py-1.5 text-xs font-semibold text-[#140f0b] transition hover:bg-[#d9b672] disabled:opacity-35 cursor-pointer"
+              >
+                Mine
+              </button>
+            </div>
+          </div>
+        )}
+
+        {mining && (
+          <div className="mt-3 space-y-1.5">
+            <div className="flex items-center justify-between font-mono text-[11px] text-[#dfbe7a]">
+              <span>{mining.status}</span>
+              <span>{Math.round((mining.ply / Math.max(1, mining.totalPlies)) * 100)}%</span>
+            </div>
+            <div className="h-[2px] w-full overflow-hidden bg-[#2b2119]">
+              <div
+                className="h-full bg-[#c8a15a] transition-all duration-150"
+                style={{
+                  width: `${Math.min(100, Math.round((mining.ply / Math.max(1, mining.totalPlies)) * 100))}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {errorMsg && <div className="mt-2.5 text-xs text-[#e58982]">{errorMsg}</div>}
+
+        {syncReport && !mining && (
+          <div className="mt-3 flex items-center justify-between border-t border-[#c8a15a]/12 pt-2.5 text-xs text-[#d4c4ac]">
+            <span>{syncReport.message}</span>
+            {syncReport.extractedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onNavigate('autopsy')}
+                className="flex items-center gap-1 font-medium text-[#dfbe7a] hover:text-[#f4ead8] cursor-pointer"
+              >
+                Enter <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 4 Architectural Salon Tiles */}
+      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <button
+          type="button"
+          onClick={() => onNavigate('autopsy')}
+          className="salon-card group flex flex-col justify-between rounded-sm p-4 text-left transition hover:border-[#c8a15a]/40 cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-[#9e8f7b]">
+            <span className="text-xs tracking-wide">Autopsy</span>
+            <Crosshair className="h-4 w-4 text-[#d15b54]" />
+          </div>
+          <div className="mt-4 font-serif text-4xl font-semibold text-[#f4ead8]">
+            {pendingMomentsCount}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('fsrs')}
+          className="salon-card group flex flex-col justify-between rounded-sm p-4 text-left transition hover:border-[#c8a15a]/40 cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-[#9e8f7b]">
+            <span className="text-xs tracking-wide">FSRS Due</span>
+            <Layers className="h-4 w-4 text-[#69a37e]" />
+          </div>
+          <div className="mt-4 font-serif text-4xl font-semibold text-[#f4ead8]">
+            {dueFsrsCount}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('gym')}
+          className="salon-card group flex flex-col justify-between rounded-sm p-4 text-left transition hover:border-[#c8a15a]/40 cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-[#9e8f7b]">
+            <span className="text-xs tracking-wide">Gym</span>
+            <Brain className="h-4 w-4 text-[#c8a15a]" />
+          </div>
+          <div className="mt-4 font-serif text-4xl font-semibold text-[#f4ead8]">
+            {profile.calibration.vizPlyDepth}p
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('forge')}
+          className="salon-card group flex flex-col justify-between rounded-sm p-4 text-left transition hover:border-[#c8a15a]/40 cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-[#9e8f7b]">
+            <span className="text-xs tracking-wide">Forge</span>
+            <Sparkles className="h-4 w-4 text-[#dfbe7a]" />
+          </div>
+          <div className="mt-4 font-serif text-4xl font-semibold text-[#f4ead8]">960</div>
+        </button>
+      </section>
+
+      {/* Scorebook Telemetry + Games Ledger */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <section className="salon-card rounded-sm p-5">
+          <div className="mb-4 flex items-center justify-between border-b border-[#c8a15a]/12 pb-2">
+            <span className="font-serif text-lg font-medium text-[#f4ead8]">Profile</span>
+            <span className="font-mono text-xs text-[#9e8f7b]">{avgDna}</span>
+          </div>
+          <div className="space-y-3">
+            {DNA_LABELS.map((item) => {
+              const score = profile.dna[item.key];
+              const pct = Math.min(100, Math.max(8, ((score - 400) / 1800) * 100));
+              const isWeakest = item.key === weakestDna.key;
+              return (
+                <div key={item.key} className="flex items-center gap-3">
+                  <span className="flex w-24 items-center gap-1.5 text-xs text-[#9e8f7b]">
+                    {isWeakest && <span className="h-1.5 w-1.5 rounded-full bg-[#c8a15a]" />}
+                    <span className={isWeakest ? 'text-[#dfbe7a] font-medium' : ''}>
+                      {item.label}
+                    </span>
+                  </span>
+                  <div className="h-[3px] flex-1 overflow-hidden bg-[#2b2119]">
+                    <div
+                      className={`h-full transition-all ${
+                        isWeakest ? 'bg-[#c8a15a]' : 'bg-[#5c9470]'
+                      }`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  <span className="w-10 text-right font-mono text-xs text-[#b7a690]">
+                    {score}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="salon-card flex flex-col justify-between space-y-4 rounded-sm p-5">
+          <div className="space-y-4">
+            {failureEntries.length > 0 && (
+              <div>
+                <div className="mb-2 text-xs text-[#9e8f7b]">Leaks</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {failureEntries.map(([mode, count]) => (
+                    <span
+                      key={mode}
+                      className="rounded-sm border border-[#a6342f]/35 bg-[#a6342f]/15 px-2.5 py-0.5 text-xs text-[#e58982]"
+                    >
+                      {mode} <span className="ml-1 font-mono font-semibold">{count}</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {structures.length > 0 && (
+              <div>
+                <div className="mb-2 text-xs text-[#9e8f7b]">Structures</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {structures.slice(0, 5).map((s) => (
+                    <span
+                      key={s.structureHash}
+                      className="rounded-sm border border-[#c8a15a]/20 bg-[#140f0b]/60 px-2.5 py-0.5 text-xs text-[#d4c4ac]"
+                    >
+                      <span className="mr-1 font-mono font-semibold text-[#dfbe7a]">
+                        L{s.depthLayer}
+                      </span>
+                      {s.label}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <div className="mb-2 flex items-center justify-between border-b border-[#c8a15a]/12 pb-2">
+                <span className="font-serif text-lg font-medium text-[#f4ead8]">
+                  Ledger ({games.length})
+                </span>
+                <span className="text-[11px] text-[#756756]">Double-tap to re-mine</span>
+              </div>
+              {games.length === 0 ? (
+                <div className="py-6 text-center font-serif text-sm italic text-[#756756]">
+                  No games recorded
+                </div>
+              ) : (
+                <div className="max-h-40 space-y-0.5 overflow-y-auto">
+                  {games.slice(0, 8).map((g) => (
+                    <div
+                      key={g.id}
+                      onDoubleClick={() => remineGames([g])}
+                      title="Double-tap to re-mine"
+                      className="flex items-center justify-between rounded-xs px-2 py-1.5 text-xs text-[#d4c4ac] transition hover:bg-[#241c16] cursor-pointer select-none"
+                    >
+                      <span className="truncate">
+                        {g.white} — {g.black}
+                      </span>
+                      <span className="ml-2 flex shrink-0 items-center gap-2 font-mono text-[11px]">
+                        <span className="text-[#8a7a67]">{g.result}</span>
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            g.analyzed ? 'bg-[#69a37e]' : 'bg-[#c8a15a]'
+                          }`}
+                        />
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};

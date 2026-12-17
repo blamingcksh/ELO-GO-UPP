@@ -1,0 +1,84 @@
+import { Chess } from 'chess.js';
+import { RAW_CORPUS_SEEDS, BAIT_DRILLS } from '../src/data/corpusSeeds.ts';
+import { SAMPLE_GAMES } from '../src/data/sampleGames.ts';
+
+let errors = 0;
+
+console.log(`Verifying ${RAW_CORPUS_SEEDS.length} corpus items...`);
+for (const item of RAW_CORPUS_SEEDS) {
+  try {
+    const chess = new Chess(item.fen);
+    for (let i = 0; i < item.pvUci.length; i++) {
+      const uci = item.pvUci[i];
+      const from = uci.slice(0, 2);
+      const to = uci.slice(2, 4);
+      const promo = uci.length > 4 ? uci[4] : undefined;
+      const mv = chess.move(promo ? { from, to, promotion: promo } : { from, to });
+      if (!mv) {
+        console.error(`[CORPUS FAIL] ${item.id} illegal move at idx ${i}: ${uci}`);
+        errors++;
+        break;
+      }
+    }
+  } catch (err) {
+    console.error(`[CORPUS FAIL] ${item.id}:`, err instanceof Error ? err.message : err);
+    errors++;
+  }
+}
+
+console.log(`Verifying ${BAIT_DRILLS.length} bait drills...`);
+for (const bait of BAIT_DRILLS) {
+  try {
+    const chess = new Chess(bait.fen);
+    const t = bait.temptingUci;
+    const tMove = chess.move(t.length > 4 ? { from: t.slice(0, 2), to: t.slice(2, 4), promotion: t[4] } : { from: t.slice(0, 2), to: t.slice(2, 4) });
+    if (!tMove) {
+      console.error(`[BAIT FAIL] ${bait.id} illegal tempting move: ${t}`);
+      errors++;
+      continue;
+    }
+
+    // Check refutationPvUci:
+    // If isSound === false, refutationPvUci starts AFTER temptingUci
+    // If isSound === true, refutationPvUci starts AT temptingUci
+    const refChess = new Chess(bait.isSound ? bait.fen : chess.fen());
+    for (let i = 0; i < bait.refutationPvUci.length; i++) {
+      const uci = bait.refutationPvUci[i];
+      const mv = refChess.move(
+        uci.length > 4 ? { from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] } : { from: uci.slice(0, 2), to: uci.slice(2, 4) }
+      );
+      if (!mv) {
+        console.error(`[BAIT FAIL] ${bait.id} illegal refutation move at idx ${i}: ${uci}`);
+        errors++;
+        break;
+      }
+    }
+  } catch (err) {
+    console.error(`[BAIT FAIL] ${bait.id}:`, err instanceof Error ? err.message : err);
+    errors++;
+  }
+}
+
+console.log(`Verifying ${SAMPLE_GAMES.length} sample games...`);
+for (const g of SAMPLE_GAMES) {
+  try {
+    const chess = new Chess();
+    chess.loadPgn(g.pgn);
+    const history = chess.history();
+    if (history.length < 10) {
+      console.error(`[GAME FAIL] ${g.id} too short: ${history.length} moves`);
+      errors++;
+    } else {
+      console.log(`  OK ${g.id}: ${history.length} plies`);
+    }
+  } catch (err) {
+    console.error(`[GAME FAIL] ${g.id}:`, err instanceof Error ? err.message : err);
+    errors++;
+  }
+}
+
+if (errors > 0) {
+  console.error(`Verification FAILED with ${errors} error(s).`);
+  process.exit(1);
+}
+console.log(`ALL DATA VERIFIED SUCCESSFULLY: ${RAW_CORPUS_SEEDS.length} corpus, ${BAIT_DRILLS.length} bait drills, ${SAMPLE_GAMES.length} sample games.`);
