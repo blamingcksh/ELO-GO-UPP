@@ -1,6 +1,6 @@
 # ELO GO UPP
 
-Chess brain gym. No fluff. No opening book bloat. Play games, sync games, fix brain leak, Elo go upp.
+Chess brain gym. No opening book bloat. Play games, sync games, fix brain leak, Elo go upp.
 
 **Use live:** https://blamingcksh.github.io/ELO-GO-UPP/
 
