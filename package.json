@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "postinstall": "node scripts/copy-stockfish.mjs",
-    "predev": "node scripts/copy-stockfish.mjs",
-    "prebuild": "node scripts/copy-stockfish.mjs",
+    "postinstall": "node scripts/copy-stockfish.mjs && node scripts/write-build-version.mjs",
+    "predev": "node scripts/copy-stockfish.mjs && node scripts/write-build-version.mjs",
+    "prebuild": "node scripts/copy-stockfish.mjs && node scripts/write-build-version.mjs",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview"

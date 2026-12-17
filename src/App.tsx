@@ -8,6 +8,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { UpdatePrompt } from './components/UpdatePrompt';
 import { DEFAULT_SKILL_PROFILE, db, ensureSkillProfile } from './db/database';
 import { seedCoreCorpus } from './engine/importer';
 import { sfx } from './engine/soundHaptics';
@@ -254,6 +255,8 @@ export function App() {
           );
         })}
       </nav>
+      {/* New Build Refresh Popup */}
+      <UpdatePrompt />
     </div>
   );
 }
