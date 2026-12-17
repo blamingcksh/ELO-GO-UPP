@@ -129,6 +129,15 @@
   user-select: none;
 }
 
+/* iOS / iPadOS PWA Safe Areas so translucent status bar never overlaps */
+.safe-top {
+  padding-top: max(1.25rem, env(safe-area-inset-top));
+}
+
+.safe-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
 ::-webkit-scrollbar {
   width: 5px;
   height: 5px;

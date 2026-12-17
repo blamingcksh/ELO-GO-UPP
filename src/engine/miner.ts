@@ -15,6 +15,7 @@ import {
   computeBoardPhysics,
   moveToUci,
   oppositeColor,
+  uciToSan,
 } from './physics';
 import { stockfish, winProbForColor, type AnalysisResult } from './stockfish';
 
@@ -55,13 +56,13 @@ function buildDiagnostic(fen: string): { prompt: string; squares: Square[] } {
 
   if (phys.overloadedSquares.length > 0) {
     return {
-      prompt: 'Blind Scan: Click the overloaded enemy defender before moving.',
+      prompt: 'Tap the piece stuck defending two things.',
       squares: phys.overloadedSquares,
     };
   }
   if (phys.enemyHangingSquares.length > 0) {
     return {
-      prompt: 'Blind Scan: Click an undefended or under-defended enemy piece.',
+      prompt: 'Tap a loose, undefended piece first.',
       squares: phys.enemyHangingSquares,
     };
   }
@@ -166,7 +167,7 @@ export async function mineGamesDeepAutopsy(
               userPlayedUci: playedUci,
               bestPvUci: pv,
               winDropPct: Math.round(drop),
-              causalSummary: `You played ${history[ply].san} (-${Math.round(drop)}% Win). Play the opponent's side and punish yourself.`,
+              causalSummary: `You played ${history[ply].san} (mistake). Play their side and punish it.`,
               causalAnalysis: causal,
               diagnosticPrompt: diag.prompt,
               diagnosticTargetSquares: diag.squares,
@@ -202,7 +203,7 @@ export async function mineGamesDeepAutopsy(
                 userPlayedUci: playedUci,
                 bestPvUci: pv,
                 winDropPct: Math.round(drop),
-                causalSummary: `Passive move ${history[ply].san} surrendered attacking momentum (-${Math.round(drop)}% Win). Find the sharper continuation.`,
+                causalSummary: `${history[ply].san} was too slow. Find the sharper move to keep attacking.`,
                 causalAnalysis: causal,
                 diagnosticPrompt: diag.prompt,
                 diagnosticTargetSquares: diag.squares,
@@ -254,7 +255,7 @@ export async function mineGamesDeepAutopsy(
                 userPlayedUci: userNextUci,
                 bestPvUci: pv,
                 winDropPct: Math.round(oppGift),
-                causalSummary: `Opponent gifted ${history[ply].san} (+${Math.round(oppGift)}% swing), and you missed the sharpest punish (${history[ply + 1].san}). Execute the kill.`,
+                causalSummary: `They messed up with ${history[ply].san}, and you played ${history[ply + 1].san}. Find the winning move.`,
                 causalAnalysis: causal,
                 diagnosticPrompt: diag.prompt,
                 diagnosticTargetSquares: diag.squares,
@@ -269,6 +270,7 @@ export async function mineGamesDeepAutopsy(
 
           // Lens 3: STEELMAN_DUEL — independent of whether user caught the blunder!
           if (oppGift >= 14 && beforeEval.bestMove && beforeEval.bestMove !== playedUci) {
+            const steelSan = uciToSan(fenBefore, beforeEval.bestMove);
             const steelChess = new Chess(fenBefore);
             if (applyUciMove(steelChess, beforeEval.bestMove)) {
               const steelFen = steelChess.fen();
@@ -288,7 +290,7 @@ export async function mineGamesDeepAutopsy(
                   bestPvUci: pv,
                   steelmanReplyUci: beforeEval.bestMove,
                   winDropPct: Math.round(oppGift),
-                  causalSummary: `Opponent blundered ${history[ply].san}. Steelman mode replaced it with Stockfish's sharpest test (${beforeEval.bestMove}). Hold/counterattack for 6 plies.`,
+                  causalSummary: `They messed up with ${history[ply].san}. What if they played ${steelSan} instead? Survive 3 moves.`,
                   causalAnalysis: causal,
                   diagnosticPrompt: diag.prompt,
                   diagnosticTargetSquares: diag.squares,
@@ -319,7 +321,7 @@ export async function mineGamesDeepAutopsy(
         userPlayedUci: biggestFallback.playedUci,
         bestPvUci: biggestFallback.pv,
         winDropPct: Math.max(5, Math.round(biggestFallback.swing)),
-        causalSummary: `Critical turning point around move ${Math.floor(biggestFallback.ply / 2) + 1}. Punish the structural weakness.`,
+        causalSummary: `Key moment on move ${Math.floor(biggestFallback.ply / 2) + 1}. Find the best move.`,
         causalAnalysis: causal,
         diagnosticPrompt: diag.prompt,
         diagnosticTargetSquares: diag.squares,

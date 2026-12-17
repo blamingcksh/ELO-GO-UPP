@@ -58,6 +58,31 @@ export function applyUciMove(chess: Chess, uci: string): Move | null {
   }
 }
 
+export function uciToSan(fen: string, uci: string): string {
+  try {
+    const chess = new Chess(fen);
+    const mv = applyUciMove(chess, uci);
+    return mv ? mv.san : uci;
+  } catch {
+    return uci;
+  }
+}
+
+export function pvUciToSan(fen: string, pvUci: string[]): string {
+  try {
+    const chess = new Chess(fen);
+    const out: string[] = [];
+    for (const uci of pvUci) {
+      const mv = applyUciMove(chess, uci);
+      if (!mv) break;
+      out.push(mv.san);
+    }
+    return out.length > 0 ? out.join(' ') : pvUci.join(' ');
+  } catch {
+    return pvUci.join(' ');
+  }
+}
+
 export function withFlippedTurn(fen: string): string | null {
   const chess = new Chess(fen);
   if (chess.inCheck()) return null;
@@ -386,25 +411,25 @@ export function analyzeCausalDiff(
 
   if (afterBest.kingRingPressure > before.kingRingPressure) {
     causalBreakdown.push(
-      `King-ring pressure +${afterBest.kingRingPressure - before.kingRingPressure} (${afterBest.enemyKingAttackers} attackers vs ${afterBest.enemyKingDefenders} defenders)`
+      `Adds more attackers around their king (${afterBest.enemyKingAttackers} vs ${afterBest.enemyKingDefenders} defenders)`
     );
   }
   if (afterBest.mobility - before.mobility >= 2) {
-    causalBreakdown.push(`Army mobility surges +${afterBest.mobility - before.mobility} legal squares`);
+    causalBreakdown.push(`Opens up +${afterBest.mobility - before.mobility} more squares for your pieces`);
   }
   if (afterBest.centerControl > before.centerControl) {
-    causalBreakdown.push(`Center control increases (+${afterBest.centerControl - before.centerControl} key squares)`);
+    causalBreakdown.push(`Takes more control of the center`);
   }
   if (before.overloadedSquares.length > 0) {
-    causalBreakdown.push(`Exploits overloaded defender on ${before.overloadedSquares.join(', ')}`);
+    causalBreakdown.push(`Attacks a busy defender on ${before.overloadedSquares.join(', ')}`);
   }
   if (bestMove?.captured) {
-    causalBreakdown.push(`Removes/wins material on ${bestMove.to}`);
+    causalBreakdown.push(`Wins a piece on ${bestMove.to}`);
   }
   if (afterBestChess.isCheckmate()) {
-    causalBreakdown.push(`Delivers forced checkmate geometry`);
+    causalBreakdown.push(`Forced checkmate`);
   } else if (afterBestChess.isCheck()) {
-    causalBreakdown.push(`Forces king response with tempo (check)`);
+    causalBreakdown.push(`Forces their king to move with check`);
   }
 
   if (playedUci) {
@@ -417,33 +442,32 @@ export function analyzeCausalDiff(
       );
     }
     if (pm && afterBest.kingRingPressure > afterPlayed.kingRingPressure + 1) {
-      causalBreakdown.push(`Your move surrendered attacking pressure around ${enemy === 'w' ? 'White' : 'Black'}'s king`);
+      causalBreakdown.push(`Your move let ${enemy === 'w' ? 'White' : 'Black'}'s king off the hook`);
     }
   }
 
   if (causalBreakdown.length === 0) {
-    causalBreakdown.push(`Best line seizes initiative (${motifs.slice(0, 2).join(', ').replace(/_/g, ' ')})`);
+    causalBreakdown.push(`Best move keeps the pressure on`);
   }
 
-  // Construct progressive non-spoiling hints
-  let hint1 = 'Check all Checks, Captures, and Threats—your winning move changes piece coordination immediately.';
+  let hint1 = 'Check all checks, captures, and direct attacks first.';
   if (before.overloadedSquares.length > 0) {
-    hint1 = `An enemy defender is overloaded supporting multiple targets simultaneously.`;
+    hint1 = `One of their pieces is stuck defending two things at once.`;
   } else if (before.enemyHangingSquares.length > 0) {
-    hint1 = `There is loose, undefended material in the opponent's camp—combine threats against it.`;
+    hint1 = `They have a loose, undefended piece — look for a way to attack it.`;
   } else if (motifs.includes('quiet_attack_setup')) {
-    hint1 = `Checks and captures aren't enough here. Look for a quiet move that escalates king-ring pressure or mobility.`;
+    hint1 = `Checks and captures don't work here. Look for a strong quiet move to build an attack.`;
   } else if (motifs.includes('back_rank')) {
-    hint1 = `Inspect the enemy king's back-rank escape squares and rook/queen alignment.`;
+    hint1 = `Look at their king trapped on the back row.`;
   } else if (motifs.includes('discovered_attack')) {
-    hint1 = `Moving a blocking piece with tempo unleashes a hidden slider behind it.`;
+    hint1 = `Moving a piece out of the way opens an attack from behind it.`;
   } else if (motifs.includes('fork')) {
-    hint1 = `Look for a double-attack geometry hitting the king or two unguarded targets at once.`;
+    hint1 = `Look for one move that attacks two things at once.`;
   }
 
-  let hint2 = 'Focus on the sharpest forcing move that leaves the opponent with zero good replies.';
+  let hint2 = 'Look for the sharpest forcing move they cannot easily stop.';
   if (bestMove) {
-    hint2 = `Concentrate your calculation around the ${bestMove.to[0]}-file / ${bestMove.to} sector (${motifs[0].replace(/_/g, ' ')}).`;
+    hint2 = `Look closely around the ${bestMove.to} square.`;
   }
 
   return { hint1, hint2, causalBreakdown };

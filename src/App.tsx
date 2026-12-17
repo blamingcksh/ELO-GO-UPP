@@ -87,11 +87,11 @@ export function App() {
     icon: typeof Home;
     badge?: number;
   }> = [
-    { id: 'deck', label: 'Salon', icon: Home },
-    { id: 'autopsy', label: 'Autopsy', icon: Crosshair, badge: pendingMomentsCount || undefined },
-    { id: 'fsrs', label: 'FSRS', icon: Layers, badge: dueFsrsCount || undefined },
+    { id: 'deck', label: 'Home', icon: Home },
+    { id: 'autopsy', label: 'Review', icon: Crosshair, badge: pendingMomentsCount || undefined },
+    { id: 'fsrs', label: 'Repeat', icon: Layers, badge: dueFsrsCount || undefined },
     { id: 'gym', label: 'Gym', icon: Brain },
-    { id: 'forge', label: 'Forge', icon: Sparkles },
+    { id: 'forge', label: 'Lab', icon: Sparkles },
   ];
 
   const dotColor =
@@ -106,7 +106,7 @@ export function App() {
   return (
     <div className="vienna-grain min-h-screen text-[#eae0ce] lg:flex">
       {/* Desktop Vienna Walnut Rail */}
-      <aside className="hidden lg:flex lg:w-48 lg:shrink-0 lg:flex-col lg:justify-between border-r border-[#c8a15a]/15 bg-[#16110d]/95 px-3 py-6">
+      <aside className="safe-top hidden lg:flex lg:w-48 lg:shrink-0 lg:flex-col lg:justify-between border-r border-[#c8a15a]/15 bg-[#16110d]/95 px-3 pb-6">
         <div>
           <div className="mb-8 border-b border-[#c8a15a]/15 px-2.5 pb-4">
             <div className="flex items-center gap-2.5">
@@ -180,7 +180,7 @@ export function App() {
       </aside>
 
       {/* Main Salon Table */}
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 pt-4 pb-24 md:px-8 md:pt-7 lg:py-8">
+      <main className="safe-top mx-auto w-full max-w-5xl flex-1 px-4 pb-24 md:px-8 lg:pb-8">
         {!booted ? (
           <div className="flex h-[70vh] items-center justify-center">
             <div className="h-2 w-2 rounded-full bg-[#c8a15a] animate-ping" />
@@ -224,7 +224,7 @@ export function App() {
       </main>
 
       {/* Mobile Walnut & Brass Dock */}
-      <nav className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-[#c8a15a]/20 bg-[#16110d]/95 px-2 py-2 shadow-[0_-12px_36px_rgba(0,0,0,0.75)] backdrop-blur-md lg:hidden">
+      <nav className="safe-bottom fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-[#c8a15a]/20 bg-[#16110d]/95 px-2 pt-2 shadow-[0_-12px_36px_rgba(0,0,0,0.75)] backdrop-blur-md lg:hidden">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;

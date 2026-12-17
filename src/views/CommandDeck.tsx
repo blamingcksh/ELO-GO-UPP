@@ -38,14 +38,23 @@ interface CommandDeckProps {
 }
 
 const DNA_LABELS: Array<{ key: keyof SkillProfileRecord['dna']; label: string }> = [
-  { key: 'blunderRadar', label: 'Radar' },
-  { key: 'plyDepth', label: 'Depth' },
-  { key: 'quietAttack', label: 'Attack' },
-  { key: 'baitResistance', label: 'Bait' },
-  { key: 'steelmanSurvival', label: 'Steelman' },
-  { key: 'isomorphicTransfer', label: 'Transfer' },
-  { key: 'prophylaxis', label: 'Prophylaxis' },
+  { key: 'blunderRadar', label: 'Spot Blunders' },
+  { key: 'plyDepth', label: 'Look Ahead' },
+  { key: 'quietAttack', label: 'Attacking' },
+  { key: 'baitResistance', label: 'Spot Traps' },
+  { key: 'steelmanSurvival', label: 'Tough Defense' },
+  { key: 'isomorphicTransfer', label: 'New Boards' },
+  { key: 'prophylaxis', label: 'Stop Threats' },
 ];
+
+const FAILURE_PLAIN: Record<FailureMode, string> = {
+  'Tunnel Vision': 'Missed Threat',
+  'Horizon Cut-off': 'Stopped Early',
+  'Hope Chess': 'Bad Guess',
+  'Missed Gift': 'Missed Win',
+  'Initiative Drop': 'Too Slow',
+  'Phantom Fear': 'Fake Fear',
+};
 
 type SyncSource = 'lichess' | 'chesscom' | 'pgn';
 type SyncPreset = 'new_only' | '1' | '5' | '10' | '20';
@@ -161,10 +170,10 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       <div className="flex items-end justify-between border-b border-[#c8a15a]/15 pb-3.5">
         <div className="flex items-baseline gap-3">
           <h1 className="font-serif text-3xl font-semibold tracking-tight text-[#f4ead8]">
-            Salon
+            Home
           </h1>
           <span className="border-l border-[#c8a15a]/25 pl-3 text-xs tracking-wide text-[#c8a15a]">
-            {weakestDna.label}
+            Weakest: {weakestDna.label}
           </span>
         </div>
 
@@ -340,7 +349,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
           className="salon-card group flex flex-col justify-between rounded-sm p-4 text-left transition hover:border-[#c8a15a]/40 cursor-pointer"
         >
           <div className="flex items-center justify-between text-[#9e8f7b]">
-            <span className="text-xs tracking-wide">Autopsy</span>
+            <span className="text-xs tracking-wide">Review</span>
             <Crosshair className="h-4 w-4 text-[#d15b54]" />
           </div>
           <div className="mt-4 font-serif text-4xl font-semibold text-[#f4ead8]">
@@ -354,7 +363,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
           className="salon-card group flex flex-col justify-between rounded-sm p-4 text-left transition hover:border-[#c8a15a]/40 cursor-pointer"
         >
           <div className="flex items-center justify-between text-[#9e8f7b]">
-            <span className="text-xs tracking-wide">FSRS Due</span>
+            <span className="text-xs tracking-wide">Repeat</span>
             <Layers className="h-4 w-4 text-[#69a37e]" />
           </div>
           <div className="mt-4 font-serif text-4xl font-semibold text-[#f4ead8]">
@@ -372,7 +381,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             <Brain className="h-4 w-4 text-[#c8a15a]" />
           </div>
           <div className="mt-4 font-serif text-4xl font-semibold text-[#f4ead8]">
-            {profile.calibration.vizPlyDepth}p
+            {profile.calibration.vizPlyDepth}m
           </div>
         </button>
 
@@ -382,7 +391,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
           className="salon-card group flex flex-col justify-between rounded-sm p-4 text-left transition hover:border-[#c8a15a]/40 cursor-pointer"
         >
           <div className="flex items-center justify-between text-[#9e8f7b]">
-            <span className="text-xs tracking-wide">Forge</span>
+            <span className="text-xs tracking-wide">Lab</span>
             <Sparkles className="h-4 w-4 text-[#dfbe7a]" />
           </div>
           <div className="mt-4 font-serif text-4xl font-semibold text-[#f4ead8]">960</div>
@@ -393,7 +402,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <section className="salon-card rounded-sm p-5">
           <div className="mb-4 flex items-center justify-between border-b border-[#c8a15a]/12 pb-2">
-            <span className="font-serif text-lg font-medium text-[#f4ead8]">Profile</span>
+            <span className="font-serif text-lg font-medium text-[#f4ead8]">Skills</span>
             <span className="font-mono text-xs text-[#9e8f7b]">{avgDna}</span>
           </div>
           <div className="space-y-3">
@@ -430,14 +439,15 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
           <div className="space-y-4">
             {failureEntries.length > 0 && (
               <div>
-                <div className="mb-2 text-xs text-[#9e8f7b]">Leaks</div>
+                <div className="mb-2 text-xs text-[#9e8f7b]">Common Mistakes</div>
                 <div className="flex flex-wrap gap-1.5">
                   {failureEntries.map(([mode, count]) => (
                     <span
                       key={mode}
                       className="rounded-sm border border-[#a6342f]/35 bg-[#a6342f]/15 px-2.5 py-0.5 text-xs text-[#e58982]"
                     >
-                      {mode} <span className="ml-1 font-mono font-semibold">{count}</span>
+                      {FAILURE_PLAIN[mode] ?? mode}{' '}
+                      <span className="ml-1 font-mono font-semibold">{count}</span>
                     </span>
                   ))}
                 </div>
@@ -446,7 +456,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
 
             {structures.length > 0 && (
               <div>
-                <div className="mb-2 text-xs text-[#9e8f7b]">Structures</div>
+                <div className="mb-2 text-xs text-[#9e8f7b]">Repeated Positions</div>
                 <div className="flex flex-wrap gap-1.5">
                   {structures.slice(0, 5).map((s) => (
                     <span
@@ -454,7 +464,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                       className="rounded-sm border border-[#c8a15a]/20 bg-[#140f0b]/60 px-2.5 py-0.5 text-xs text-[#d4c4ac]"
                     >
                       <span className="mr-1 font-mono font-semibold text-[#dfbe7a]">
-                        L{s.depthLayer}
+                        Lv{s.depthLayer}
                       </span>
                       {s.label}
                     </span>
@@ -466,9 +476,9 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             <div>
               <div className="mb-2 flex items-center justify-between border-b border-[#c8a15a]/12 pb-2">
                 <span className="font-serif text-lg font-medium text-[#f4ead8]">
-                  Ledger ({games.length})
+                  Games ({games.length})
                 </span>
-                <span className="text-[11px] text-[#756756]">Double-tap to re-mine</span>
+                <span className="text-[11px] text-[#756756]">Double-tap to re-scan</span>
               </div>
               {games.length === 0 ? (
                 <div className="py-6 text-center font-serif text-sm italic text-[#756756]">

@@ -4,7 +4,7 @@ import { Bookmark, Dices, RotateCcw, Swords } from 'lucide-react';
 import type { Key } from 'chessground/types';
 import { ChessBoard } from '../components/ChessBoard';
 import { db, updateSkillDna } from '../db/database';
-import { applyUciMove, computeBoardPhysics, moveToUci } from '../engine/physics';
+import { applyUciMove, computeBoardPhysics, moveToUci, pvUciToSan } from '../engine/physics';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { scoreCpForColor, stockfish } from '../engine/stockfish';
 import type { Color, NoveltyRecord, NoveltyTelemetry } from '../types';
@@ -220,6 +220,9 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
         ? 'border-[#c8a15a]/45 bg-[#c8a15a]/15 text-[#dfbe7a]'
         : 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]';
 
+  const verdictLabel =
+    verdict === 'SOUND' ? 'Good' : verdict === 'SHARP_GAMBIT' ? 'Risky' : 'Losing';
+
   return (
     <div className="space-y-4">
       {/* Salon Control Strip */}
@@ -254,7 +257,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
               sfx.play('toggle');
               resetBoard(false);
             }}
-            title="Tap for new 960 · Double-tap for standard"
+            title="Tap for random setup · Double-tap for normal"
             className={`flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
               is960
                 ? 'border-[#c8a15a]/55 bg-[#c8a15a]/15 text-[#dfbe7a]'
@@ -262,7 +265,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
             }`}
           >
             <Dices className="h-3.5 w-3.5" />
-            960
+            Random
           </button>
 
           <button
@@ -278,7 +281,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
             }`}
           >
             <Swords className="h-3.5 w-3.5" />
-            Spar
+            vs Engine
           </button>
         </div>
 
@@ -319,20 +322,20 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
         <div className="salon-card space-y-4 rounded-sm p-5">
           <div className="flex items-baseline justify-between border-b border-[#c8a15a]/12 pb-2.5">
             <span className="font-serif text-lg font-medium text-[#f4ead8]">
-              {analyzing ? 'Evaluating...' : verdict.replace('_', ' ')}
+              {analyzing ? 'Checking...' : verdictLabel}
             </span>
             {savedNotice && <span className="text-xs text-[#88c29d]">{savedNotice}</span>}
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
             <div className="salon-inset rounded-sm p-3">
-              <div className="text-[11px] text-[#8a7a67]">Tempo</div>
+              <div className="text-[11px] text-[#8a7a67]">Speed</div>
               <div className="mt-0.5 font-mono text-lg font-semibold text-[#f4ead8]">
                 {telemetry.tempoEfficiency}%
               </div>
             </div>
             <div className="salon-inset rounded-sm p-3">
-              <div className="text-[11px] text-[#8a7a67]">Mobility</div>
+              <div className="text-[11px] text-[#8a7a67]">Active</div>
               <div className="mt-0.5 font-mono text-lg font-semibold text-[#88c29d]">
                 {telemetry.mobilityDelta >= 0 ? `+${telemetry.mobilityDelta}` : telemetry.mobilityDelta}
               </div>
@@ -344,7 +347,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
               </div>
             </div>
             <div className="salon-inset rounded-sm p-3">
-              <div className="text-[11px] text-[#8a7a67]">Risk</div>
+              <div className="text-[11px] text-[#8a7a67]">Danger</div>
               <div className="mt-0.5 font-mono text-lg font-semibold text-[#e58982]">
                 {telemetry.kingRingRisk}%
               </div>
@@ -353,7 +356,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
 
           {refutationPv.length > 0 && (
             <div className="rounded-sm border border-[#a6342f]/40 bg-[#a6342f]/15 px-3 py-2 font-mono text-xs text-[#e58982]">
-              Refutation: {refutationPv.join(' ')}
+              Punished by: {pvUciToSan(fen, refutationPv)}
             </div>
           )}
 

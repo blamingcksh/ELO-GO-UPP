@@ -133,7 +133,7 @@ export const SwipeVerdictRail: React.FC<SwipeVerdictRailProps> = ({
         style={{ opacity: 0.65 + leftIntensity * 0.35 }}
       >
         <ChevronLeft className="h-3.5 w-3.5" />
-        Refute
+        Trap
       </span>
 
       <div
@@ -147,7 +147,7 @@ export const SwipeVerdictRail: React.FC<SwipeVerdictRailProps> = ({
         className="flex items-center gap-1 text-xs font-medium tracking-wide text-[#7ab68f] transition-opacity"
         style={{ opacity: 0.65 + rightIntensity * 0.35 }}
       >
-        Sound
+        Real
         <ChevronRight className="h-3.5 w-3.5" />
       </span>
     </div>

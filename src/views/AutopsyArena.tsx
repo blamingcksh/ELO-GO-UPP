@@ -6,7 +6,7 @@ import { ChessBoard } from '../components/ChessBoard';
 import { HoldButton, SwipeNextPill } from '../components/GestureControls';
 import { db, recordFailureModeTag, updateSkillDna } from '../db/database';
 import { queueMomentToFsrs } from '../engine/fsrsManager';
-import { applyUciMove, moveToUci } from '../engine/physics';
+import { applyUciMove, moveToUci, pvUciToSan } from '../engine/physics';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { stockfish, winProbForColor } from '../engine/stockfish';
 import { useSwipe } from '../hooks/useGestures';
@@ -24,21 +24,48 @@ interface AutopsyArenaProps {
   onGoToCommandDeck: () => void;
 }
 
-const FAILURE_MODES: FailureMode[] = [
-  'Tunnel Vision',
-  'Horizon Cut-off',
-  'Hope Chess',
-  'Missed Gift',
-  'Initiative Drop',
-  'Phantom Fear',
+const MAX_STRIKES = 2;
+
+const FAILURE_MODE_LABELS: Array<{ key: FailureMode; label: string }> = [
+  { key: 'Tunnel Vision', label: 'Missed Threat' },
+  { key: 'Horizon Cut-off', label: 'Stopped Early' },
+  { key: 'Hope Chess', label: 'Bad Guess' },
+  { key: 'Missed Gift', label: 'Missed Win' },
+  { key: 'Initiative Drop', label: 'Too Slow' },
+  { key: 'Phantom Fear', label: 'Fake Fear' },
 ];
 
-const LENS_PILL: Record<AutopsyLens, { label: string; tone: string }> = {
-  ROLE_REVERSAL: { label: 'Role Reversal', tone: 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]' },
-  MISSED_PUNISHMENT: { label: 'Missed Gift', tone: 'border-[#c8a15a]/45 bg-[#c8a15a]/15 text-[#dfbe7a]' },
-  STEELMAN_DUEL: { label: 'Steelman', tone: 'border-[#9a7861]/45 bg-[#9a7861]/15 text-[#e0c8b4]' },
-  INITIATIVE_DROP: { label: 'Initiative', tone: 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]' },
+const LENS_PILL: Record<AutopsyLens, { label: string; tone: string; isOppMistake: boolean }> = {
+  ROLE_REVERSAL: {
+    label: 'Punish Yourself',
+    tone: 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]',
+    isOppMistake: false,
+  },
+  MISSED_PUNISHMENT: {
+    label: 'Missed Win',
+    tone: 'border-[#c8a15a]/45 bg-[#c8a15a]/15 text-[#dfbe7a]',
+    isOppMistake: true,
+  },
+  STEELMAN_DUEL: {
+    label: 'Tough Reply',
+    tone: 'border-[#9a7861]/45 bg-[#9a7861]/15 text-[#e0c8b4]',
+    isOppMistake: true,
+  },
+  INITIATIVE_DROP: {
+    label: 'Keep Attacking',
+    tone: 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]',
+    isOppMistake: false,
+  },
 };
+
+function plainSummary(m: MomentRecord): string {
+  // Clean up any legacy jargon stored in older IndexedDB rows
+  return m.causalSummary
+    .replace(/Steelman mode replaced it with Stockfish's sharpest test/gi, 'What if they played')
+    .replace(/Hold\/counterattack for 6 plies\.?/gi, 'Survive 3 moves.')
+    .replace(/surrendered attacking momentum/gi, 'was too slow')
+    .replace(/Execute the kill\.?/gi, 'Find the winning move.');
+}
 
 export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   moments,
@@ -78,11 +105,17 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info' | 'success'; text: string } | null>(null);
   const [checkingEngine, setCheckingEngine] = useState(false);
   const [solvedState, setSolvedState] = useState(false);
+  const [failedOutcome, setFailedOutcome] = useState(false);
   const [selectedFailureMode, setSelectedFailureMode] = useState<FailureMode | undefined>(undefined);
 
   const timeLimit = profile.calibration.autopsySeconds;
   const [secondsLeft, setSecondsLeft] = useState(timeLimit);
-  const timerActiveRef = useRef(true);
+  const flaggedRef = useRef(false);
+
+  const bestSanLine = useMemo(
+    () => (current ? pvUciToSan(current.fen, current.bestPvUci) : ''),
+    [current?.id, current?.fen, current?.bestPvUci]
+  );
 
   useEffect(() => {
     if (!current) return;
@@ -100,20 +133,17 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setWrongAttempts(0);
     setFeedback(null);
     setSolvedState(current.solved);
+    setFailedOutcome(false);
     setSelectedFailureMode(current.failureMode);
     setSecondsLeft(timeLimit);
-    timerActiveRef.current = !current.solved;
+    flaggedRef.current = current.solved;
   }, [current?.id, timeLimit]);
 
   useEffect(() => {
     if (!current || solvedState) return;
     const id = window.setInterval(() => {
       setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          timerActiveRef.current = false;
-          sfx.play('wrong');
-          return 0;
-        }
+        if (prev <= 1) return 0;
         const next = prev - 1;
         if (next <= 5) sfx.play('tick');
         return next;
@@ -121,6 +151,50 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     }, 1000);
     return () => window.clearInterval(id);
   }, [current?.id, solvedState]);
+
+  const finalizeSolve = async (failed = false, reason?: 'time' | 'strikes' | 'reveal') => {
+    if (!current || flaggedRef.current) return;
+    flaggedRef.current = true;
+    setSolvedState(true);
+    setFailedOutcome(failed);
+
+    if (reason === 'time') {
+      sfx.play('wrong');
+      setFeedback({ type: 'error', text: `Time up · Best: ${bestSanLine}` });
+    } else if (reason === 'strikes') {
+      setFeedback({ type: 'error', text: `Out of tries · Best: ${bestSanLine}` });
+    }
+
+    await db.moments.update(current.id, {
+      solved: true,
+      attempts: current.attempts + wrongAttempts + 1,
+    });
+
+    const dnaKey =
+      current.lens === 'STEELMAN_DUEL'
+        ? 'steelmanSurvival'
+        : current.lens === 'INITIATIVE_DROP'
+          ? 'quietAttack'
+          : 'plyDepth';
+
+    if (failed) {
+      await updateSkillDna(dnaKey, -14, false);
+      await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: false });
+    } else {
+      sfx.play('solve');
+      const clean = wrongAttempts === 0 && hintsUsed === 0 && secondsLeft > 0;
+      await updateSkillDna(dnaKey, clean ? 22 : 8, true);
+      await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: clean });
+    }
+    await onRefreshData();
+  };
+
+  // Hard flag when clock hits 0 — no overtime guessing
+  useEffect(() => {
+    if (current && !solvedState && secondsLeft === 0 && !flaggedRef.current) {
+      finalizeSolve(true, 'time');
+    }
+  }, [secondsLeft, solvedState, current?.id]);
 
   const handleNextMoment = () => {
     const nextPending = pending.find((m) => m.id !== current?.id) ?? pending[0];
@@ -149,7 +223,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     return (
       <div className="flex h-[65vh] flex-col items-center justify-center gap-4 text-center">
         <Crosshair className="h-8 w-8 text-[#756756]" />
-        <div className="font-serif text-lg italic text-[#9e8f7b]">No moments queued</div>
+        <div className="font-serif text-lg italic text-[#9e8f7b]">No moments to review</div>
         <button
           type="button"
           onClick={onGoToCommandDeck}
@@ -162,6 +236,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   }
 
   const lensPill = LENS_PILL[current.lens];
+  const triesLeft = Math.max(0, MAX_STRIKES - wrongAttempts);
 
   const handleDiagnosticClick = (sq: string) => {
     if (diagnosticDone || solvedState) return;
@@ -177,34 +252,26 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     }
   };
 
-  const finalizeSolve = async (surrendered = false) => {
-    setSolvedState(true);
-    timerActiveRef.current = false;
-    await db.moments.update(current.id, {
-      solved: true,
-      attempts: current.attempts + wrongAttempts + 1,
-    });
-    const dnaKey =
-      current.lens === 'STEELMAN_DUEL'
-        ? 'steelmanSurvival'
-        : current.lens === 'INITIATIVE_DROP'
-          ? 'quietAttack'
-          : 'plyDepth';
+  const registerStrike = async (moveSan: string, detail?: string) => {
+    sfx.play('wrong');
+    const nextWrong = wrongAttempts + 1;
+    setWrongAttempts(nextWrong);
+    setHintsUsed((h) => Math.min(2, h + 1));
 
-    if (surrendered) {
-      await updateSkillDna(dnaKey, -14, false);
-      await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: false });
-    } else {
-      sfx.play('solve');
-      const clean = wrongAttempts === 0 && hintsUsed === 0 && secondsLeft > 0;
-      await updateSkillDna(dnaKey, clean ? 22 : 8, true);
-      await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: clean });
+    if (nextWrong >= MAX_STRIKES) {
+      await finalizeSolve(true, 'strikes');
+      return;
     }
-    await onRefreshData();
+
+    const clue = detail ?? current.causalAnalysis?.hint1 ?? 'Check forcing moves first.';
+    setFeedback({
+      type: 'error',
+      text: `${moveSan} is wrong (1 try left) · ${clue}`,
+    });
   };
 
   const handleUserMove = async (from: string, to: string, promotion?: string) => {
-    if (solvedState || checkingEngine) return;
+    if (solvedState || checkingEngine || secondsLeft <= 0) return;
     const chess = new Chess(fen);
     const mv = chess.move(promotion ? { from, to, promotion } : { from, to });
     if (!mv) return;
@@ -225,13 +292,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           : 50;
 
         if (winBefore - winAfter > 13 && uci !== current.bestPvUci[steelmanPliesDone]) {
-          sfx.play('wrong');
-          setWrongAttempts((w) => w + 1);
-          setHintsUsed((h) => Math.min(2, h + 1));
-          setFeedback({
-            type: 'error',
-            text: `${mv.san} drops -${Math.round(winBefore - winAfter)}%`,
-          });
+          await registerStrike(mv.san, `Drops your chances by ${Math.round(winBefore - winAfter)}%.`);
           return;
         }
 
@@ -241,7 +302,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         const nextPlies = steelmanPliesDone + 1;
 
         if (chess.isGameOver() || nextPlies >= 5) {
-          setFeedback({ type: 'success', text: 'Held.' });
+          setFeedback({ type: 'success', text: 'Survived!' });
           await finalizeSolve(false);
           return;
         }
@@ -253,7 +314,10 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           setFen(chess.fen());
           setLastMove([replyUci.slice(0, 2) as Key, replyUci.slice(2, 4) as Key]);
           setSteelmanPliesDone(nextPlies + 1);
-          setFeedback({ type: 'info', text: `${nextPlies + 1}/6` });
+          setFeedback({
+            type: 'info',
+            text: `Good (${mv.san}) · Move ${Math.ceil((nextPlies + 1) / 2)} of 3`,
+          });
         } else {
           await finalizeSolve(false);
         }
@@ -286,18 +350,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     }
 
     if (!accepted) {
-      sfx.play('wrong');
-      const nextWrong = wrongAttempts + 1;
-      setWrongAttempts(nextWrong);
-      setHintsUsed((h) => Math.min(2, h + 1));
-      const causal = current.causalAnalysis;
-      setFeedback({
-        type: 'error',
-        text:
-          nextWrong === 1
-            ? `${mv.san} fails · ${causal?.hint1 ?? 'Recalculate forcing lines.'}`
-            : `${mv.san} fails · ${causal?.hint2 ?? 'Focus on the critical target.'}`,
-      });
+      await registerStrike(mv.san);
       return;
     }
 
@@ -309,7 +362,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     const targetUserPlies = Math.max(1, Math.min(3, Math.ceil(current.bestPvUci.length / 2)));
 
     if (chess.isCheckmate() || nextProved >= targetUserPlies || (!deviatedBranch && pvStep + 1 >= activePv.length)) {
-      setFeedback({ type: 'success', text: `Proved (${mv.san})` });
+      setFeedback({ type: 'success', text: `Nice (${mv.san})` });
       await finalizeSolve(false);
       return;
     }
@@ -333,7 +386,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       setFen(chess.fen());
       setLastMove([oppUci.slice(0, 2) as Key, oppUci.slice(2, 4) as Key]);
       if (chess.isGameOver() || (nextBranchPv !== null && nextBranchPv.length === 0)) {
-        setFeedback({ type: 'success', text: 'Proved.' });
+        setFeedback({ type: 'success', text: 'Solved.' });
         await finalizeSolve(false);
       } else {
         if (nextBranchPv !== null) {
@@ -369,11 +422,22 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             {lensPill.label}
           </span>
           <span className="font-mono text-xs text-[#8a7a67]">
-            M{current.moveNumber} · L{current.depthLayer}
+            Move {current.moveNumber}
           </span>
         </div>
 
         <div className="flex items-center gap-3">
+          {/* 2-Strike Tries Indicator */}
+          <div className="flex items-center gap-1" title={`${triesLeft} tries left`}>
+            {Array.from({ length: MAX_STRIKES }).map((_, idx) => (
+              <span
+                key={idx}
+                className={`h-2 w-2 rounded-full transition ${
+                  idx < triesLeft ? 'bg-[#c8a15a]' : 'bg-[#a6342f]/40'
+                }`}
+              />
+            ))}
+          </div>
           <span className="font-mono text-xs text-[#8a7a67]">{pending.length} left</span>
           <div
             onDoubleClick={resetCurrent}
@@ -427,12 +491,19 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             <div className="flex items-baseline justify-between gap-3 border-b border-[#c8a15a]/12 pb-3">
               <div>
                 <div className="font-serif text-xl font-semibold text-[#f4ead8]">
-                  {current.sideToPlay === 'w' ? 'White to play' : 'Black to play'}
+                  {current.sideToPlay === 'w' ? 'White to move' : 'Black to move'}
                 </div>
-                <div className="mt-1 text-xs text-[#9e8f7b]">{current.causalSummary}</div>
+                <div className="mt-1 text-xs text-[#9e8f7b]">{plainSummary(current)}</div>
               </div>
-              <span className="shrink-0 font-mono text-xs font-semibold text-[#e58982]">
-                -{current.winDropPct}%
+              <span
+                title="How much this mistake changed the chance to win"
+                className={`shrink-0 font-mono text-xs font-semibold ${
+                  lensPill.isOppMistake ? 'text-[#dfbe7a]' : 'text-[#e58982]'
+                }`}
+              >
+                {lensPill.isOppMistake
+                  ? `+${current.winDropPct}% swing`
+                  : `-${current.winDropPct}% win`}
               </span>
             </div>
 
@@ -466,7 +537,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             {checkingEngine && (
               <div className="flex items-center gap-2 text-xs text-[#dfbe7a]">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#c8a15a] animate-ping" />
-                Checking line...
+                Checking move...
               </div>
             )}
 
@@ -483,22 +554,22 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                       text: nextH === 1 ? (causal?.hint1 ?? '') : (causal?.hint2 ?? ''),
                     });
                   }}
-                  title="Causal hint"
+                  title="Get a clue"
                   className="flex h-9 w-9 items-center justify-center rounded-sm border border-[#c8a15a]/25 bg-[#140f0b]/70 text-[#dfbe7a] transition hover:border-[#c8a15a]/60 cursor-pointer"
                 >
                   <Lightbulb className="h-4 w-4" />
                 </button>
 
                 <HoldButton
-                  label="Hold to reveal"
+                  label="Hold for answer"
                   onConfirm={async () => {
                     setWrongAttempts((w) => w + 1);
                     setHintsUsed(2);
                     setFeedback({
                       type: 'info',
-                      text: `PV: ${current.bestPvUci.join(' ')}`,
+                      text: `Best: ${bestSanLine}`,
                     });
-                    await finalizeSolve(true);
+                    await finalizeSolve(true, 'reveal');
                   }}
                 />
               </div>
@@ -507,9 +578,13 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             {solvedState && (
               <div className="space-y-4">
                 <div className="salon-inset rounded-sm p-3.5">
-                  <div className="flex items-center gap-1.5 font-mono text-xs font-semibold text-[#88c29d]">
+                  <div
+                    className={`flex items-center gap-1.5 font-mono text-xs font-semibold ${
+                      failedOutcome ? 'text-[#e58982]' : 'text-[#88c29d]'
+                    }`}
+                  >
                     <Check className="h-3.5 w-3.5" />
-                    {current.bestPvUci.join(' ')}
+                    {bestSanLine}
                   </div>
                   <ul className="mt-2 space-y-1 text-xs text-[#b7a690]">
                     {(current.causalAnalysis?.causalBreakdown ?? []).map((line, i) => (
@@ -518,21 +593,24 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                   </ul>
                 </div>
 
-                <div className="flex flex-wrap gap-1.5">
-                  {FAILURE_MODES.map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => handleTagFailureMode(mode)}
-                      className={`rounded-sm border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-                        selectedFailureMode === mode
-                          ? 'border-[#a6342f]/60 bg-[#a6342f]/25 text-[#f0a59f]'
-                          : 'border-[#c8a15a]/15 bg-[#140f0b]/60 text-[#9e8f7b] hover:text-[#f4ead8]'
-                      }`}
-                    >
-                      {mode}
-                    </button>
-                  ))}
+                <div>
+                  <div className="mb-1.5 text-[11px] text-[#8a7a67]">Why did you miss it?</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {FAILURE_MODE_LABELS.map((item) => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => handleTagFailureMode(item.key)}
+                        className={`rounded-sm border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                          selectedFailureMode === item.key
+                            ? 'border-[#a6342f]/60 bg-[#a6342f]/25 text-[#f0a59f]'
+                            : 'border-[#c8a15a]/15 bg-[#140f0b]/60 text-[#9e8f7b] hover:text-[#f4ead8]'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}
