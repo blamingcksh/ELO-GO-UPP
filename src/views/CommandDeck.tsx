@@ -1,14 +1,20 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ArrowRight,
   Brain,
   Crosshair,
+  Download,
   Flame,
   Layers,
   RefreshCw,
   Sparkles,
+  Upload,
 } from 'lucide-react';
-import { updateCalibration } from '../db/database';
+import {
+  exportDatabaseBackup,
+  importDatabaseBackup,
+  updateCalibration,
+} from '../db/database';
 import {
   importFromChessCom,
   importFromLichess,
@@ -101,6 +107,61 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
     message: string;
     extractedCount: number;
   } | null>(null);
+  const [backupNotice, setBackupNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleExportBackup = async () => {
+    setBackupNotice(null);
+    try {
+      const payload = await exportDatabaseBackup();
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().slice(0, 10);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `elo-go-upp-backup-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      sfx.play('solve');
+      setBackupNotice({
+        type: 'ok',
+        text: `Saved (${payload.data.games.length} games, ${payload.data.fsrsCards.length} cards)`,
+      });
+    } catch (err) {
+      sfx.play('wrong');
+      setBackupNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Backup failed',
+      });
+    }
+  };
+
+  const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBackupNotice(null);
+    try {
+      const text = await file.text();
+      const summary = await importDatabaseBackup(text);
+      await onRefreshData();
+      sfx.play('solve');
+      setBackupNotice({
+        type: 'ok',
+        text: `Restored ${summary.games} games, ${summary.fsrsCards} cards`,
+      });
+    } catch (err) {
+      sfx.play('wrong');
+      setBackupNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Restore failed',
+      });
+    }
+  };
 
   const weakestDna = DNA_LABELS.reduce((min, item) =>
     profile.dna[item.key] < profile.dna[min.key] ? item : min
@@ -551,6 +612,45 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#c8a15a]/12 pt-3">
+            <span
+              className={`text-[11px] ${
+                backupNotice
+                  ? backupNotice.type === 'ok'
+                    ? 'text-[#88c29d]'
+                    : 'text-[#e58982]'
+                  : 'text-[#756756]'
+              }`}
+            >
+              {backupNotice ? backupNotice.text : 'Local data only'}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleExportBackup}
+                className="flex items-center gap-1 rounded-sm border border-[#c8a15a]/20 bg-[#140f0b]/70 px-2.5 py-1 text-[11px] font-medium text-[#d4c4ac] transition hover:border-[#c8a15a]/50 hover:text-[#f4ead8] cursor-pointer"
+              >
+                <Download className="h-3 w-3 text-[#c8a15a]" />
+                Backup
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex items-center gap-1 rounded-sm border border-[#c8a15a]/20 bg-[#140f0b]/70 px-2.5 py-1 text-[11px] font-medium text-[#d4c4ac] transition hover:border-[#c8a15a]/50 hover:text-[#f4ead8] cursor-pointer"
+              >
+                <Upload className="h-3 w-3 text-[#c8a15a]" />
+                Restore
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleRestoreFile}
+                className="hidden"
+              />
             </div>
           </div>
         </section>

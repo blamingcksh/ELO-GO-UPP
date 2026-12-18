@@ -375,9 +375,13 @@ export function classifyMotifs(fen: string, pvUci: string[]): Motif[] {
       // Check if moved piece attacks a valuable enemy piece that shields king/queen
       const enemyK = afterFirst.findPiece({ type: 'k', color: enemy })[0];
       if (enemyK) {
-        const df = Math.sign(enemyK.charCodeAt(0) - firstMove.to.charCodeAt(0));
-        const dr = Math.sign(enemyK.charCodeAt(1) - firstMove.to.charCodeAt(1));
-        if (df === 0 || dr === 0 || Math.abs(df) === Math.abs(dr)) {
+        const rawDf = enemyK.charCodeAt(0) - firstMove.to.charCodeAt(0);
+        const rawDr = enemyK.charCodeAt(1) - firstMove.to.charCodeAt(1);
+        const onRay =
+          (movedPiece.type === 'b' && Math.abs(rawDf) === Math.abs(rawDr)) ||
+          (movedPiece.type === 'r' && (rawDf === 0 || rawDr === 0)) ||
+          (movedPiece.type === 'q' && (rawDf === 0 || rawDr === 0 || Math.abs(rawDf) === Math.abs(rawDr)));
+        if (onRay) {
           motifs.add('pin');
         }
       }

@@ -242,7 +242,13 @@ export async function importFromLichess(
       continue;
     }
 
-    const meta = extractStructureFromPgn(data.pgn);
+    let meta: ReturnType<typeof extractStructureFromPgn>;
+    try {
+      meta = extractStructureFromPgn(data.pgn);
+    } catch {
+      skippedAborts++;
+      continue;
+    }
     if (meta.plyCount < 6) {
       skippedAborts++;
       continue;

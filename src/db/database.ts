@@ -144,3 +144,160 @@ export async function updateCalibration(
   await db.skillProfile.put(updated);
   return updated;
 }
+
+export interface CrucibleBackupV1 {
+  app: 'ELO-GO-UPP';
+  schemaVersion: 1;
+  exportedAt: string;
+  data: {
+    games: GameRecord[];
+    moments: MomentRecord[];
+    fsrsCards: FsrsCardRecord[];
+    userCorpus: CorpusItem[];
+    skillProfile: SkillProfileRecord[];
+    structureDepth: StructureDepthRecord[];
+    novelties: NoveltyRecord[];
+  };
+}
+
+export interface RestoreSummary {
+  games: number;
+  moments: number;
+  fsrsCards: number;
+  novelties: number;
+}
+
+export async function exportDatabaseBackup(): Promise<CrucibleBackupV1> {
+  const [games, moments, fsrsCards, allCorpus, skillProfile, structureDepth, novelties] =
+    await Promise.all([
+      db.games.toArray(),
+      db.moments.toArray(),
+      db.fsrsCards.toArray(),
+      db.corpus.toArray(),
+      db.skillProfile.toArray(),
+      db.structureDepth.toArray(),
+      db.novelties.toArray(),
+    ]);
+
+  return {
+    app: 'ELO-GO-UPP',
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    data: {
+      games,
+      moments,
+      fsrsCards,
+      userCorpus: allCorpus.filter((c) => c.source === 'user_mined'),
+      skillProfile,
+      structureDepth,
+      novelties,
+    },
+  };
+}
+
+export function parseAndValidateBackup(rawJson: string): CrucibleBackupV1 {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error('File is not valid JSON.');
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Invalid backup format.');
+  }
+
+  const obj = parsed as Partial<CrucibleBackupV1>;
+  if (obj.app !== 'ELO-GO-UPP' || obj.schemaVersion !== 1 || !obj.data) {
+    throw new Error('Not a valid ELO GO UPP backup file.');
+  }
+
+  const d = obj.data;
+  if (
+    !Array.isArray(d.games) ||
+    !Array.isArray(d.moments) ||
+    !Array.isArray(d.fsrsCards) ||
+    !Array.isArray(d.skillProfile) ||
+    !Array.isArray(d.structureDepth) ||
+    !Array.isArray(d.novelties)
+  ) {
+    throw new Error('Backup file is missing required tables.');
+  }
+
+  // Rehydrate ts-fsrs Date fields lost during JSON serialization
+  const hydratedCards: FsrsCardRecord[] = d.fsrsCards.map((rec) => ({
+    ...rec,
+    card: {
+      ...rec.card,
+      due: new Date(rec.card.due),
+      last_review: rec.card.last_review ? new Date(rec.card.last_review) : undefined,
+    },
+  }));
+
+  return {
+    app: 'ELO-GO-UPP',
+    schemaVersion: 1,
+    exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : new Date().toISOString(),
+    data: {
+      games: d.games,
+      moments: d.moments,
+      fsrsCards: hydratedCards,
+      userCorpus: Array.isArray(d.userCorpus) ? d.userCorpus : [],
+      skillProfile: d.skillProfile,
+      structureDepth: d.structureDepth,
+      novelties: d.novelties,
+    },
+  };
+}
+
+export async function importDatabaseBackup(rawJson: string): Promise<RestoreSummary> {
+  const backup = parseAndValidateBackup(rawJson);
+  const { games, moments, fsrsCards, userCorpus, skillProfile, structureDepth, novelties } =
+    backup.data;
+
+  await db.transaction(
+    'rw',
+    [
+      db.games,
+      db.moments,
+      db.fsrsCards,
+      db.corpus,
+      db.skillProfile,
+      db.structureDepth,
+      db.novelties,
+    ],
+    async () => {
+      await Promise.all([
+        db.games.clear(),
+        db.moments.clear(),
+        db.fsrsCards.clear(),
+        db.skillProfile.clear(),
+        db.structureDepth.clear(),
+        db.novelties.clear(),
+      ]);
+
+      if (games.length > 0) await db.games.bulkPut(games);
+      if (moments.length > 0) await db.moments.bulkPut(moments);
+      if (fsrsCards.length > 0) await db.fsrsCards.bulkPut(fsrsCards);
+      if (userCorpus.length > 0) await db.corpus.bulkPut(userCorpus);
+      if (skillProfile.length > 0) {
+        const patched = skillProfile.map((p) => ({
+          ...p,
+          calibration: { ...DEFAULT_SKILL_PROFILE.calibration, ...p.calibration },
+        }));
+        await db.skillProfile.bulkPut(patched);
+      } else {
+        await db.skillProfile.put(DEFAULT_SKILL_PROFILE);
+      }
+      if (structureDepth.length > 0) await db.structureDepth.bulkPut(structureDepth);
+      if (novelties.length > 0) await db.novelties.bulkPut(novelties);
+    }
+  );
+
+  return {
+    games: games.length,
+    moments: moments.length,
+    fsrsCards: fsrsCards.length,
+    novelties: novelties.length,
+  };
+}
