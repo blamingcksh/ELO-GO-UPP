@@ -40,6 +40,7 @@ export function App() {
   const [novelties, setNovelties] = useState<NoveltyRecord[]>([]);
   const [booted, setBooted] = useState(false);
   const [soundOn, setSoundOn] = useState(() => sfx.isEnabled());
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const refreshData = useCallback(async () => {
     const [p, g, m, f, s, n] = await Promise.all([
@@ -56,6 +57,7 @@ export function App() {
     setFsrsCards(f);
     setStructures(s.sort((a, b) => b.visits - a.visits));
     setNovelties(n);
+    setNowTick(Date.now());
   }, []);
 
   useEffect(() => {
@@ -79,8 +81,15 @@ export function App() {
   }, [refreshData]);
 
   const pendingMomentsCount = moments.filter((m) => !m.solved).length;
-  const now = Date.now();
-  const dueFsrsCount = fsrsCards.filter((c) => c.due <= now).length;
+  const hasFutureFsrs = fsrsCards.some((c) => c.due > nowTick);
+
+  useEffect(() => {
+    if (!hasFutureFsrs) return;
+    const id = window.setInterval(() => setNowTick(Date.now()), 5000);
+    return () => window.clearInterval(id);
+  }, [hasFutureFsrs]);
+
+  const dueFsrsCount = fsrsCards.filter((c) => c.due <= nowTick).length;
 
   const navItems: Array<{
     id: NavTab;
@@ -107,7 +116,7 @@ export function App() {
   return (
     <div className="vienna-grain min-h-screen text-[#eae0ce] lg:flex">
       {/* Desktop Vienna Walnut Rail */}
-      <aside className="safe-top hidden lg:flex lg:w-48 lg:shrink-0 lg:flex-col lg:justify-between border-r border-[#c8a15a]/15 bg-[#16110d]/95 px-3 pb-6">
+      <aside className="safe-top hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-48 lg:shrink-0 lg:flex-col lg:justify-between border-r border-[#c8a15a]/15 bg-[#16110d]/95 px-3 pb-6">
         <div>
           <div className="mb-8 border-b border-[#c8a15a]/15 px-2.5 pb-4">
             <div className="flex items-center gap-2.5">
@@ -181,7 +190,7 @@ export function App() {
       </aside>
 
       {/* Main Salon Table */}
-      <main className="safe-top mx-auto w-full max-w-5xl flex-1 px-4 pb-24 md:px-8 lg:pb-8">
+      <main className="safe-top mx-auto w-full max-w-5xl flex-1 px-4 pb-28 md:px-8 lg:pb-8">
         {!booted ? (
           <div className="flex h-[70vh] items-center justify-center">
             <div className="h-2 w-2 rounded-full bg-[#c8a15a] animate-ping" />
@@ -210,6 +219,7 @@ export function App() {
             {tab === 'fsrs' && (
               <IsomorphicQueue
                 allCards={fsrsCards}
+                now={nowTick}
                 onRefreshData={refreshData}
                 onGoToAutopsy={() => setTab('autopsy')}
               />

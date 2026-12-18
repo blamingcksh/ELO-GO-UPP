@@ -11,11 +11,20 @@ import {
 
 describe('physics: computeBoardPhysics', () => {
   it('detects undefended hanging pieces and lower-value attacker threats', () => {
-    // Black knight on d5 is completely undefended and attacked by White bishop on c4
+    // Black knight on d5 is under-defended (defended only by Qd8, attacked by Bc4 and Qd1)
     const fen = 'r2q1rk1/ppp2ppp/2n5/3np3/2B5/2P2N2/PP3PPP/R1BQ1RK1 w - - 0 10';
     const phys = computeBoardPhysics(fen, 'w');
     expect(phys.enemyHangingSquares).toContain('d5');
     expect(phys.hangingSquares).not.toContain('c4');
+  });
+
+  it('excludes King-defended pieces from strictly undefendedSquares', () => {
+    // Black pawn on h7 is attacked by Bd3 & Ng5, but defended by Kg8 -> NOT strictly undefended;
+    // White Ng5 has 0 defenders -> IS strictly undefended!
+    const fen = 'r1b2rk1/pp2qppp/2n1p3/3pP1N1/3P4/2PB4/PP3PPP/R2Q1RK1 w - - 0 13';
+    const phys = computeBoardPhysics(fen, 'w');
+    expect(phys.enemyUndefendedSquares).not.toContain('h7');
+    expect(phys.undefendedSquares).toContain('g5');
   });
 
   it('detects an overloaded defender uniquely guarding two attacked pieces', () => {

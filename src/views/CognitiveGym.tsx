@@ -8,9 +8,9 @@ import { SwipeNextPill, SwipeVerdictRail } from '../components/GestureControls';
 import { InteractiveLinePlayer } from '../components/InteractiveLinePlayer';
 import { BAIT_DRILLS, CORE_CORPUS } from '../data/tacticsCorpus';
 import { updateCalibration, updateSkillDna } from '../db/database';
-import { applyUciMove, computeBoardPhysics, moveToUci, uciToSan, withFlippedTurn } from '../engine/physics';
+import { applyUciMove, computeBoardPhysics, moveToUci, oppositeColor, uciToSan, withFlippedTurn } from '../engine/physics';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
-import { stockfish, winProbForColor } from '../engine/stockfish';
+import { scoreCpForColor, stockfish, winProbForColor } from '../engine/stockfish';
 import { useSwipe } from '../hooks/useGestures';
 import type { BaitDrillItem, Color, SkillProfileRecord } from '../types';
 
@@ -25,6 +25,7 @@ interface VizChallenge {
   startFen: string;
   orientation: Color;
   sanList: string[];
+  moveLabels: Array<{ prefix: string; san: string }>;
   pvUci: string[];
   targetSquares: Square[];
   prompt: string;
@@ -38,6 +39,8 @@ interface RadarChallenge {
   targetSquares: string[];
   killerUci?: string;
   killerWinProbOpp?: number;
+  killerScoreCpOpp?: number;
+  killerIsMate?: boolean;
   prompt: string;
 }
 
@@ -67,6 +70,7 @@ async function buildVizChallenge(targetPlyDepth: number): Promise<VizChallenge> 
   const orientation = chess.turn() as Color;
   const sim = new Chess(chosen.fen);
   const sanList: string[] = [];
+  const moveLabels: Array<{ prefix: string; san: string }> = [];
   const pvUci: string[] = [];
   let lastMovedType: 'p' | 'n' | 'b' | 'r' | 'q' | 'k' = 'q';
   let lastMovedColor: Color = orientation;
@@ -88,24 +92,30 @@ async function buildVizChallenge(targetPlyDepth: number): Promise<VizChallenge> 
         uci = moveToUci(legal[0]);
       }
     }
+    const moveNum = sim.moveNumber();
     const mv = applyUciMove(sim, uci);
     if (!mv) break;
     sanList.push(mv.san);
+    moveLabels.push({
+      prefix: mv.color === 'w' ? `${moveNum}.` : i === 0 ? `${moveNum}...` : '',
+      san: mv.san,
+    });
     pvUci.push(moveToUci(mv));
     lastMovedType = mv.piece;
     lastMovedColor = mv.color;
   }
 
   const phys = computeBoardPhysics(sim.fen(), orientation);
-  const allHanging = Array.from(new Set([...phys.enemyHangingSquares, ...phys.hangingSquares]));
+  const allUndefended = Array.from(new Set([...phys.enemyUndefendedSquares, ...phys.undefendedSquares]));
 
-  if (allHanging.length > 0) {
+  if (allUndefended.length > 0) {
     return {
       startFen: chosen.fen,
       orientation,
       sanList,
+      moveLabels,
       pvUci,
-      targetSquares: allHanging,
+      targetSquares: allUndefended,
       prompt: 'Tap any undefended piece after these moves',
       finalFen: sim.fen(),
     };
@@ -119,6 +129,7 @@ async function buildVizChallenge(targetPlyDepth: number): Promise<VizChallenge> 
       startFen: chosen.fen,
       orientation,
       sanList,
+      moveLabels,
       pvUci,
       targetSquares: matching,
       prompt: `Where is ${matching.length > 1 ? 'a' : 'the'} ${colorLabel} ${pieceLabel} after these moves?`,
@@ -131,6 +142,7 @@ async function buildVizChallenge(targetPlyDepth: number): Promise<VizChallenge> 
     startFen: chosen.fen,
     orientation,
     sanList,
+    moveLabels,
     pvUci,
     targetSquares: oppKing,
     prompt: `Where is their King after these moves?`,
@@ -138,18 +150,39 @@ async function buildVizChallenge(targetPlyDepth: number): Promise<VizChallenge> 
   };
 }
 
+function countNonKingPieces(fen: string, color: Color): number {
+  const chess = new Chess(fen);
+  let count = 0;
+  for (const row of chess.board()) {
+    for (const sq of row) {
+      if (sq && sq.color === color && sq.type !== 'k') count++;
+    }
+  }
+  return count;
+}
+
 async function buildRadarChallenge(preferNullMove: boolean): Promise<RadarChallenge> {
   if (preferNullMove) {
-    const candidates = CORE_CORPUS.filter((c) => c.pvUci.length >= 2);
-    for (let tries = 0; tries < 5; tries++) {
-      const pick = candidates[Math.floor(Math.random() * candidates.length)];
+    const candidates = shuffleArray(
+      CORE_CORPUS.filter((c) => {
+        if (c.pvUci.length < 2) return false;
+        const flipped = withFlippedTurn(c.fen);
+        if (!flipped) return false;
+        const oppColor = new Chess(flipped).turn() as Color;
+        return countNonKingPieces(flipped, oppColor) >= 2;
+      })
+    );
+    for (const pick of candidates.slice(0, 8)) {
       const flipped = withFlippedTurn(pick.fen);
       if (!flipped) continue;
-      const res = await stockfish.analyze(flipped, { depth: 8, multiPv: 1, movetime: 90 });
+      const res = await stockfish.analyze(flipped, { depth: 9, multiPv: 1, movetime: 90 });
       if (res.bestMove && res.lines[0]) {
         const oppColor = new Chess(flipped).turn() as Color;
         const userColor = oppColor === 'w' ? 'b' : 'w';
         const killerWinProbOpp = winProbForColor(res.lines[0], oppColor, oppColor);
+        const killerScoreCpOpp = scoreCpForColor(res.lines[0], oppColor, oppColor);
+        const killerIsMate = res.lines[0].mate !== null && res.lines[0].mate > 0;
+        if (!killerIsMate && killerWinProbOpp < 60) continue;
         return {
           kind: 'NULL_MOVE_THREAT',
           fen: pick.fen,
@@ -157,29 +190,36 @@ async function buildRadarChallenge(preferNullMove: boolean): Promise<RadarChalle
           targetSquares: [res.bestMove.slice(2, 4)],
           killerUci: res.bestMove,
           killerWinProbOpp,
+          killerScoreCpOpp,
+          killerIsMate,
           prompt: `If you skip your turn, play ${oppColor === 'w' ? 'White' : 'Black'}'s strongest threat`,
         };
       }
     }
   }
 
-  const withHanging = CORE_CORPUS.filter((c) => {
+  const withUndefended = CORE_CORPUS.filter((c) => {
     const t = new Chess(c.fen).turn() as Color;
     const phys = computeBoardPhysics(c.fen, t);
-    return phys.enemyHangingSquares.length > 0 || phys.hangingSquares.length > 0;
+    const targets = new Set([...phys.enemyUndefendedSquares, ...phys.undefendedSquares]);
+    return targets.size >= 1 && targets.size <= 4;
   });
   const pick =
-    withHanging[Math.floor(Math.random() * withHanging.length)] ?? CORE_CORPUS[0];
+    withUndefended[Math.floor(Math.random() * withUndefended.length)] ?? CORE_CORPUS[0];
   const turn = new Chess(pick.fen).turn() as Color;
   const phys = computeBoardPhysics(pick.fen, turn);
-  const targets = Array.from(new Set([...phys.enemyHangingSquares, ...phys.hangingSquares]));
+  const targets = Array.from(new Set([...phys.enemyUndefendedSquares, ...phys.undefendedSquares]));
+  const finalTargets = targets.length > 0 ? targets : [pick.pvUci[0].slice(2, 4)];
 
   return {
     kind: 'HANGING_SCAN',
     fen: pick.fen,
     orientation: turn,
-    targetSquares: targets.length > 0 ? targets : [pick.pvUci[0].slice(2, 4)],
-    prompt: `Tap all ${targets.length || 1} undefended piece${targets.length === 1 ? '' : 's'}`,
+    targetSquares: finalTargets,
+    prompt:
+      finalTargets.length === 1
+        ? 'Tap the undefended piece'
+        : `Tap all ${finalTargets.length} undefended pieces`,
   };
 }
 
@@ -198,6 +238,9 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
 
   // === RADAR ===
   const [radar, setRadar] = useState<RadarChallenge | null>(null);
+  const [radarBoardFen, setRadarBoardFen] = useState<string>(new Chess().fen());
+  const [radarLastMove, setRadarLastMove] = useState<[Key, Key] | undefined>(undefined);
+  const [radarShapes, setRadarShapes] = useState<DrawShape[]>([]);
   const [radarClicks, setRadarClicks] = useState<string[]>([]);
   const [radarTimeLeft, setRadarTimeLeft] = useState(profile.calibration.radarSeconds);
   const [radarDone, setRadarDone] = useState(false);
@@ -249,9 +292,14 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
     setRadarDone(false);
     setRadarClicks([]);
     setRadarStatus(null);
+    setRadarLastMove(undefined);
+    setRadarShapes([]);
     setRadarTimeLeft(profile.calibration.radarSeconds);
     const ch = await buildRadarChallenge(nextRound % 2 === 1);
     setRadar(ch);
+    setRadarBoardFen(
+      ch.kind === 'NULL_MOVE_THREAT' ? (withFlippedTurn(ch.fen) ?? ch.fen) : ch.fen
+    );
   };
 
   useEffect(() => {
@@ -261,7 +309,19 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
         if (t <= 0.2) {
           sfx.play('wrong');
           setRadarDone(true);
-          setRadarStatus(`Out of time · ${radar.targetSquares.join(', ')}`);
+          if (radar.kind === 'NULL_MOVE_THREAT' && radar.killerUci) {
+            const flipped = withFlippedTurn(radar.fen) ?? radar.fen;
+            setRadarStatus(`Out of time · Best threat was ${uciToSan(flipped, radar.killerUci)}`);
+            setRadarShapes([
+              {
+                orig: radar.killerUci.slice(0, 2) as Key,
+                dest: radar.killerUci.slice(2, 4) as Key,
+                brush: 'green',
+              },
+            ]);
+          } else {
+            setRadarStatus(`Out of time · ${radar.targetSquares.join(', ')}`);
+          }
           return 0;
         }
         const next = Math.max(0, Math.round((t - 0.2) * 10) / 10);
@@ -366,11 +426,26 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
 
     let accepted = uci === radar.killerUci;
     if (!accepted && radar.killerWinProbOpp !== undefined) {
-      const afterEval = await stockfish.analyze(chess.fen(), { depth: 9, multiPv: 1, movetime: 90 });
-      if (afterEval.lines[0]) {
-        const winAfterOpp = winProbForColor(afterEval.lines[0], chess.turn() as Color, oppColor);
-        if (winAfterOpp >= radar.killerWinProbOpp - 6) {
+      if (radar.killerIsMate) {
+        if (chess.isCheckmate()) {
           accepted = true;
+        } else {
+          const afterEval = await stockfish.analyze(chess.fen(), { depth: 9, multiPv: 1, movetime: 90 });
+          const line = afterEval.lines[0];
+          if (line && line.mate !== null && line.mate < 0) {
+            accepted = true;
+          }
+        }
+      } else {
+        const afterEval = await stockfish.analyze(chess.fen(), { depth: 9, multiPv: 1, movetime: 90 });
+        if (afterEval.lines[0]) {
+          const nextTurn = chess.turn() as Color;
+          const winAfterOpp = winProbForColor(afterEval.lines[0], nextTurn, oppColor);
+          const scoreAfterOpp = scoreCpForColor(afterEval.lines[0], nextTurn, oppColor);
+          const cpGap = (radar.killerScoreCpOpp ?? scoreAfterOpp) - scoreAfterOpp;
+          if (winAfterOpp >= radar.killerWinProbOpp - 4 && cpGap <= 120) {
+            accepted = true;
+          }
         }
       }
     }
@@ -378,11 +453,23 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
     setRadarDone(true);
     if (accepted) {
       playChessMoveSound(mv, chess.inCheck());
+      setRadarBoardFen(chess.fen());
+      setRadarLastMove([from as Key, to as Key]);
+      setRadarShapes([]);
       window.setTimeout(() => sfx.play('solve'), 120);
       setRadarStatus(`Spotted · ${mv.san}`);
       await updateSkillDna('prophylaxis', 20, true);
     } else {
       sfx.play('wrong');
+      if (radar.killerUci) {
+        setRadarShapes([
+          {
+            orig: radar.killerUci.slice(0, 2) as Key,
+            dest: radar.killerUci.slice(2, 4) as Key,
+            brush: 'green',
+          },
+        ]);
+      }
       setRadarStatus(`Missed · Best threat was ${uciToSan(flipped, radar.killerUci ?? '')}`);
       await updateSkillDna('prophylaxis', -10, false, 'Tunnel Vision');
     }
@@ -417,8 +504,13 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
         const temptMv = applyUciMove(sim, bait.temptingUci);
         if (temptMv) playChessMoveSound(temptMv, sim.inCheck());
         setBaitFen(sim.fen());
+        setBaitLastMove([
+          bait.temptingUci.slice(0, 2) as Key,
+          bait.temptingUci.slice(2, 4) as Key,
+        ]);
         setBaitRefuteStep(0);
         setBaitWrongCount(0);
+        setBaitTimeLeft(profile.calibration.baitSeconds);
         setBaitPhase('PROVE_REFUTE');
         setBaitStatus('Right — it is a trap! Play the punishing move.');
       } else {
@@ -459,6 +551,7 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
     }
 
     playChessMoveSound(mv, chess.inCheck());
+    setBaitLastMove([from as Key, to as Key]);
 
     if (baitRefuteStep + 1 >= bait.refutationPvUci.length || chess.isGameOver()) {
       window.setTimeout(() => sfx.play('solve'), 120);
@@ -475,6 +568,7 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
     if (oppUci && oppMv) {
       window.setTimeout(() => playChessMoveSound(oppMv, chess.inCheck()), 110);
       setBaitFen(chess.fen());
+      setBaitLastMove([oppUci.slice(0, 2) as Key, oppUci.slice(2, 4) as Key]);
       if (baitRefuteStep + 2 >= bait.refutationPvUci.length || chess.isGameOver()) {
         window.setTimeout(() => sfx.play('solve'), 220);
         setBaitPhase('DONE');
@@ -613,13 +707,13 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
 
               {!vizRevealed ? (
                 <div className="flex flex-wrap gap-2">
-                  {viz.sanList.map((san, idx) => (
+                  {viz.moveLabels.map((m, idx) => (
                     <span
                       key={idx}
                       className="salon-inset rounded-sm px-3 py-1.5 font-mono text-sm font-medium text-[#f4ead8]"
                     >
-                      <span className="mr-1.5 text-[#8a7a67]">{idx + 1}.</span>
-                      {san}
+                      {m.prefix && <span className="mr-1.5 text-[#8a7a67]">{m.prefix}</span>}
+                      {m.san}
                     </span>
                   ))}
                 </div>
@@ -665,7 +759,7 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
         <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
           <div className="flex flex-col items-center">
             <ChessBoard
-              fen={radar.kind === 'NULL_MOVE_THREAT' ? (withFlippedTurn(radar.fen) ?? radar.fen) : radar.fen}
+              fen={radarBoardFen}
               orientation={radar.orientation}
               mode={
                 radarDone
@@ -674,7 +768,15 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
                     ? 'selectSquare'
                     : 'play'
               }
-              highlightedSquares={radarDone ? radar.targetSquares : radarClicks}
+              lastMove={radarLastMove}
+              shapes={radarShapes}
+              highlightedSquares={
+                radar.kind === 'HANGING_SCAN'
+                  ? radarDone
+                    ? radar.targetSquares
+                    : radarClicks
+                  : []
+              }
               onSquareClick={handleRadarSquareClick}
               onMove={handleRadarNullMove}
               sizeClass="w-full max-w-[540px]"
@@ -740,9 +842,13 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
           <div className="flex flex-col items-center">
             <ChessBoard
               fen={baitFen}
-              orientation={new Chess(bait.fen).turn() as Color}
+              orientation={
+                baitPhase === 'PROVE_REFUTE'
+                  ? oppositeColor(new Chess(bait.fen).turn() as Color)
+                  : (new Chess(bait.fen).turn() as Color)
+              }
               mode={baitPhase === 'PROVE_REFUTE' ? 'play' : 'viewOnly'}
-              lastMove={baitPhase === 'DONE' ? baitLastMove : undefined}
+              lastMove={baitPhase === 'VERDICT' ? undefined : baitLastMove}
               shapes={baitPhase === 'VERDICT' ? baitArrow : baitPhase === 'DONE' ? baitReplayShapes : []}
               onMove={handleBaitRefuteMove}
               sizeClass="w-full max-w-[540px]"

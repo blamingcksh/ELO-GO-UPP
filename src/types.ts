@@ -173,6 +173,7 @@ export interface NoveltyRecord {
   startFen: string;
   movesUci: string[];
   is960: boolean;
+  userColor?: Color;
   soundnessVerdict: 'SOUND' | 'SHARP_GAMBIT' | 'BUSTED';
   evalCp: number;
   telemetry: NoveltyTelemetry;

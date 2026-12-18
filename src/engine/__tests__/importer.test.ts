@@ -80,6 +80,13 @@ describe('importer: importFromPgnText', () => {
     await expect(importFromPgnText('   ')).rejects.toThrow(/No valid PGN/i);
     await expect(importFromPgnText(SHORT_ABORT_PGN)).rejects.toThrow(/fewer than 6 plies/i);
   });
+
+  it('replaces headerless "?" player names with White / Black fallbacks', async () => {
+    const res = await importFromPgnText('1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0', 'w');
+    expect(res.toMine).toHaveLength(1);
+    expect(res.toMine[0].white).toBe('White');
+    expect(res.toMine[0].black).toBe('Black');
+  });
 });
 
 describe('importer: importFromLichess', () => {

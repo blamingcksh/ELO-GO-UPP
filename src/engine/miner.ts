@@ -95,7 +95,7 @@ function buildDiagnostic(fen: string): { prompt: string; squares: Square[] } {
   }
   if (phys.enemyHangingSquares.length > 0) {
     return {
-      prompt: 'Tap a loose, undefended piece first.',
+      prompt: 'Tap a loose or under-defended piece first.',
       squares: phys.enemyHangingSquares,
     };
   }
@@ -121,7 +121,7 @@ export async function mineGamesDeepAutopsy(
     const chess = new Chess();
     chess.loadPgn(game.pgn);
     const history = chess.history({ verbose: true });
-    if (history.length < 8) continue;
+    if (history.length < 6) continue;
 
     // Replay positions
     const sim = new Chess();
@@ -237,7 +237,7 @@ export async function mineGamesDeepAutopsy(
               movetime: preset.refineMovetime,
             });
             const pv = deep.lines[0]?.pv.slice(0, 5) ?? beforeEval.lines[0].pv.slice(0, 5);
-            if (pv.length > 0) {
+            if (pv.length > 0 && pv[0] !== playedUci) {
               const causal = analyzeCausalDiff(fenBefore, playedUci, pv);
               const diag = buildDiagnostic(fenBefore);
               gameMoments.push({
@@ -285,7 +285,7 @@ export async function mineGamesDeepAutopsy(
             ? winProbForColor(userNextEval.lines[0], turnAfterUser, game.userColor)
             : winAfterUser;
 
-          if (winAfterUser - winAfterUserReply >= 8 || (afterEval.bestMove && userNextUci !== afterEval.bestMove)) {
+          if (winAfterUser - winAfterUserReply >= 8) {
             // Lens 2: MISSED_PUNISHMENT
             const deep = await stockfish.analyze(fenAfter, {
               depth: preset.refineDepth,
@@ -293,7 +293,7 @@ export async function mineGamesDeepAutopsy(
               movetime: preset.refineMovetime,
             });
             const pv = deep.lines[0]?.pv.slice(0, 5) ?? afterEval.lines[0].pv.slice(0, 5);
-            if (pv.length > 0) {
+            if (pv.length > 0 && pv[0] !== userNextUci) {
               const causal = analyzeCausalDiff(fenAfter, userNextUci, pv);
               const diag = buildDiagnostic(fenAfter);
               gameMoments.push({
@@ -390,6 +390,12 @@ export async function mineGamesDeepAutopsy(
 
     // Prioritize diverse lenses and Fractal Depth priority
     const selected = pickDiverseTopMoments(gameMoments, 4, depthRec.depthLayer);
+
+    // Clear stale moments from previous scans of this game so re-scanning never duplicates them
+    if (typeof db.moments.where === 'function') {
+      await db.moments.where('gameId').equals(game.id).delete();
+    }
+
     for (const m of selected) {
       await db.moments.put(m);
       allExtracted.push(m);

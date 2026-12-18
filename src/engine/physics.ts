@@ -25,8 +25,10 @@ export interface BoardPhysics {
   kingRingPressure: number; // attackers - defenders around enemy king
   enemyKingAttackers: number;
   enemyKingDefenders: number;
-  hangingSquares: Square[]; // own pieces currently hanging
-  enemyHangingSquares: Square[]; // enemy pieces currently hanging
+  hangingSquares: Square[]; // own pieces currently hanging/under-defended
+  enemyHangingSquares: Square[]; // enemy pieces currently hanging/under-defended
+  undefendedSquares: Square[]; // own strictly undefended pieces (0 defenders, incl. king)
+  enemyUndefendedSquares: Square[]; // enemy strictly undefended pieces (0 defenders, incl. king)
   overloadedSquares: Square[]; // enemy pieces uniquely defending 2+ attacked squares
   ownOverloadedSquares: Square[];
   mobility: number;
@@ -131,10 +133,12 @@ function getLegalMoveCountForColor(fen: string, color: Color): number {
 
 function findHangingAndOverloaded(chess: Chess, targetColor: Color): {
   hanging: Square[];
+  undefended: Square[];
   overloaded: Square[];
 } {
   const attackerColor = oppositeColor(targetColor);
   const hanging: Square[] = [];
+  const undefended: Square[] = [];
   const defenseResponsibility = new Map<Square, number>();
 
   for (const sq of ALL_SQUARES) {
@@ -142,9 +146,15 @@ function findHangingAndOverloaded(chess: Chess, targetColor: Color): {
     if (!piece || piece.color !== targetColor || piece.type === 'k') continue;
 
     const attackers = chess.attackers(sq, attackerColor);
+    const defenders = chess.attackers(sq, targetColor);
+
+    // Strictly undefended (0 defenders, including king): all loose minor/major pieces, plus undefended attacked pawns
+    if (defenders.length === 0 && (piece.type !== 'p' || attackers.length > 0)) {
+      undefended.push(sq);
+    }
+
     if (attackers.length === 0) continue;
 
-    const defenders = chess.attackers(sq, targetColor);
     const minAttackerVal = Math.min(
       ...attackers.map((aSq) => {
         const ap = chess.get(aSq);
@@ -167,7 +177,7 @@ function findHangingAndOverloaded(chess: Chess, targetColor: Color): {
     if (count >= 2) overloaded.push(defSq);
   }
 
-  return { hanging, overloaded };
+  return { hanging, undefended, overloaded };
 }
 
 export function computePawnStructureHash(fen: string): string {
@@ -251,6 +261,8 @@ export function computeBoardPhysics(fen: string, forColor: Color): BoardPhysics 
     enemyKingDefenders,
     hangingSquares: ownStatus.hanging,
     enemyHangingSquares: enemyStatus.hanging,
+    undefendedSquares: ownStatus.undefended,
+    enemyUndefendedSquares: enemyStatus.undefended,
     overloadedSquares: enemyStatus.overloaded,
     ownOverloadedSquares: ownStatus.overloaded,
     mobility,

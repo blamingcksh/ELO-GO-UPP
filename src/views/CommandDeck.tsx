@@ -203,7 +203,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
         miningMode
       );
       setSyncReport({
-        message: `${extracted.length} moments from ${res.toMine.length} game${res.toMine.length === 1 ? '' : 's'}`,
+        message: `${extracted.length} moment${extracted.length === 1 ? '' : 's'} from ${res.toMine.length} game${res.toMine.length === 1 ? '' : 's'}`,
         extractedCount: extracted.length,
       });
       await onRefreshData();
@@ -562,17 +562,37 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
               <div>
                 <div className="mb-2 text-xs text-[#9e8f7b]">Repeated Positions</div>
                 <div className="flex flex-wrap gap-1.5">
-                  {structures.slice(0, 5).map((s) => (
-                    <span
-                      key={s.structureHash}
-                      className="rounded-sm border border-[#c8a15a]/20 bg-[#140f0b]/60 px-2.5 py-0.5 text-xs text-[#d4c4ac]"
-                    >
-                      <span className="mr-1 font-mono font-semibold text-[#dfbe7a]">
-                        Lv{s.depthLayer}
+                  {Array.from(
+                    structures
+                      .reduce((acc, s) => {
+                        const prev = acc.get(s.label);
+                        if (!prev) {
+                          acc.set(s.label, { ...s });
+                        } else {
+                          const totalVisits = prev.visits + s.visits;
+                          acc.set(s.label, {
+                            ...prev,
+                            visits: totalVisits,
+                            depthLayer: Math.min(4, Math.max(prev.depthLayer, s.depthLayer)) as 1 | 2 | 3 | 4,
+                          });
+                        }
+                        return acc;
+                      }, new Map<string, StructureDepthRecord>())
+                      .values()
+                  )
+                    .sort((a, b) => b.visits - a.visits)
+                    .slice(0, 5)
+                    .map((s) => (
+                      <span
+                        key={s.label}
+                        className="rounded-sm border border-[#c8a15a]/20 bg-[#140f0b]/60 px-2.5 py-0.5 text-xs text-[#d4c4ac]"
+                      >
+                        <span className="mr-1 font-mono font-semibold text-[#dfbe7a]">
+                          Lv{s.depthLayer}
+                        </span>
+                        {s.label}
                       </span>
-                      {s.label}
-                    </span>
-                  ))}
+                    ))}
                 </div>
               </div>
             )}

@@ -112,6 +112,16 @@
   filter: drop-shadow(0 2px 2px rgba(20, 12, 6, 0.35));
 }
 
+.crucible-board svg.cg-shapes,
+.crucible-board svg.cg-custom-svgs {
+  pointer-events: none;
+}
+
+.cg-view-only cg-board,
+.cg-view-only cg-board piece {
+  cursor: default !important;
+}
+
 /* Fog Modes for Visualization Depth Maxxer */
 .fog-ghost cg-board piece {
   opacity: 0.24;

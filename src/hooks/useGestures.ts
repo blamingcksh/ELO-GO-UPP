@@ -23,8 +23,9 @@ export function useSwipe({
 
   const onPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
     if (disabled) return;
-    const tag = (e.target as HTMLElement)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') {
+    const target = e.target as HTMLElement | null;
+    const interactive = target?.closest('input, textarea, select, button, [role="button"]');
+    if (interactive && interactive !== e.currentTarget) {
       return;
     }
     startX.current = e.clientX;

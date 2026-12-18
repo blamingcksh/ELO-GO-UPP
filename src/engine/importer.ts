@@ -49,11 +49,14 @@ function extractStructureFromPgn(pgn: string): {
     sim.move(history[i]);
   }
 
+  const cleanHeader = (val: string | undefined, fallback: string) =>
+    !val || val.trim() === '' || val.trim() === '?' ? fallback : val.trim();
+
   return {
     structureHash: computePawnStructureHash(sim.fen()),
     plyCount: history.length,
-    white: headers.White || 'White',
-    black: headers.Black || 'Black',
+    white: cleanHeader(headers.White, 'White'),
+    black: cleanHeader(headers.Black, 'Black'),
     result: headers.Result || '*',
     movesKey: history.map((m) => m.san).join(' '),
   };

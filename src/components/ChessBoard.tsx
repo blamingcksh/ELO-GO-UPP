@@ -74,11 +74,12 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       fen,
       orientation: orientation === 'w' ? 'white' : 'black',
       coordinates: true,
+      viewOnly: false,
       animation: { enabled: true, duration: 150 },
       highlight: { lastMove: true, check: true },
       drawable: { enabled: false, visible: true },
       selectable: { enabled: true },
-      draggable: { enabled: mode === 'play', showGhost: true },
+      draggable: { enabled: true, showGhost: true },
     });
 
     apiRef.current = api;
@@ -94,6 +95,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       apiRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    setPendingPromo(null);
+  }, [fen, mode]);
 
   useEffect(() => {
     const api = apiRef.current;
@@ -125,13 +130,18 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       brush: 'green',
     }));
 
+    if (mode !== 'play') {
+      api.cancelMove();
+      api.selectSquare(null);
+    }
+
     api.set({
       fen,
       orientation: orientation === 'w' ? 'white' : 'black',
       turnColor: turn,
       check: inCheck,
       lastMove,
-      viewOnly: mode === 'viewOnly',
+      viewOnly: false,
       draggable: {
         enabled: mode === 'play',
         showGhost: true,
@@ -177,16 +187,17 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   const fogClass =
     fogMode === 'blind' ? 'fog-blind' : fogMode === 'ghost' ? 'fog-ghost' : '';
+  const modeClass = mode === 'viewOnly' ? 'cg-view-only' : '';
 
   return (
     <div
       ref={wrapperRef}
       className={`relative aspect-square ${sizeClass} select-none rounded-md border border-[#c8a15a]/30 bg-gradient-to-b from-[#261b13] to-[#17100b] p-2 shadow-[0_28px_70px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(234,224,206,0.08)]`}
     >
-      <div className="h-full w-full overflow-hidden rounded-[3px] ring-1 ring-[#c8a15a]/25">
+      <div className={`relative h-full w-full overflow-hidden rounded-[3px] ring-1 ring-[#c8a15a]/25 ${fogClass} ${modeClass}`}>
         <div
           ref={boardRef}
-          className={`crucible-board h-full w-full ${fogClass}`}
+          className="crucible-board h-full w-full"
         />
       </div>
 

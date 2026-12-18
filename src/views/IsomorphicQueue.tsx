@@ -20,6 +20,7 @@ import type { Color, FsrsCardRecord, FsrsStage } from '../types';
 
 interface IsomorphicQueueProps {
   allCards: FsrsCardRecord[];
+  now?: number;
   onRefreshData: () => Promise<void>;
   onGoToAutopsy: () => void;
 }
@@ -36,12 +37,13 @@ const STAGE_LABEL: Record<FsrsStage, string> = {
 
 export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   allCards,
+  now: nowProp,
   onRefreshData,
   onGoToAutopsy,
 }) => {
   const [practiceEarly, setPracticeEarly] = useState(false);
   const [earlyIdx, setEarlyIdx] = useState(0);
-  const now = Date.now();
+  const now = nowProp ?? Date.now();
   const dueCards = allCards.filter((c) => c.due <= now);
   const activePool = dueCards.length > 0 ? dueCards : practiceEarly ? allCards : [];
   const activeCard =
@@ -73,6 +75,12 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       setDrill(null);
       return;
     }
+    setSolved(false);
+    setLastMove(undefined);
+    setReplayShapes([]);
+    setGradeLabel(null);
+    setFeedback(null);
+    finishedRef.current = false;
     resolveReviewDrill(activeCard).then((resolved) => {
       if (cancelled) return;
       setDrill(resolved);

@@ -118,7 +118,22 @@ export const SwipeVerdictRail: React.FC<SwipeVerdictRailProps> = ({
   return (
     <div
       {...bind}
-      className="swipe-surface relative flex h-12 w-full items-center justify-between overflow-hidden rounded-sm border border-[#c8a15a]/22 bg-[#140f0b]/75 px-4 transition-colors cursor-grab active:cursor-grabbing"
+      role="group"
+      aria-label="Judge move: Trap or Real"
+      tabIndex={disabled ? -1 : 0}
+      onKeyDown={(e) => {
+        if (disabled) return;
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          sfx.play('swipe');
+          onRefute();
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          sfx.play('swipe');
+          onSound();
+        }
+      }}
+      className="swipe-surface relative flex h-12 w-full items-center justify-between overflow-hidden rounded-sm border border-[#c8a15a]/22 bg-[#140f0b]/75 px-3 transition-colors cursor-grab active:cursor-grabbing focus:border-[#c8a15a]/50 focus:outline-none"
       style={{
         backgroundColor:
           leftIntensity > 0.05
@@ -128,13 +143,21 @@ export const SwipeVerdictRail: React.FC<SwipeVerdictRailProps> = ({
               : undefined,
       }}
     >
-      <span
-        className="flex items-center gap-1 text-xs font-medium tracking-wide text-[#d97770] transition-opacity"
-        style={{ opacity: 0.65 + leftIntensity * 0.35 }}
+      <button
+        type="button"
+        disabled={disabled}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={() => {
+          if (disabled) return;
+          sfx.play('swipe');
+          onRefute();
+        }}
+        className="flex items-center gap-1 rounded-xs px-2 py-1 text-xs font-medium tracking-wide text-[#d97770] transition hover:bg-[#a6342f]/20 cursor-pointer"
+        style={{ opacity: 0.72 + leftIntensity * 0.28 }}
       >
         <ChevronLeft className="h-3.5 w-3.5" />
         Trap
-      </span>
+      </button>
 
       <div
         className="flex h-7 w-24 items-center justify-center rounded-sm border border-[#c8a15a]/35 bg-[#241c16] font-serif text-xs italic tracking-wider text-[#e9dfce] shadow-sm transition-transform duration-75"
@@ -143,13 +166,21 @@ export const SwipeVerdictRail: React.FC<SwipeVerdictRailProps> = ({
         slide
       </div>
 
-      <span
-        className="flex items-center gap-1 text-xs font-medium tracking-wide text-[#7ab68f] transition-opacity"
-        style={{ opacity: 0.65 + rightIntensity * 0.35 }}
+      <button
+        type="button"
+        disabled={disabled}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={() => {
+          if (disabled) return;
+          sfx.play('swipe');
+          onSound();
+        }}
+        className="flex items-center gap-1 rounded-xs px-2 py-1 text-xs font-medium tracking-wide text-[#7ab68f] transition hover:bg-[#4c8662]/20 cursor-pointer"
+        style={{ opacity: 0.72 + rightIntensity * 0.28 }}
       >
         Real
         <ChevronRight className="h-3.5 w-3.5" />
-      </span>
+      </button>
     </div>
   );
 };
@@ -165,6 +196,8 @@ export const SwipeNextPill: React.FC<SwipeNextPillProps> = ({
   onNext,
   disabled = false,
 }) => {
+  const swipedRef = useRef(false);
+
   const triggerNext = () => {
     if (disabled) return;
     sfx.play('swipe');
@@ -172,7 +205,10 @@ export const SwipeNextPill: React.FC<SwipeNextPillProps> = ({
   };
 
   const { dragX, bind } = useSwipe({
-    onSwipeLeft: triggerNext,
+    onSwipeLeft: () => {
+      swipedRef.current = true;
+      triggerNext();
+    },
     threshold: 44,
     disabled,
   });
@@ -180,9 +216,28 @@ export const SwipeNextPill: React.FC<SwipeNextPillProps> = ({
   return (
     <div
       {...bind}
-      onClick={triggerNext}
-      className={`swipe-surface flex h-10 w-full items-center justify-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#1e1712] text-xs tracking-wide text-[#d4c4ac] transition hover:border-[#c8a15a]/50 hover:text-[#f5ecdc] ${
-        disabled ? 'opacity-35 pointer-events-none' : 'cursor-grab active:cursor-grabbing'
+      onPointerDown={(e) => {
+        swipedRef.current = false;
+        e.stopPropagation();
+        bind.onPointerDown(e);
+      }}
+      role="button"
+      tabIndex={disabled ? -1 : 0}
+      onClick={() => {
+        if (swipedRef.current) {
+          swipedRef.current = false;
+          return;
+        }
+        triggerNext();
+      }}
+      onKeyDown={(e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && !disabled) {
+          e.preventDefault();
+          triggerNext();
+        }
+      }}
+      className={`swipe-surface flex h-10 w-full items-center justify-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#1e1712] text-xs tracking-wide text-[#d4c4ac] transition hover:border-[#c8a15a]/50 hover:text-[#f5ecdc] focus:border-[#c8a15a]/60 focus:outline-none ${
+        disabled ? 'opacity-35 pointer-events-none' : 'cursor-pointer active:cursor-grabbing'
       }`}
       style={{ transform: dragX < 0 ? `translateX(${dragX * 0.35}px)` : undefined }}
     >

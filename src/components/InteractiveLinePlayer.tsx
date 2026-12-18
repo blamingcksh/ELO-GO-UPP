@@ -10,6 +10,7 @@ export interface ReplayStep {
   index: number;
   fen: string;
   san: string | null;
+  movePrefix?: string;
   lastMove?: [Key, Key];
   nextArrow?: DrawShape;
   move?: Move;
@@ -49,13 +50,16 @@ export function buildReplaySteps(baseFen: string, pvUci: string[]): ReplayStep[]
 
   for (let i = 0; i < pvUci.length; i++) {
     const uci = pvUci[i];
+    const moveNum = chess.moveNumber();
     const mv = applyUciMove(chess, uci);
     if (!mv) break;
     const upcoming = pvUci[i + 1];
+    const movePrefix = mv.color === 'w' ? `${moveNum}.` : i === 0 ? `${moveNum}...` : '';
     steps.push({
       index: i + 1,
       fen: chess.fen(),
       san: mv.san,
+      movePrefix,
       lastMove: [mv.from as Key, mv.to as Key],
       nextArrow:
         upcoming && upcoming.length >= 4
@@ -238,7 +242,7 @@ export const InteractiveLinePlayer: React.FC<InteractiveLinePlayerProps> = ({
                   : 'border-[#c8a15a]/12 bg-[#16110d] text-[#b7a690] hover:border-[#c8a15a]/40 hover:text-[#f4ead8]'
               }`}
             >
-              <span className="mr-1 text-[#756756]">{st.index}.</span>
+              {st.movePrefix && <span className="mr-1 text-[#756756]">{st.movePrefix}</span>}
               {st.san}
             </button>
           );

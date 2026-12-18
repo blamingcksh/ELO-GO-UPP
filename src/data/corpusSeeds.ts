@@ -518,8 +518,8 @@ export const BAIT_DRILLS: BaitDrillItem[] = [
     title: 'Greedy Nxe5 Center Grab?',
     temptingUci: 'f3e5',
     isSound: false,
-    refutationPvUci: ['c6e5', 'd2d4', 'c5d6'],
-    explanation: 'Black recaptures Nxe5 and after d4 simply retreats Bd6 with an extra piece if you miscalculated the fork.',
+    refutationPvUci: ['c6e5', 'd2d4', 'e5c4'],
+    explanation: 'Black recaptures 1...Nxe5 and after 2. d4 plays 2...Nxc4!, capturing your bishop first and staying a full piece ahead after 3. dxc5.',
     rating: 1300,
   },
   {

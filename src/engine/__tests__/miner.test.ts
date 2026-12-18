@@ -24,6 +24,18 @@ vi.mock('../../db/database', () => ({
       }),
     },
     moments: {
+      where: vi.fn((field: string) => ({
+        equals: (val: string) => ({
+          delete: vi.fn(async () => {
+            if (field === 'gameId') {
+              for (let i = mockMoments.length - 1; i >= 0; i--) {
+                if (mockMoments[i].gameId === val) mockMoments.splice(i, 1);
+              }
+            }
+            return 1;
+          }),
+        }),
+      })),
       put: vi.fn(async (m: MomentRecord) => {
         mockMoments.push(m);
         return m.id;
@@ -231,5 +243,53 @@ describe('miner: 4-lens autopsy extraction', () => {
     expect(
       mockAnalyzeCalls.every((c) => c.opts?.movetime === MINING_PRESETS.deep.scanMovetime)
     ).toBe(true);
+  });
+
+  it('does not create contradictory MISSED_PUNISHMENT when refined best move equals what the user played', async () => {
+    const fens = getFensForPgn(TEST_PGN);
+    // ply 7: Black plays 4...Nf6 gifting +30% to White; ply 8: White plays 5. d3 (d2d3)
+    // Even if refined search returns d2d3 as best move, MISSED_PUNISHMENT must not be emitted
+    analyzeImpl = (fen, opts) => {
+      const legal = firstLegalUci(fen);
+      if (fen === fens[7]) {
+        return {
+          bestMove: firstLegalUci(fen, 'g8f6'),
+          lines: [{ multipv: 1, depth: 10, scoreCp: 0, mate: null, pv: [firstLegalUci(fen, 'g8f6')], winProbStm: 55 }],
+        };
+      }
+      if (fen === fens[8]) {
+        const move = opts?.depth === MINING_PRESETS.fast.refineDepth ? 'd2d3' : firstLegalUci(fen, 'd2d3');
+        return {
+          bestMove: move,
+          lines: [{ multipv: 1, depth: opts?.depth ?? 10, scoreCp: 260, mate: null, pv: [move], winProbStm: 78 }],
+        };
+      }
+      return {
+        bestMove: legal,
+        lines: [{ multipv: 1, depth: 10, scoreCp: 0, mate: null, pv: [legal], winProbStm: 50 }],
+      };
+    };
+
+    const moments = await mineGamesDeepAutopsy([buildGame()], undefined, 'fast');
+    expect(moments.find((m) => m.lens === 'MISSED_PUNISHMENT')).toBeUndefined();
+  });
+
+  it('replaces previous moments on re-scan without duplicating and mines 6-7 ply games', async () => {
+    const scholarsPgn = '1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0';
+    analyzeImpl = (fen) => {
+      const legal = firstLegalUci(fen);
+      return {
+        bestMove: legal,
+        lines: [{ multipv: 1, depth: 10, scoreCp: 20, mate: null, pv: legal ? [legal] : [], winProbStm: 52 }],
+      };
+    };
+
+    const game = buildGame(scholarsPgn, 'w');
+    await mineGamesDeepAutopsy([game], undefined, 'fast');
+    const firstCount = mockMoments.length;
+    expect(firstCount).toBeGreaterThanOrEqual(1);
+
+    await mineGamesDeepAutopsy([{ ...game, analyzed: true }], undefined, 'fast');
+    expect(mockMoments.length).toBe(firstCount);
   });
 });

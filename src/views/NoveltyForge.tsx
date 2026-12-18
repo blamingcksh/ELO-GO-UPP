@@ -189,8 +189,15 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
     setLastMove(undefined);
     setRefutationPv([]);
     setPreviewStep(null);
+    setPreviewResetKey((k) => k + 1);
     setEvalCp(20);
     setVerdict('SOUND');
+    setTelemetry({
+      tempoEfficiency: 100,
+      mobilityDelta: 0,
+      centerControl: 0,
+      kingRingRisk: 0,
+    });
     setSavedNotice(null);
   };
 
@@ -202,6 +209,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
       startFen,
       movesUci,
       is960,
+      userColor,
       soundnessVerdict: verdict,
       evalCp,
       telemetry,
@@ -424,16 +432,25 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
                         const mv = applyUciMove(sim, u);
                         loadedSan.push(mv ? mv.san : u);
                       }
+                      const finalUci = n.movesUci[n.movesUci.length - 1];
                       setIs960(n.is960);
+                      if (n.userColor) setUserColor(n.userColor);
                       setStartFen(n.startFen);
                       setFen(sim.fen());
                       setMovesUci(n.movesUci);
                       setMovesSan(loadedSan);
+                      setLastMove(
+                        finalUci && finalUci.length >= 4
+                          ? [finalUci.slice(0, 2) as Key, finalUci.slice(2, 4) as Key]
+                          : undefined
+                      );
                       setEvalCp(n.evalCp);
                       setVerdict(n.soundnessVerdict);
                       setTelemetry(n.telemetry);
                       setRefutationPv(n.refutationPv ?? []);
                       setPreviewStep(null);
+                      setPreviewResetKey((k) => k + 1);
+                      setSavedNotice(null);
                     }}
                     className="flex w-full items-center justify-between rounded-xs px-2.5 py-2 text-left text-xs text-[#d4c4ac] transition hover:bg-[#241c16] cursor-pointer"
                   >
