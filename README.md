@@ -6,6 +6,14 @@ Chess brain gym. No opening book bloat. Play games, sync games, fix brain leak, 
 
 ![ELO GO UPP — Review board with interactive live move replay](docs/review-replay.png)
 
+> [!CAUTION]
+> **Side effect of ELO GO UPP may include:**
+> - Finding out "genius attack" actually just donate rook in 1 move
+> - Board flip on you so you must beat up own stupid move
+> - Brain shock when `♞ g1 → f3` actually make sense without nerd wizard book (`Nxf7+`, `zwischenzug`, `4 plies` ❌ → **just look board** ✅)
+> - Monkey finger frozen by Think Lock. No premove blunder.
+> - ❌ Bring own API key → ✅ **BYOB (Bring Own Brain).** Zero login, zero excuse, ego humbled, Elo go upp.
+
 ---
 
 ## Why make this
