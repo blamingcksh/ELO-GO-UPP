@@ -1,7 +1,7 @@
 import { Chess } from 'chess.js';
 import type { Color, GameRecord, MomentRecord } from '../types';
 import { hashString } from './hash';
-import { moveToUci } from './physics';
+import { createChessFromPgnStart, moveToUci } from './physics';
 
 export interface OpeningMoveStat {
   uci: string;
@@ -158,7 +158,7 @@ export function detectOpeningLeaks(
     const history = chess.history({ verbose: true });
     if (history.length === 0) continue;
 
-    const sim = new Chess();
+    const sim = createChessFromPgnStart(game.pgn);
     const scoreVal = userScoreFromResult(game.result, game.userColor);
     const seenNodeKeysInGame = new Set<string>();
     const uciPrefix: string[] = [];

@@ -118,6 +118,14 @@ export const SwipeVerdictRail: React.FC<SwipeVerdictRailProps> = ({
   return (
     <div
       {...bind}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        bind.onPointerDown(e);
+      }}
+      onPointerUp={(e) => {
+        e.stopPropagation();
+        bind.onPointerUp(e);
+      }}
       role="group"
       aria-label="Judge move: Trap or Real"
       tabIndex={disabled ? -1 : 0}

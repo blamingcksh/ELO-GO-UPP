@@ -9,12 +9,13 @@ import {
   RefreshCw,
   RotateCcw,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
+import { exportBackupToFile, restoreBackupFromFile } from '../db/backupHelpers';
 import {
-  exportDatabaseBackup,
-  importDatabaseBackup,
+  deleteGameAndMoments,
   updateCalibration,
 } from '../db/database';
 import {
@@ -56,6 +57,7 @@ interface CommandDeckProps {
   onRefreshData: () => Promise<void>;
   onNavigate: (tab: NavTab) => void;
   onOpenLeakInLab: (leak: OpeningLeakNode) => void;
+  onOpenGameInReview: (gameId: string) => void;
 }
 
 const DNA_LABELS: Array<{ key: keyof SkillProfileRecord['dna']; label: string }> = [
@@ -96,6 +98,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
   onRefreshData,
   onNavigate,
   onOpenLeakInLab,
+  onOpenGameInReview,
 }) => {
   const [source, setSource] = useState<SyncSource>('lichess');
   const [lichessUser, setLichessUser] = useState(
@@ -126,27 +129,18 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
   const [backupNotice, setBackupNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
+  const [showAllGames, setShowAllGames] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const handleExportBackup = async () => {
     setBackupNotice(null);
     try {
-      const payload = await exportDatabaseBackup();
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const stamp = new Date().toISOString().slice(0, 10);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `elo-go-upp-backup-${stamp}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      const counts = await exportBackupToFile();
       sfx.play('solve');
       setBackupNotice({
         type: 'ok',
-        text: `Saved (${payload.data.games.length} games, ${payload.data.fsrsCards.length} cards)`,
+        text: `Saved (${counts.games} games, ${counts.fsrsCards} cards)`,
       });
     } catch (err) {
       sfx.play('wrong');
@@ -163,8 +157,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
     if (!file) return;
     setBackupNotice(null);
     try {
-      const text = await file.text();
-      const summary = await importDatabaseBackup(text);
+      const summary = await restoreBackupFromFile(file);
       await onRefreshData();
       sfx.play('solve');
       setBackupNotice({
@@ -180,6 +173,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
     }
   };
 
+  const hasAttempts = profile.totalAttempted > 0;
   const weakestDna = DNA_LABELS.reduce((min, item) =>
     profile.dna[item.key] < profile.dna[min.key] ? item : min
   );
@@ -188,6 +182,19 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
     Object.values(profile.dna).reduce((sum, v) => sum + v, 0) /
       Object.values(profile.dna).length
   );
+
+  const momentStatsByGame = useMemo(() => {
+    const map = new Map<string, { total: number; pending: number }>();
+    for (const m of moments) {
+      const cur = map.get(m.gameId) ?? { total: 0, pending: 0 };
+      cur.total += 1;
+      if (!m.solved) cur.pending += 1;
+      map.set(m.gameId, cur);
+    }
+    return map;
+  }, [moments]);
+
+  const unanalyzedGames = useMemo(() => games.filter((g) => !g.analyzed), [games]);
 
   const failureEntries = (
     Object.entries(profile.failureHistogram) as Array<[FailureMode, number]>
@@ -218,7 +225,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       .slice(0, 5);
   }, [structures]);
 
-  const runMiningPipeline = async (loader: () => Promise<SyncResult>) => {
+  const runMiningPipeline = async (loader: (signal: AbortSignal) => Promise<SyncResult>) => {
     setErrorMsg(null);
     setSyncReport(null);
     const controller = new AbortController();
@@ -232,7 +239,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
         totalPlies: 1,
         status: 'Syncing...',
       });
-      const res = await loader();
+      const res = await loader(controller.signal);
       if (controller.signal.aborted) {
         setSyncReport({ message: 'Scan cancelled', extractedCount: 0 });
         await onRefreshData();
@@ -289,13 +296,26 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
   const handlePrimarySync = () => {
     const opts = presetToSyncOptions(syncPreset, tcFilter);
     if (source === 'lichess') {
-      runMiningPipeline(() => importFromLichess(lichessUser, opts));
+      runMiningPipeline((signal) => importFromLichess(lichessUser, { ...opts, signal }));
     } else if (source === 'chesscom') {
-      runMiningPipeline(() => importFromChessCom(chessComUser, opts));
+      runMiningPipeline((signal) => importFromChessCom(chessComUser, { ...opts, signal }));
     } else {
       runMiningPipeline(() => importFromPgnText(pgnText, pgnColor));
     }
   };
+
+  const miningPct = mining
+    ? mining.gameIndex === 0
+      ? 5
+      : Math.min(
+          100,
+          Math.round(
+            (((mining.gameIndex - 1 + mining.ply / Math.max(1, mining.totalPlies)) /
+              Math.max(1, mining.totalGames)) *
+              100)
+          )
+        )
+    : 0;
 
   const activeInputValue = source === 'lichess' ? lichessUser : chessComUser;
   const canSync =
@@ -311,14 +331,14 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             Home
           </h1>
           <span className="border-l border-[#c8a15a]/25 pl-3 text-xs tracking-wide text-[#c8a15a]">
-            Weakest: {weakestDna.label}
+            {hasAttempts ? `Weakest: ${weakestDna.label}` : 'Baseline · Ready to train'}
           </span>
         </div>
 
         <div className="flex items-baseline gap-3">
           <span className="font-mono text-xs text-[#8a7a67]">
-            {profile.totalSolved}/{profile.totalAttempted}
-            {profile.sessionsCompleted > 0 ? ` · ${profile.sessionsCompleted}s` : ''}
+            {profile.totalSolved}/{profile.totalAttempted} solved
+            {profile.sessionsCompleted > 0 ? ` · ${profile.sessionsCompleted} sessions` : ''}
           </span>
           <span className="font-serif text-2xl font-semibold text-[#dfbe7a]">{avgDna}</span>
         </div>
@@ -514,7 +534,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-[#dfbe7a]">
               <span className="truncate">{mining.status}</span>
               <div className="flex shrink-0 items-center gap-2">
-                <span>{Math.round((mining.ply / Math.max(1, mining.totalPlies)) * 100)}%</span>
+                <span>{miningPct}%</span>
                 <button
                   type="button"
                   onClick={cancelMining}
@@ -528,9 +548,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             <div className="h-[2px] w-full overflow-hidden bg-[#2b2119]">
               <div
                 className="h-full bg-[#c8a15a] transition-all duration-150"
-                style={{
-                  width: `${Math.min(100, Math.round((mining.ply / Math.max(1, mining.totalPlies)) * 100))}%`,
-                }}
+                style={{ width: `${miningPct}%` }}
               />
             </div>
           </div>
@@ -632,7 +650,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             {DNA_LABELS.map((item) => {
               const score = profile.dna[item.key];
               const pct = Math.min(100, Math.max(8, ((score - 400) / 1800) * 100));
-              const isWeakest = item.key === weakestDna.key;
+              const isWeakest = hasAttempts && item.key === weakestDna.key;
               return (
                 <div key={item.key} className="flex items-center gap-3">
                   <span className="flex w-24 items-center gap-1.5 text-xs text-[#9e8f7b]">
@@ -774,47 +792,106 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                 <span className="font-serif text-lg font-medium text-[#f4ead8]">
                   Games ({games.length})
                 </span>
-                {games.length > 0 && (
-                  <span className="text-[11px] text-[#756756]">Recent synced games</span>
-                )}
+                <div className="flex items-center gap-2">
+                  {unanalyzedGames.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={Boolean(mining)}
+                      onClick={() => remineGames(unanalyzedGames)}
+                      className="rounded-xs border border-[#c8a15a]/35 bg-[#c8a15a]/15 px-2 py-0.5 text-[11px] font-medium text-[#dfbe7a] hover:bg-[#c8a15a]/25 disabled:opacity-40 cursor-pointer"
+                    >
+                      Scan {unanalyzedGames.length} unanalyzed
+                    </button>
+                  )}
+                  {games.length > 12 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllGames((s) => !s)}
+                      className="text-[11px] text-[#8a7a67] hover:text-[#dfbe7a] cursor-pointer"
+                    >
+                      {showAllGames ? 'Show less' : `Show all (${games.length})`}
+                    </button>
+                  )}
+                </div>
               </div>
               {games.length === 0 ? (
                 <div className="py-6 text-center font-serif text-sm italic text-[#756756]">
                   No games recorded yet
                 </div>
               ) : (
-                <div className="max-h-44 space-y-1 overflow-y-auto">
-                  {games.slice(0, 12).map((g) => (
-                    <div
-                      key={g.id}
-                      className="flex items-center justify-between gap-2 rounded-xs px-2 py-1.5 text-xs text-[#d4c4ac] transition hover:bg-[#241c16]"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            g.analyzed ? 'bg-[#69a37e]' : 'bg-[#c8a15a]'
-                          }`}
-                        />
-                        <span className="truncate">
-                          {g.white} — {g.black}
-                        </span>
+                <div className="max-h-56 space-y-1 overflow-y-auto">
+                  {(showAllGames ? games : games.slice(0, 12)).map((g) => {
+                    const stats = momentStatsByGame.get(g.id);
+                    return (
+                      <div
+                        key={g.id}
+                        className="flex items-center justify-between gap-2 rounded-xs px-2 py-1.5 text-xs text-[#d4c4ac] transition hover:bg-[#241c16]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                g.analyzed ? 'bg-[#69a37e]' : 'bg-[#c8a15a]'
+                              }`}
+                            />
+                            <span className="truncate">
+                              {g.white} — {g.black}
+                            </span>
+                          </div>
+                          {g.openingName && (
+                            <div className="truncate pl-3.5 text-[10px] text-[#756756]">
+                              {g.openingName}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px]">
+                          {stats && stats.total > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                sfx.play('toggle');
+                                onOpenGameInReview(g.id);
+                              }}
+                              title="Open moments from this game in Review"
+                              className={`rounded-xs border px-1.5 py-0.5 font-sans text-[10px] cursor-pointer ${
+                                stats.pending > 0
+                                  ? 'border-[#a6342f]/40 bg-[#a6342f]/15 text-[#e58982] hover:bg-[#a6342f]/25'
+                                  : 'border-[#4c8662]/35 bg-[#4c8662]/10 text-[#88c29d] hover:bg-[#4c8662]/20'
+                              }`}
+                            >
+                              {stats.pending > 0 ? `${stats.pending} left` : 'Done'}
+                            </button>
+                          )}
+                          <span className="text-[#8a7a67]">{g.result}</span>
+                          <button
+                            type="button"
+                            disabled={Boolean(mining)}
+                            onClick={() => remineGames([g])}
+                            title="Re-scan this game"
+                            aria-label={`Re-scan ${g.white} vs ${g.black}`}
+                            className="flex items-center gap-1 rounded-xs border border-[#c8a15a]/18 bg-[#140f0b]/70 px-1.5 py-0.5 font-sans text-[10px] text-[#b7a690] transition hover:border-[#c8a15a]/45 hover:text-[#dfbe7a] disabled:opacity-35 cursor-pointer"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" />
+                            Scan
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(mining)}
+                            onClick={async () => {
+                              sfx.play('toggle');
+                              await deleteGameAndMoments(g.id);
+                              await onRefreshData();
+                            }}
+                            title="Delete game and its review moments"
+                            aria-label={`Delete ${g.white} vs ${g.black}`}
+                            className="rounded-xs p-1 text-[#756756] transition hover:text-[#e58982] disabled:opacity-35 cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
-                        <span className="text-[#8a7a67]">{g.result}</span>
-                        <button
-                          type="button"
-                          disabled={Boolean(mining)}
-                          onClick={() => remineGames([g])}
-                          title="Re-scan this game"
-                          aria-label={`Re-scan ${g.white} vs ${g.black}`}
-                          className="flex items-center gap-1 rounded-xs border border-[#c8a15a]/18 bg-[#140f0b]/70 px-1.5 py-0.5 font-sans text-[10px] text-[#b7a690] transition hover:border-[#c8a15a]/45 hover:text-[#dfbe7a] disabled:opacity-35 cursor-pointer"
-                        >
-                          <RotateCcw className="h-2.5 w-2.5" />
-                          Scan
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

@@ -9,7 +9,11 @@ import {
   parseTimeControlHeader,
 } from './clockParser';
 import { hashString } from './hash';
-import { computePawnStructureHash } from './physics';
+import {
+  computePawnStructureHash,
+  createChessFromPgnStart,
+  isStandardChessPgn,
+} from './physics';
 
 export interface SyncResult {
   fetched: number;
@@ -22,9 +26,14 @@ export interface SyncOptions {
   limit?: number;
   onlyNew?: boolean;
   timeControlFilter?: TimeControlFilter;
+  signal?: AbortSignal;
 }
 
 export async function seedCoreCorpus(): Promise<void> {
+  if (typeof db.corpus.filter === 'function') {
+    const validIds = new Set(CORE_CORPUS.map((c) => c.id));
+    await db.corpus.filter((c) => c.source === 'core' && !validIds.has(c.id)).delete();
+  }
   await db.corpus.bulkPut(CORE_CORPUS);
 }
 
@@ -37,13 +46,14 @@ function extractStructureFromPgn(pgn: string): {
   movesKey: string;
   timeControl: TimeControlClass;
   rawTimeControl?: string;
+  openingName?: string;
 } {
   const chess = new Chess();
   chess.loadPgn(pgn);
   const headers = chess.getHeaders();
   const history = chess.history({ verbose: true });
 
-  const sim = new Chess();
+  const sim = createChessFromPgnStart(pgn);
   const targetPly = Math.min(history.length, 12);
   for (let i = 0; i < targetPly; i++) {
     sim.move(history[i]);
@@ -53,6 +63,8 @@ function extractStructureFromPgn(pgn: string): {
     !val || val.trim() === '' || val.trim() === '?' ? fallback : val.trim();
 
   const tcParsed = parseTimeControlHeader(pgn);
+  const rawOpening = headers.Opening && headers.Opening !== '?' ? headers.Opening.trim() : undefined;
+  const rawEco = headers.ECO && headers.ECO !== '?' ? headers.ECO.trim() : undefined;
 
   return {
     structureHash: computePawnStructureHash(sim.fen()),
@@ -63,6 +75,7 @@ function extractStructureFromPgn(pgn: string): {
     movesKey: history.map((m) => m.san).join(' '),
     timeControl: classifyTimeControl(pgn),
     rawTimeControl: tcParsed.raw,
+    openingName: rawOpening ?? rawEco,
   };
 }
 
@@ -188,6 +201,7 @@ export async function importFromPgnText(
       summary: `${meta.white} vs ${meta.black} (${Math.ceil(meta.plyCount / 2)} moves)`,
       timeControl: meta.timeControl,
       rawTimeControl: meta.rawTimeControl,
+      openingName: meta.openingName,
     };
 
     const res = await upsertIfNew(rec);
@@ -225,8 +239,14 @@ export async function importFromLichess(
         ? '&perfType=blitz,rapid,classical'
         : '';
 
-  const url = `https://lichess.org/api/games/user/${encodeURIComponent(cleanUser)}?max=${fetchMax}&pgnInJson=true&moves=true&clocks=true&opening=false${perfParam}`;
-  const res = await fetch(url, { headers: { Accept: 'application/x-ndjson' } });
+  const url = `https://lichess.org/api/games/user/${encodeURIComponent(cleanUser)}?max=${fetchMax}&pgnInJson=true&moves=true&clocks=true&opening=true${perfParam}`;
+  const res = await fetch(url, {
+    headers: { Accept: 'application/x-ndjson' },
+    signal: opts.signal,
+  });
+  if (res.status === 429) {
+    throw new Error('Lichess rate limit reached. Wait a few seconds and retry.');
+  }
   if (!res.ok) {
     throw new Error(`Lichess API error (${res.status}). Check username.`);
   }
@@ -252,6 +272,8 @@ export async function importFromLichess(
       id: string;
       pgn?: string;
       speed?: string;
+      variant?: string;
+      opening?: { name?: string };
       createdAt?: number;
       players?: {
         white?: { user?: { name?: string } };
@@ -259,6 +281,10 @@ export async function importFromLichess(
       };
     };
     if (!data.pgn) {
+      skippedAborts++;
+      continue;
+    }
+    if ((data.variant && data.variant !== 'standard') || !isStandardChessPgn(data.pgn)) {
       skippedAborts++;
       continue;
     }
@@ -300,6 +326,7 @@ export async function importFromLichess(
       summary: `Lichess ${whiteName} vs ${blackName} (${Math.ceil(meta.plyCount / 2)} moves)`,
       timeControl: tc,
       rawTimeControl: meta.rawTimeControl,
+      openingName: data.opening?.name ?? meta.openingName,
     };
 
     const up = await upsertIfNew(rec);
@@ -333,8 +360,12 @@ export async function importFromChessCom(
   const timeControlFilter = opts.timeControlFilter ?? 'all';
 
   const archivesRes = await fetch(
-    `https://api.chess.com/pub/player/${encodeURIComponent(cleanUser)}/games/archives`
+    `https://api.chess.com/pub/player/${encodeURIComponent(cleanUser)}/games/archives`,
+    { signal: opts.signal }
   );
+  if (archivesRes.status === 429) {
+    throw new Error('Chess.com rate limit reached. Wait a few seconds and retry.');
+  }
   if (!archivesRes.ok) {
     throw new Error(`Chess.com API error (${archivesRes.status}). Check username.`);
   }
@@ -356,7 +387,10 @@ export async function importFromChessCom(
   for (let aIdx = startArchiveIdx; aIdx >= minArchiveIdx; aIdx--) {
     if (onlyNew ? toMine.length >= limit : validChecked >= limit) break;
 
-    const gamesRes = await fetch(archives[aIdx]);
+    const gamesRes = await fetch(archives[aIdx], { signal: opts.signal });
+    if (gamesRes.status === 429) {
+      throw new Error('Chess.com rate limit reached. Wait a few seconds and retry.');
+    }
     if (!gamesRes.ok) continue;
 
     const gamesData = (await gamesRes.json()) as {
@@ -364,6 +398,7 @@ export async function importFromChessCom(
         uuid?: string;
         url?: string;
         pgn?: string;
+        rules?: string;
         time_class?: string;
         end_time?: number;
         white?: { username?: string };
@@ -375,6 +410,10 @@ export async function importFromChessCom(
     for (const g of archiveGames) {
       if (onlyNew ? toMine.length >= limit : validChecked >= limit) break;
       if (!g.pgn) {
+        skippedAborts++;
+        continue;
+      }
+      if ((g.rules && g.rules !== 'chess') || !isStandardChessPgn(g.pgn)) {
         skippedAborts++;
         continue;
       }
@@ -417,6 +456,7 @@ export async function importFromChessCom(
         summary: `Chess.com ${whiteName} vs ${blackName} (${Math.ceil(meta.plyCount / 2)} moves)`,
         timeControl: tc,
         rawTimeControl: meta.rawTimeControl,
+        openingName: meta.openingName,
       };
 
       const up = await upsertIfNew(rec);

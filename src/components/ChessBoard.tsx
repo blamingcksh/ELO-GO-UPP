@@ -18,6 +18,7 @@ export interface ChessBoardProps {
   onMove?: (from: string, to: string, promotion?: string) => void;
   onSquareClick?: (square: string) => void;
   sizeClass?: string;
+  boardSyncKey?: number | string;
 }
 
 const EMPTY_SHAPES: DrawShape[] = [];
@@ -43,7 +44,9 @@ function computeDests(fen: string): Map<Key, Key[]> {
     for (const m of moves) {
       const from = m.from as Key;
       const list = dests.get(from) ?? [];
-      list.push(m.to as Key);
+      if (!list.includes(m.to as Key)) {
+        list.push(m.to as Key);
+      }
       dests.set(from, list);
     }
   } catch {
@@ -64,6 +67,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   onMove,
   onSquareClick,
   sizeClass = 'w-full max-w-[520px]',
+  boardSyncKey = 0,
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const boardRef = useRef<HTMLDivElement | null>(null);
@@ -127,7 +131,13 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   const cancelPromotion = () => {
     setPendingPromo(null);
-    apiRef.current?.set({ fen: fenRef.current, lastMove: lastMoveRef.current });
+    apiRef.current?.set({
+      fen: fenRef.current,
+      lastMove: lastMoveRef.current,
+      movable: {
+        dests: modeRef.current === 'play' ? computeDests(fenRef.current) : new Map(),
+      },
+    });
   };
 
   useEffect(() => {
@@ -193,17 +203,24 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         showDests: mode === 'play',
         events: {
           after: (orig, dest) => {
-            if (modeRef.current !== 'play') return;
-            const c = new Chess(fenRef.current);
-            const piece = c.get(orig as Square);
-            const isPromo =
-              piece?.type === 'p' &&
-              ((piece.color === 'w' && dest[1] === '8') || (piece.color === 'b' && dest[1] === '1'));
-            if (isPromo) {
-              setPendingPromo({ from: orig, to: dest, color: piece.color });
+            if (modeRef.current !== 'play') {
+              apiRef.current?.set({ fen: fenRef.current, lastMove: lastMoveRef.current });
               return;
             }
-            onMoveRef.current?.(orig, dest);
+            try {
+              const c = new Chess(fenRef.current);
+              const piece = c.get(orig as Square);
+              const isPromo =
+                piece?.type === 'p' &&
+                ((piece.color === 'w' && dest[1] === '8') || (piece.color === 'b' && dest[1] === '1'));
+              if (isPromo) {
+                setPendingPromo({ from: orig, to: dest, color: piece.color });
+                return;
+              }
+              onMoveRef.current?.(orig, dest);
+            } catch {
+              apiRef.current?.set({ fen: fenRef.current, lastMove: lastMoveRef.current });
+            }
           },
         },
       },
@@ -215,7 +232,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         },
       },
     });
-  }, [fen, orientation, mode, interactiveColor, lastMoveKey]);
+  }, [fen, orientation, mode, interactiveColor, lastMoveKey, boardSyncKey]);
 
   useEffect(() => {
     const api = apiRef.current;

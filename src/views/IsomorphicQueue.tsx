@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
-import { Check, Layers } from 'lucide-react';
+import { Check, Layers, Lightbulb, Lock } from 'lucide-react';
 import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
 import { ChessBoard } from '../components/ChessBoard';
@@ -8,10 +8,12 @@ import { HoldButton, SwipeNextPill } from '../components/GestureControls';
 import { InteractiveLinePlayer } from '../components/InteractiveLinePlayer';
 import { incrementSessionsCompleted, updateSkillDna } from '../db/database';
 import {
+  formatNextDue,
   gradeAndAdvanceCard,
   resolveReviewDrill,
   type ResolvedFsrsDrill,
 } from '../engine/fsrsManager';
+import { analyzeCausalDiff } from '../engine/physics';
 import { judgeStandardPuzzleMove } from '../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { useSwipe } from '../hooks/useGestures';
@@ -21,11 +23,13 @@ interface IsomorphicQueueProps {
   allCards: FsrsCardRecord[];
   now?: number;
   blindLensMode?: boolean;
+  repeatSeconds?: number;
+  thinkLockSeconds?: number;
+  targetRating?: number;
   onRefreshData: () => Promise<void>;
   onGoToAutopsy: () => void;
 }
 
-const TIME_LIMIT = 25;
 const MAX_STRIKES = 2;
 const EMPTY_SHAPES: DrawShape[] = [];
 
@@ -36,10 +40,20 @@ const STAGE_LABEL: Record<FsrsStage, string> = {
   MASTERED: 'Mastered',
 };
 
+const TRANSFORM_BADGE: Record<ResolvedFsrsDrill['transformApplied'], string | null> = {
+  NONE: null,
+  COLOR_FLIP: 'Color Flipped',
+  FILE_MIRROR: 'Mirrored',
+  COLOR_AND_FILE_MIRROR: 'Flipped + Mirrored',
+};
+
 export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   allCards,
   now: nowProp,
   blindLensMode = true,
+  repeatSeconds = 25,
+  thinkLockSeconds = 0,
+  targetRating,
   onRefreshData,
   onGoToAutopsy,
 }) => {
@@ -49,6 +63,23 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   const now = nowProp ?? Date.now();
   const dueCards = useMemo(() => allCards.filter((c) => c.due <= now), [allCards, now]);
   const activePool = dueCards.length > 0 ? dueCards : practiceEarly ? allCards : [];
+
+  const stageCounts = useMemo(() => {
+    const counts: Record<FsrsStage, number> = {
+      ANCHOR: 0,
+      ISOMORPHIC_1: 0,
+      ISOMORPHIC_2: 0,
+      MASTERED: 0,
+    };
+    for (const c of allCards) counts[c.stage]++;
+    return counts;
+  }, [allCards]);
+
+  const earliestFutureDue = useMemo(() => {
+    const future = allCards.filter((c) => c.due > now);
+    if (future.length === 0) return null;
+    return Math.min(...future.map((c) => c.due));
+  }, [allCards, now]);
 
   // Lock onto the active card until the user explicitly hits Next so background ticks
   // or DB refreshes after finishing never hijack the board mid-replay.
@@ -71,6 +102,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   }, [activeCard?.id, pinnedCardId]);
 
   const [drill, setDrill] = useState<ResolvedFsrsDrill | null>(null);
+  const [loadingDrill, setLoadingDrill] = useState(false);
   const [fen, setFen] = useState<string>(new Chess().fen());
   const [orientation, setOrientation] = useState<Color>('w');
   const [lastMove, setLastMove] = useState<[Key, Key] | undefined>(undefined);
@@ -80,13 +112,22 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   const [pliesProved, setPliesProved] = useState(0);
   const [checkingEngine, setCheckingEngine] = useState(false);
   const [wrongCount, setWrongCount] = useState(0);
+  const [hintsUsed, setHintsUsed] = useState(0);
   const [solved, setSolved] = useState(false);
+  const [failedOutcome, setFailedOutcome] = useState(false);
+  const [nextDueText, setNextDueText] = useState<string | null>(null);
   const [gradeLabel, setGradeLabel] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
-  const [secondsLeft, setSecondsLeft] = useState(TIME_LIMIT);
+  const [feedback, setFeedback] = useState<{ type: 'error' | 'info' | 'success'; text: string } | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState(repeatSeconds);
+  const [thinkLockLeft, setThinkLockLeft] = useState(thinkLockSeconds);
+  const [snapVersion, setSnapVersion] = useState(0);
   const finishedRef = useRef(false);
   const loadedCardKeyRef = useRef<string | null>(null);
   const replySoundTimerRef = useRef<number | null>(null);
+  const repeatSecondsRef = useRef(repeatSeconds);
+  repeatSecondsRef.current = repeatSeconds;
+  const thinkLockRef = useRef(thinkLockSeconds);
+  thinkLockRef.current = thinkLockSeconds;
 
   useEffect(() => {
     return () => {
@@ -100,6 +141,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
     let cancelled = false;
     if (!activeCard) {
       loadedCardKeyRef.current = null;
+      setLoadingDrill(false);
       setDrill(null);
       return;
     }
@@ -109,38 +151,61 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       return;
     }
     if (loadedCardKeyRef.current === cardKey) return;
-    loadedCardKeyRef.current = cardKey;
 
+    setLoadingDrill(true);
     setSolved(false);
+    setFailedOutcome(false);
+    setNextDueText(null);
     setLastMove(undefined);
     setReplayShapes(EMPTY_SHAPES);
     setGradeLabel(null);
     setFeedback(null);
+    setHintsUsed(0);
     finishedRef.current = false;
-    resolveReviewDrill(activeCard).then((resolved) => {
-      if (cancelled) return;
-      setDrill(resolved);
-      setFen(resolved.fen);
-      setOrientation(new Chess(resolved.fen).turn() as Color);
-      setLastMove(undefined);
-      setReplayShapes(EMPTY_SHAPES);
-      setActivePv(resolved.pvUci);
-      setPvStep(0);
-      setPliesProved(0);
-      setWrongCount(0);
-      setSolved(false);
-      setGradeLabel(null);
-      setFeedback(null);
-      setSecondsLeft(TIME_LIMIT);
-      finishedRef.current = false;
-    });
+    resolveReviewDrill(activeCard, targetRating)
+      .then((resolved) => {
+        if (cancelled) return;
+        loadedCardKeyRef.current = cardKey;
+        setDrill(resolved);
+        setLoadingDrill(false);
+        setFen(resolved.fen);
+        setOrientation(new Chess(resolved.fen).turn() as Color);
+        setLastMove(undefined);
+        setReplayShapes(EMPTY_SHAPES);
+        setActivePv(resolved.pvUci);
+        setPvStep(0);
+        setPliesProved(0);
+        setWrongCount(0);
+        setHintsUsed(0);
+        setSolved(false);
+        setFailedOutcome(false);
+        setNextDueText(null);
+        setGradeLabel(null);
+        setFeedback(null);
+        setSecondsLeft(repeatSecondsRef.current);
+        setThinkLockLeft(thinkLockRef.current);
+        finishedRef.current = false;
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLoadingDrill(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [activeCard?.id, activeCard?.stage, activeCard?.card.reps]);
+  }, [activeCard?.id, activeCard?.stage, activeCard?.card.reps, targetRating]);
 
   useEffect(() => {
-    if (!activeCard || solved) return;
+    if (!activeCard || !drill || loadingDrill || solved || thinkLockLeft <= 0) return;
+    const id = window.setInterval(() => {
+      setThinkLockLeft((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [activeCard?.id, drill, loadingDrill, solved, thinkLockLeft > 0]);
+
+  useEffect(() => {
+    if (!activeCard || !drill || loadingDrill || solved || checkingEngine || thinkLockLeft > 0) return;
     const id = window.setInterval(() => {
       setSecondsLeft((s) => {
         if (s <= 1) return 0;
@@ -150,35 +215,38 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [activeCard?.id, solved]);
+  }, [activeCard?.id, drill, loadingDrill, solved, checkingEngine, thinkLockLeft > 0]);
 
   const finishCard = async (
-    hintsUsed: number,
+    usedHints: number,
     failed = false,
     reason?: 'time' | 'strikes' | 'reveal'
   ) => {
     if (!activeCard || !drill || finishedRef.current) return;
     finishedRef.current = true;
     setSolved(true);
+    setFailedOutcome(failed);
 
     if (reason === 'time') {
       sfx.play('wrong');
-      setFeedback('Time up · Step through the best moves below.');
+      setFeedback({ type: 'error', text: 'Time up · Step through the best moves below.' });
     } else if (reason === 'strikes') {
-      setFeedback('Out of tries · Step through the best moves below.');
+      setFeedback({ type: 'error', text: 'Out of tries · Step through the best moves below.' });
     }
 
-    const timeTaken = TIME_LIMIT - secondsLeft;
-    const clean = !failed && wrongCount === 0 && secondsLeft > 0;
+    const totalHints = Math.max(usedHints, hintsUsed);
+    const timeLimit = repeatSecondsRef.current;
+    const timeTaken = Math.max(0, timeLimit - secondsLeft);
+    const clean = !failed && wrongCount === 0 && totalHints === 0 && secondsLeft > 0;
     const wasLastDue = dueCards.length === 1 && dueCards[0]?.id === activeCard.id;
 
     const { updated, rating } = await gradeAndAdvanceCard(
       activeCard,
       {
-        solvedFirstTry: clean,
-        hintsUsed: failed ? 2 : hintsUsed,
+        solvedFirstTry: !failed && wrongCount === 0,
+        hintsUsed: failed ? 2 : totalHints,
         timeTakenSec: timeTaken,
-        timeLimitSec: TIME_LIMIT,
+        timeLimitSec: timeLimit,
       },
       drill.corpusId
     );
@@ -192,6 +260,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       sfx.play('solve');
     }
     setGradeLabel(`${ratingNames[rating] ?? 'Saved'} · Next: ${STAGE_LABEL[updated.stage]}`);
+    setNextDueText(formatNextDue(updated.due));
     await updateSkillDna(
       'isomorphicTransfer',
       failed || secondsLeft === 0 ? -10 : clean ? 18 : 6,
@@ -230,7 +299,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   });
 
   const handleMove = async (from: string, to: string, promotion?: string) => {
-    if (!drill || solved || checkingEngine || secondsLeft <= 0) return;
+    if (!drill || solved || checkingEngine || secondsLeft <= 0 || thinkLockLeft > 0) return;
 
     const targetUserPlies = Math.max(1, Math.min(3, Math.ceil(drill.pvUci.length / 2)));
     setCheckingEngine(true);
@@ -247,16 +316,20 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
         targetUserPlies,
       });
 
-      if (res.outcome === 'illegal') return;
+      if (res.outcome === 'illegal') {
+        setSnapVersion((v) => v + 1);
+        return;
+      }
       if (res.outcome === 'wrong') {
         sfx.play('wrong');
+        setSnapVersion((v) => v + 1);
         const nextWrong = wrongCount + 1;
         setWrongCount(nextWrong);
         if (nextWrong >= MAX_STRIKES) {
           await finishCard(2, true, 'strikes');
           return;
         }
-        setFeedback(`${res.moveSan} is wrong (1 try left)`);
+        setFeedback({ type: 'error', text: `${res.moveSan} is wrong (1 try left)` });
         return;
       }
 
@@ -274,7 +347,8 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
           );
         }
         setPliesProved((p) => p + 1);
-        await finishCard(0, false);
+        setFeedback({ type: 'success', text: `Nice (${res.move.san})` });
+        await finishCard(hintsUsed, false);
         return;
       }
 
@@ -286,7 +360,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       setPliesProved(res.nextPliesProved);
       setActivePv(res.nextActivePv);
       setPvStep(res.nextPvStep);
-      setFeedback(`${res.move.san} · keep going`);
+      setFeedback({ type: 'info', text: `${res.move.san} · keep going` });
     } finally {
       setCheckingEngine(false);
     }
@@ -308,11 +382,31 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
     );
   }
 
+  if (activeCard && (loadingDrill || !drill)) {
+    return (
+      <div className="flex h-[65vh] flex-col items-center justify-center gap-3 text-center">
+        <div className="h-2.5 w-2.5 rounded-full bg-[#c8a15a] animate-ping" />
+        <div className="text-xs text-[#9e8f7b]">Finding matching puzzle board...</div>
+      </div>
+    );
+  }
+
   if (!activeCard || !drill) {
     return (
       <div className="flex h-[65vh] flex-col items-center justify-center gap-4 text-center">
         <Check className="h-8 w-8 text-[#69a37e]" />
-        <div className="font-serif text-lg italic text-[#d4c4ac]">All caught up</div>
+        <div className="font-serif text-xl italic text-[#d4c4ac]">All caught up</div>
+        {earliestFutureDue && (
+          <div className="font-mono text-xs text-[#8a7a67]">
+            Next card due {formatNextDue(earliestFutureDue, now)}
+          </div>
+        )}
+        <div className="flex flex-wrap justify-center gap-2 text-[11px] text-[#9e8f7b]">
+          <span className="salon-inset rounded-sm px-2.5 py-1">Exact: {stageCounts.ANCHOR}</span>
+          <span className="salon-inset rounded-sm px-2.5 py-1">Board 1: {stageCounts.ISOMORPHIC_1}</span>
+          <span className="salon-inset rounded-sm px-2.5 py-1">Board 2: {stageCounts.ISOMORPHIC_2}</span>
+          <span className="salon-inset rounded-sm px-2.5 py-1">Mastered: {stageCounts.MASTERED}</span>
+        </div>
         <button
           type="button"
           onClick={() => {
@@ -328,11 +422,12 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   }
 
   const triesLeft = Math.max(0, MAX_STRIKES - wrongCount);
+  const transformBadge = TRANSFORM_BADGE[drill.transformApplied];
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           <span
             className={`rounded-sm border px-2.5 py-0.5 text-xs font-medium tracking-wide ${
               activeCard.stage === 'ANCHOR'
@@ -345,9 +440,17 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
           <span className="text-xs text-[#8a7a67]">
             {activeCard.stage === 'ANCHOR' ? 'From your game' : 'Same tactic · Different board'}
           </span>
+          {solved && transformBadge && (
+            <span className="rounded-xs border border-[#c8a15a]/30 bg-[#c8a15a]/10 px-2 py-0.5 text-[10px] font-medium text-[#dfbe7a]">
+              {transformBadge}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-3">
+          <span className="hidden sm:inline font-mono text-[10px] text-[#756756]">
+            E:{stageCounts.ANCHOR} · B1:{stageCounts.ISOMORPHIC_1} · B2:{stageCounts.ISOMORPHIC_2} · M:{stageCounts.MASTERED}
+          </span>
           <div className="flex items-center gap-1" title={`${triesLeft} tries left`}>
             {Array.from({ length: MAX_STRIKES }).map((_, idx) => (
               <span
@@ -376,11 +479,12 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
           <ChessBoard
             fen={fen}
             orientation={orientation}
-            mode={solved ? 'viewOnly' : 'play'}
+            mode={solved || checkingEngine || thinkLockLeft > 0 ? 'viewOnly' : 'play'}
             interactiveColor={orientation}
             lastMove={lastMove}
             shapes={solved ? replayShapes : EMPTY_SHAPES}
             onMove={handleMove}
+            boardSyncKey={snapVersion}
             sizeClass="w-full max-w-[540px]"
           />
         </div>
@@ -393,26 +497,43 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
           }}
         >
           <div className="space-y-4">
-            <div className="border-b border-[#c8a15a]/12 pb-3">
-              <div className="font-serif text-xl font-semibold text-[#f4ead8]">
-                {orientation === 'w' ? 'White to move' : 'Black to move'}
+            <div className="flex items-baseline justify-between gap-2 border-b border-[#c8a15a]/12 pb-3">
+              <div>
+                <div className="font-serif text-xl font-semibold text-[#f4ead8]">
+                  {orientation === 'w' ? 'White to move' : 'Black to move'}
+                </div>
+                <div className="mt-1 text-xs text-[#9e8f7b]">
+                  {blindLensMode && !solved ? 'Find the best move' : drill.title}
+                </div>
               </div>
-              <div className="mt-1 text-xs text-[#9e8f7b]">
-                {blindLensMode && !solved ? 'Find the best move' : drill.title}
-              </div>
+              {solved && drill.rating && (
+                <span className="shrink-0 font-mono text-xs text-[#8a7a67]">
+                  ~{drill.rating}
+                </span>
+              )}
             </div>
+
+            {!solved && thinkLockLeft > 0 && (
+              <div className="flex items-center justify-between gap-2 rounded-sm border border-[#c8a15a]/35 bg-[#c8a15a]/12 px-3.5 py-2.5 text-xs text-[#ebd5a7]">
+                <span className="flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5 text-[#dfbe7a]" />
+                  Think Lock ({thinkLockLeft}s) · Calculate before moving
+                </span>
+                <span className="font-mono font-semibold text-[#dfbe7a]">{thinkLockLeft}s</span>
+              </div>
+            )}
 
             {feedback && (
               <div
                 className={`rounded-sm border px-3.5 py-2.5 text-xs ${
-                  feedback.includes('Time up') ||
-                  feedback.includes('Out of tries') ||
-                  feedback.includes('wrong')
+                  feedback.type === 'error'
                     ? 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]'
-                    : 'border-[#c8a15a]/30 bg-[#c8a15a]/10 text-[#ebd5a7]'
+                    : feedback.type === 'success'
+                      ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
+                      : 'border-[#c8a15a]/30 bg-[#c8a15a]/10 text-[#ebd5a7]'
                 }`}
               >
-                {feedback}
+                {feedback.text}
               </div>
             )}
 
@@ -424,27 +545,67 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
             )}
 
             {solved && (
-              <InteractiveLinePlayer
-                baseFen={drill.fen}
-                pvUci={drill.pvUci}
-                initialStep={wrongCount > 0 || secondsLeft === 0 ? 1 : drill.pvUci.length}
-                label={gradeLabel ?? 'Best moves — step live'}
-                tone={wrongCount >= MAX_STRIKES || secondsLeft === 0 ? 'danger' : 'good'}
-                onStepChange={(step) => {
-                  setFen(step.fen);
-                  setLastMove(step.lastMove);
-                  setReplayShapes(step.nextArrow ? [step.nextArrow] : EMPTY_SHAPES);
-                }}
-              />
+              <div className="space-y-3">
+                <InteractiveLinePlayer
+                  baseFen={drill.fen}
+                  pvUci={drill.pvUci}
+                  initialStep={failedOutcome ? 1 : drill.pvUci.length}
+                  label={gradeLabel ?? 'Best moves — step live'}
+                  tone={failedOutcome ? 'danger' : 'good'}
+                  onStepChange={(step) => {
+                    setFen(step.fen);
+                    setLastMove(step.lastMove);
+                    setReplayShapes(step.nextArrow ? [step.nextArrow] : EMPTY_SHAPES);
+                  }}
+                />
+                {(drill.motifs.length > 0 || nextDueText) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex flex-wrap gap-1.5">
+                      {drill.motifs.slice(0, 3).map((m) => (
+                        <span
+                          key={m}
+                          className="rounded-xs border border-[#c8a15a]/20 bg-[#140f0b] px-2 py-0.5 text-[#b7a690]"
+                        >
+                          {m.replace(/_/g, ' ')}
+                        </span>
+                      ))}
+                    </div>
+                    {nextDueText && (
+                      <span className="font-mono text-[#8a7a67]">Due {nextDueText}</span>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
 
             {!solved && (
-              <div className="flex justify-end pt-2">
+              <div className="flex items-center justify-between pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfx.play('toggle');
+                    const nextH = Math.min(2, hintsUsed + 1);
+                    setHintsUsed(nextH);
+                    const causal = analyzeCausalDiff(drill.fen, null, drill.pvUci);
+                    setFeedback({
+                      type: 'info',
+                      text: nextH === 1 ? causal.hint1 : causal.hint2,
+                    });
+                  }}
+                  title="Get a clue"
+                  className="flex h-9 w-9 items-center justify-center rounded-sm border border-[#c8a15a]/25 bg-[#140f0b]/70 text-[#dfbe7a] transition hover:border-[#c8a15a]/60 cursor-pointer"
+                >
+                  <Lightbulb className="h-4 w-4" />
+                </button>
+
                 <HoldButton
                   label="Hold for answer"
                   onConfirm={async () => {
                     setWrongCount(MAX_STRIKES);
-                    setFeedback('Answer shown — step through the moves live on the board.');
+                    setFeedback({
+                      type: 'info',
+                      text: 'Answer shown — step through the moves live on the board.',
+                    });
                     await finishCard(2, true, 'reveal');
                   }}
                 />

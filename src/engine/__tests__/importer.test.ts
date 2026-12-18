@@ -99,6 +99,13 @@ describe('importer: importFromLichess', () => {
         players: { white: { user: { name: 'MyUser' } }, black: { user: { name: 'Opp' } } },
       }),
       JSON.stringify({
+        id: 'antichess1',
+        variant: 'antichess',
+        pgn: VALID_PGN_1,
+        createdAt: 1700000002500,
+        players: { white: { user: { name: 'MyUser' } }, black: { user: { name: 'Opp' } } },
+      }),
+      JSON.stringify({
         id: 'short1',
         pgn: SHORT_ABORT_PGN,
         createdAt: 1700000002000,
@@ -106,26 +113,30 @@ describe('importer: importFromLichess', () => {
       }),
       JSON.stringify({
         id: 'good1',
+        variant: 'standard',
+        opening: { name: "Queen's Gambit Declined" },
         pgn: VALID_PGN_2,
         createdAt: 1700000001000,
         players: { white: { user: { name: 'Charlie' } }, black: { user: { name: 'MyUser' } } },
       }),
     ].join('\n');
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => ({
-        ok: true,
-        status: 200,
-        text: async () => ndjson,
-      }))
-    );
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => ({
+      ok: true,
+      status: 200,
+      text: async () => ndjson,
+    }));
+    vi.stubGlobal('fetch', fetchMock);
 
-    const res = await importFromLichess('myuser', { limit: 5 });
-    expect(res.skippedAborts).toBe(2);
+    const ac = new AbortController();
+    const res = await importFromLichess('myuser', { limit: 5, signal: ac.signal });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('opening=true');
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBe(ac.signal);
+    expect(res.skippedAborts).toBe(3);
     expect(res.toMine).toHaveLength(1);
     expect(res.toMine[0].id).toBe('lichess-good1');
     expect(res.toMine[0].userColor).toBe('b');
+    expect(res.toMine[0].openingName).toBe("Queen's Gambit Declined");
   });
 
   it('filters Lichess games by timeControlFilter=rapid_plus', async () => {
@@ -222,7 +233,16 @@ describe('importer: importFromChessCom', () => {
           json: async () => ({
             games: [
               {
+                uuid: 'cc-960',
+                rules: 'chess960',
+                time_class: 'rapid',
+                pgn: `[TimeControl "600+0"]\n${VALID_PGN_1}`,
+                white: { username: 'Alice' },
+                black: { username: 'Bob' },
+              },
+              {
                 uuid: 'cc-bullet',
+                rules: 'chess',
                 time_class: 'bullet',
                 pgn: `[TimeControl "60+0"]\n${VALID_PGN_1}`,
                 white: { username: 'Alice' },
@@ -230,6 +250,7 @@ describe('importer: importFromChessCom', () => {
               },
               {
                 uuid: 'cc-rapid',
+                rules: 'chess',
                 time_class: 'rapid',
                 pgn: `[TimeControl "600+0"]\n${VALID_PGN_2}`,
                 white: { username: 'Charlie' },

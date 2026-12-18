@@ -11,7 +11,19 @@ const rootDir = path.resolve(__dirname, '..');
 let errors = 0;
 
 console.log(`Verifying ${RAW_CORPUS_SEEDS.length} corpus items...`);
+const seenSeedIds = new Set();
+const seenSeedFens = new Set();
 for (const item of RAW_CORPUS_SEEDS) {
+  if (seenSeedIds.has(item.id)) {
+    console.error(`[CORPUS FAIL] Duplicate seed id: ${item.id}`);
+    errors++;
+  }
+  seenSeedIds.add(item.id);
+  if (seenSeedFens.has(item.fen)) {
+    console.error(`[CORPUS FAIL] Duplicate seed fen: ${item.id}`);
+    errors++;
+  }
+  seenSeedFens.add(item.fen);
   try {
     const chess = new Chess(item.fen);
     for (let i = 0; i < item.pvUci.length; i++) {
@@ -33,7 +45,35 @@ for (const item of RAW_CORPUS_SEEDS) {
 }
 
 console.log(`Verifying ${BAIT_DRILLS.length} bait drills...`);
+const seenBaitIds = new Set();
+const seenBaitKeys = new Set();
+let soundCount = 0;
+let trapCount = 0;
 for (const bait of BAIT_DRILLS) {
+  if (seenBaitIds.has(bait.id)) {
+    console.error(`[BAIT FAIL] Duplicate bait id: ${bait.id}`);
+    errors++;
+  }
+  seenBaitIds.add(bait.id);
+  const baitKey = `${bait.fen}|${bait.temptingUci}`;
+  if (seenBaitKeys.has(baitKey)) {
+    console.error(`[BAIT FAIL] Duplicate bait position+move: ${bait.id}`);
+    errors++;
+  }
+  seenBaitKeys.add(baitKey);
+  if (bait.isSound) {
+    soundCount++;
+    if (bait.refutationPvUci[0] !== bait.temptingUci) {
+      console.error(`[BAIT FAIL] ${bait.id} sound drill must start refutationPvUci with temptingUci`);
+      errors++;
+    }
+  } else {
+    trapCount++;
+    if (bait.refutationPvUci.length < 1) {
+      console.error(`[BAIT FAIL] ${bait.id} trap drill missing refutationPvUci`);
+      errors++;
+    }
+  }
   try {
     const chess = new Chess(bait.fen);
     const t = bait.temptingUci;
@@ -63,6 +103,11 @@ for (const bait of BAIT_DRILLS) {
     console.error(`[BAIT FAIL] ${bait.id}:`, err instanceof Error ? err.message : err);
     errors++;
   }
+}
+
+if (BAIT_DRILLS.length < 30 || soundCount < 12 || trapCount < 12) {
+  console.error(`[BAIT FAIL] Expected >=30 bait drills with >=12 sound and >=12 trap; got ${BAIT_DRILLS.length} (${soundCount} sound, ${trapCount} trap)`);
+  errors++;
 }
 
 console.log(`Verifying ${SAMPLE_GAMES.length} sample games...`);

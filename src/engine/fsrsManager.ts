@@ -7,6 +7,7 @@ import type {
   FsrsCardRecord,
   FsrsStage,
   MomentRecord,
+  Motif,
 } from '../types';
 import { extractFingerprint, findIsomorphicSibling, type IsomorphicMatch } from './isomorphism';
 import type { OpeningLeakNode } from './openingLeaks';
@@ -30,6 +31,8 @@ export interface ResolvedFsrsDrill {
   pvUci: string[];
   title: string;
   corpusId: string | null;
+  motifs: Motif[];
+  rating?: number;
   structuralScore: number;
   visualOverlap: number;
   transformApplied: IsomorphicMatch['transformApplied'];
@@ -65,18 +68,20 @@ export async function queueMomentToFsrs(
 
   await db.fsrsCards.put(record);
 
-  // Also add to corpus as user_mined so future mistakes can match against it
-  const minedCorpusItem: CorpusItem = {
-    id: `mined-${moment.id}`,
-    fen: moment.fen,
-    pvUci: moment.bestPvUci,
-    rating: 1300 + moment.depthLayer * 150,
-    motifs: moment.fingerprint.motifs,
-    title: `${moment.lens.replace(/_/g, ' ')} (Move ${moment.moveNumber})`,
-    fingerprint: moment.fingerprint,
-    source: 'user_mined',
-  };
-  await db.corpus.put(minedCorpusItem);
+  // Also add tactical moments to corpus as user_mined so future mistakes can match against them
+  if (moment.lens !== 'QUIET_IMPROVEMENT' && moment.lens !== 'STEELMAN_DUEL') {
+    const minedCorpusItem: CorpusItem = {
+      id: `mined-${moment.id}`,
+      fen: moment.fen,
+      pvUci: moment.bestPvUci,
+      rating: 1300 + moment.depthLayer * 150,
+      motifs: moment.fingerprint.motifs,
+      title: `${moment.lens.replace(/_/g, ' ')} (Move ${moment.moveNumber})`,
+      fingerprint: moment.fingerprint,
+      source: 'user_mined',
+    };
+    await db.corpus.put(minedCorpusItem);
+  }
 
   return record;
 }
@@ -183,13 +188,17 @@ export async function gradeAndAdvanceCard(
   return { updated, rating: grade };
 }
 
-export async function resolveReviewDrill(record: FsrsCardRecord): Promise<ResolvedFsrsDrill> {
+export async function resolveReviewDrill(
+  record: FsrsCardRecord,
+  targetRating?: number
+): Promise<ResolvedFsrsDrill> {
   if (record.stage === 'ANCHOR') {
     return {
       fen: record.originFen,
       pvUci: record.originPvUci,
       title: 'Anchor Position (Exact Game Blunder)',
       corpusId: null,
+      motifs: record.fingerprint.motifs,
       structuralScore: 1,
       visualOverlap: 1,
       transformApplied: 'NONE',
@@ -206,7 +215,13 @@ export async function resolveReviewDrill(record: FsrsCardRecord): Promise<Resolv
     }
   }
   const exclude = [...record.seenCorpusIds, `mined-${record.originMomentId}`];
-  const match = findIsomorphicSibling(record.fingerprint, record.originFen, corpus, exclude);
+  const match = findIsomorphicSibling(
+    record.fingerprint,
+    record.originFen,
+    corpus,
+    exclude,
+    targetRating
+  );
 
   if (!match) {
     return {
@@ -214,6 +229,7 @@ export async function resolveReviewDrill(record: FsrsCardRecord): Promise<Resolv
       pvUci: record.originPvUci,
       title: 'Anchor Replay',
       corpusId: null,
+      motifs: record.fingerprint.motifs,
       structuralScore: 1,
       visualOverlap: 1,
       transformApplied: 'NONE',
@@ -225,10 +241,23 @@ export async function resolveReviewDrill(record: FsrsCardRecord): Promise<Resolv
     pvUci: match.item.pvUci,
     title: match.item.title,
     corpusId: match.item.id,
+    motifs: match.item.motifs,
+    rating: match.item.rating,
     structuralScore: match.structuralScore,
     visualOverlap: match.visualOverlap,
     transformApplied: match.transformApplied,
   };
+}
+
+export function formatNextDue(dueMs: number, nowMs = Date.now()): string {
+  const diffSec = Math.round((dueMs - nowMs) / 1000);
+  if (diffSec <= 60) return 'Now';
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `in ${diffMin}m`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 48) return `in ${diffHr}h`;
+  const diffDays = Math.round(diffHr / 24);
+  return `in ${diffDays}d`;
 }
 
 export async function getDueFsrsCards(): Promise<FsrsCardRecord[]> {

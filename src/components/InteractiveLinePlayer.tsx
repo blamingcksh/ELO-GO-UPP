@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Move } from 'chess.js';
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react';
 import type { DrawShape } from 'chessground/draw';
@@ -89,6 +89,8 @@ export const InteractiveLinePlayer: React.FC<InteractiveLinePlayerProps> = ({
   const clampedInit = Math.min(Math.max(0, initialStep), Math.max(0, steps.length - 1));
   const [stepIdx, setStepIdx] = useState(clampedInit);
   const [playing, setPlaying] = useState(false);
+  const onStepChangeRef = useRef(onStepChange);
+  onStepChangeRef.current = onStepChange;
 
   // Sync when base position or PV changes
   useEffect(() => {
@@ -96,7 +98,7 @@ export const InteractiveLinePlayer: React.FC<InteractiveLinePlayerProps> = ({
     setStepIdx(start);
     setPlaying(false);
     if (steps[start]) {
-      onStepChange(steps[start]);
+      onStepChangeRef.current(steps[start]);
     }
   }, [baseFen, pvUci.join(',')]);
 
@@ -110,7 +112,7 @@ export const InteractiveLinePlayer: React.FC<InteractiveLinePlayerProps> = ({
       sfx.play('toggle');
     }
     setStepIdx(clamped);
-    onStepChange(step);
+    onStepChangeRef.current(step);
   };
 
   // Auto-play timer
@@ -129,6 +131,7 @@ export const InteractiveLinePlayer: React.FC<InteractiveLinePlayerProps> = ({
   // Keyboard ArrowLeft / ArrowRight support
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'ArrowLeft') {

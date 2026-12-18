@@ -7,7 +7,7 @@ import { SwipeNextPill, SwipeVerdictRail } from '../../components/GestureControl
 import { InteractiveLinePlayer } from '../../components/InteractiveLinePlayer';
 import { BAIT_DRILLS } from '../../data/tacticsCorpus';
 import { updateSkillDna } from '../../db/database';
-import { applyUciMove, oppositeColor } from '../../engine/physics';
+import { applyUciMove, oppositeColor, uciToSan } from '../../engine/physics';
 import { judgeBaitRefutationMove } from '../../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../../engine/soundHaptics';
 import { useSwipe } from '../../hooks/useGestures';
@@ -44,10 +44,16 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
   const [baitRefuteStep, setBaitRefuteStep] = useState(0);
   const [baitWrongCount, setBaitWrongCount] = useState(0);
   const [checkingEngine, setCheckingEngine] = useState(false);
+  const [snapVersion, setSnapVersion] = useState(0);
+  const [baitStreak, setBaitStreak] = useState(0);
+  const [boardOrientation, setBoardOrientation] = useState<Color>(
+    () => new Chess(bait.fen).turn() as Color
+  );
   const [baitTimeLeft, setBaitTimeLeft] = useState(profile.calibration.baitSeconds);
   const [baitStatus, setBaitStatus] = useState<string | null>(null);
 
   const finishedRef = useRef(false);
+  const verdictLockedRef = useRef(false);
   const lastTickRef = useRef<number | null>(null);
   const replySoundTimerRef = useRef<number | null>(null);
 
@@ -59,18 +65,18 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
     };
   }, []);
 
-  // Pure countdown interval — no side effects inside state updater
+  // Pure countdown interval — paused while checking engine
   useEffect(() => {
-    if (baitPhase === 'DONE') return;
+    if (baitPhase === 'DONE' || checkingEngine) return;
     const id = window.setInterval(() => {
       setBaitTimeLeft((t) => (t <= 1 ? 0 : t - 1));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [baitPhase, bait.id]);
+  }, [baitPhase, bait.id, checkingEngine]);
 
   // Audio ticks & timeout handling outside state updaters (StrictMode safe)
   useEffect(() => {
-    if (baitPhase === 'DONE') return;
+    if (baitPhase === 'DONE' || checkingEngine) return;
 
     if (baitTimeLeft > 0 && baitTimeLeft <= 3 && lastTickRef.current !== baitTimeLeft) {
       lastTickRef.current = baitTimeLeft;
@@ -79,7 +85,9 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
 
     if (baitTimeLeft === 0 && !finishedRef.current) {
       finishedRef.current = true;
+      verdictLockedRef.current = true;
       sfx.play('wrong');
+      setBaitStreak(0);
       setBaitPhase('DONE');
       setBaitStatus(bait.explanation);
       (async () => {
@@ -87,7 +95,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
         await onRefreshData();
       })();
     }
-  }, [baitTimeLeft, baitPhase, bait.id, bait.explanation]);
+  }, [baitTimeLeft, baitPhase, bait.id, bait.explanation, checkingEngine]);
 
   const selectBaitDrill = (nextIdx: number) => {
     let deck = shuffledBaits;
@@ -99,21 +107,26 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
     }
     const next = deck[idx];
     finishedRef.current = false;
+    verdictLockedRef.current = false;
     lastTickRef.current = null;
     setBaitIdx(idx);
     setBaitPhase('VERDICT');
     setBaitFen(next.fen);
+    setBoardOrientation(new Chess(next.fen).turn() as Color);
     setBaitLastMove(undefined);
     setBaitReplayShapes(EMPTY_SHAPES);
     setExpectedPv(next.refutationPvUci);
     setBaitRefuteStep(0);
     setBaitWrongCount(0);
+    setCheckingEngine(false);
     setBaitTimeLeft(profile.calibration.baitSeconds);
     setBaitStatus(null);
   };
 
   const handleBaitVerdict = async (claimSound: boolean) => {
-    if (baitPhase !== 'VERDICT' || finishedRef.current) return;
+    if (baitPhase !== 'VERDICT' || finishedRef.current || verdictLockedRef.current) return;
+    verdictLockedRef.current = true;
+    const turn = new Chess(bait.fen).turn() as Color;
     if (claimSound === bait.isSound) {
       if (!bait.isSound) {
         const sim = new Chess(bait.fen);
@@ -121,6 +134,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
         if (temptMv) playChessMoveSound(temptMv, sim.inCheck());
         lastTickRef.current = null;
         setBaitFen(sim.fen());
+        setBoardOrientation(oppositeColor(turn));
         setBaitLastMove([
           bait.temptingUci.slice(0, 2) as Key,
           bait.temptingUci.slice(2, 4) as Key,
@@ -134,6 +148,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
       } else {
         finishedRef.current = true;
         sfx.play('solve');
+        setBaitStreak((s) => s + 1);
         setBaitPhase('DONE');
         setBaitStatus(`Real move · ${bait.explanation}`);
         await updateSkillDna('baitResistance', 18, true);
@@ -142,6 +157,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
     } else {
       finishedRef.current = true;
       sfx.play('wrong');
+      setBaitStreak(0);
       setBaitPhase('DONE');
       setBaitStatus(`Wrong · ${bait.explanation}`);
       await updateSkillDna('baitResistance', -12, false, 'Hope Chess');
@@ -150,7 +166,10 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
   };
 
   const handleBaitRefuteMove = async (from: string, to: string, promotion?: string) => {
-    if (baitPhase !== 'PROVE_REFUTE' || checkingEngine || finishedRef.current) return;
+    if (baitPhase !== 'PROVE_REFUTE' || checkingEngine || finishedRef.current) {
+      setSnapVersion((v) => v + 1);
+      return;
+    }
 
     setCheckingEngine(true);
     try {
@@ -163,15 +182,20 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
         step: baitRefuteStep,
       });
 
-      if (res.outcome === 'illegal') return;
+      if (res.outcome === 'illegal') {
+        setSnapVersion((v) => v + 1);
+        return;
+      }
 
       if (res.outcome === 'wrong') {
         sfx.play('wrong');
+        setSnapVersion((v) => v + 1);
         const nextWrong = baitWrongCount + 1;
         setBaitWrongCount(nextWrong);
         await updateSkillDna('baitResistance', -6, false, 'Hope Chess');
         if (nextWrong >= 2) {
           finishedRef.current = true;
+          setBaitStreak(0);
           setBaitPhase('DONE');
           setBaitStatus('Out of tries · Step through how to punish it below.');
         } else {
@@ -194,6 +218,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
         } else {
           window.setTimeout(() => sfx.play('solve'), 120);
         }
+        setBaitStreak((s) => s + 1);
         setBaitFen(res.nextFen);
         setBaitLastMove(res.oppLastMove ?? res.lastMove);
         setBaitPhase('DONE');
@@ -221,11 +246,12 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
   const baitSwipe = useSwipe({
     onSwipeLeft: () => {
       if (baitPhase === 'VERDICT') handleBaitVerdict(false);
-      else selectBaitDrill(baitIdx + 1);
+      else if (baitPhase === 'DONE') selectBaitDrill(baitIdx + 1);
     },
     onSwipeRight: () => {
       if (baitPhase === 'VERDICT') handleBaitVerdict(true);
     },
+    disabled: baitPhase === 'PROVE_REFUTE',
   });
 
   const baitArrow = useMemo<DrawShape[]>(
@@ -240,6 +266,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
   );
 
   const baitTurn = useMemo(() => new Chess(bait.fen).turn() as Color, [bait.fen]);
+  const temptingSan = useMemo(() => uciToSan(bait.fen, bait.temptingUci), [bait.fen, bait.temptingUci]);
   const replayPv = useMemo(
     () => (bait.isSound ? bait.refutationPvUci : [bait.temptingUci, ...bait.refutationPvUci]),
     [bait.isSound, bait.temptingUci, bait.refutationPvUci]
@@ -250,8 +277,8 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
       <div className="flex flex-col items-center">
         <ChessBoard
           fen={baitFen}
-          orientation={baitPhase === 'PROVE_REFUTE' ? oppositeColor(baitTurn) : baitTurn}
-          mode={baitPhase === 'PROVE_REFUTE' ? 'play' : 'viewOnly'}
+          orientation={boardOrientation}
+          mode={baitPhase === 'PROVE_REFUTE' && !checkingEngine ? 'play' : 'viewOnly'}
           lastMove={baitPhase === 'VERDICT' ? undefined : baitLastMove}
           shapes={
             baitPhase === 'VERDICT'
@@ -261,6 +288,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
                 : EMPTY_SHAPES
           }
           onMove={handleBaitRefuteMove}
+          boardSyncKey={snapVersion}
           sizeClass="w-full max-w-[540px]"
         />
       </div>
@@ -273,11 +301,29 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
         }}
       >
         <div className="space-y-4">
-          <div className="flex items-baseline justify-between border-b border-[#c8a15a]/12 pb-3">
-            <span className="font-serif text-xl font-semibold text-[#f4ead8]">{bait.title}</span>
-            <span className="rounded-sm border border-[#c8a15a]/35 bg-[#c8a15a]/12 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#dfbe7a]">
-              {baitTimeLeft}s
-            </span>
+          <div className="flex items-baseline justify-between gap-2 border-b border-[#c8a15a]/12 pb-3">
+            <div>
+              <span className="font-serif text-xl font-semibold text-[#f4ead8]">{bait.title}</span>
+              <div className="mt-1 flex items-center gap-2 text-xs text-[#9e8f7b]">
+                <span>
+                  {baitTurn === 'w' ? 'White' : 'Black'} plays{' '}
+                  <strong className="font-mono text-[#dfbe7a]">{temptingSan}</strong> — trap or real?
+                </span>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {baitStreak > 0 && (
+                <span className="rounded-xs border border-[#4c8662]/40 bg-[#4c8662]/15 px-1.5 py-0.5 font-mono text-[10px] text-[#88c29d]">
+                  {baitStreak}🔥
+                </span>
+              )}
+              <span className="font-mono text-[11px] text-[#756756]">
+                {baitIdx + 1}/{shuffledBaits.length}
+              </span>
+              <span className="rounded-sm border border-[#c8a15a]/35 bg-[#c8a15a]/12 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#dfbe7a]">
+                {baitTimeLeft}s
+              </span>
+            </div>
           </div>
 
           {baitPhase === 'VERDICT' && (

@@ -43,7 +43,8 @@ const PIECE_NAMES: Record<string, string> = {
 async function buildVizChallenge(
   pool: CorpusItem[],
   targetPlyDepth: number,
-  seenIds: Set<string>
+  seenIds: Set<string>,
+  roundIdx: number
 ): Promise<VizChallenge> {
   const candidates = pool.filter((c) => c.pvUci.length >= 3);
   const basePool = candidates.length > 0 ? candidates : pool;
@@ -56,10 +57,22 @@ async function buildVizChallenge(
 
   const chess = new Chess(chosen.fen);
   const orientation = chess.turn() as Color;
+  const beforePhys = computeBoardPhysics(chosen.fen, orientation);
+  const beforeUndef = new Set([
+    ...beforePhys.enemyUndefendedSquares,
+    ...beforePhys.undefendedSquares,
+  ]);
+
   const sim = new Chess(chosen.fen);
   const moveLabels: Array<{ prefix: string; san: string }> = [];
   const pvUci: string[] = [];
-  let lastMovedType: 'p' | 'n' | 'b' | 'r' | 'q' | 'k' = 'q';
+
+  // Track exact location of pieces that actually moved so prompts test real calculation
+  const trackedByCurrentSq = new Map<
+    Square,
+    { originSq: Square; type: 'p' | 'n' | 'b' | 'r' | 'q' | 'k'; color: Color }
+  >();
+  let lastMovedTo: Square | null = null;
   let lastMovedColor: Color = orientation;
 
   const steps = Math.max(3, Math.min(8, targetPlyDepth));
@@ -82,12 +95,22 @@ async function buildVizChallenge(
     const moveNum = sim.moveNumber();
     const mv = applyUciMove(sim, uci);
     if (!mv) break;
+
+    const existing = trackedByCurrentSq.get(mv.from);
+    trackedByCurrentSq.delete(mv.from);
+    trackedByCurrentSq.delete(mv.to);
+    trackedByCurrentSq.set(mv.to, {
+      originSq: existing ? existing.originSq : mv.from,
+      type: mv.promotion ?? mv.piece,
+      color: mv.color,
+    });
+
     moveLabels.push({
       prefix: mv.color === 'w' ? `${moveNum}.` : i === 0 ? `${moveNum}...` : '',
       san: mv.san,
     });
     pvUci.push(moveToUci(mv));
-    lastMovedType = mv.piece;
+    lastMovedTo = mv.to;
     lastMovedColor = mv.color;
   }
 
@@ -95,30 +118,65 @@ async function buildVizChallenge(
   const allUndefended = Array.from(
     new Set([...phys.enemyUndefendedSquares, ...phys.undefendedSquares])
   );
+  const newlyUndefended = allUndefended.filter((sq) => !beforeUndef.has(sq));
 
-  if (allUndefended.length > 0) {
+  const movedSurvivors = Array.from(trackedByCurrentSq.entries()).filter(
+    ([, info]) => info.type !== 'k'
+  );
+  const trackedPick =
+    movedSurvivors.length > 0
+      ? movedSurvivors[roundIdx % movedSurvivors.length]
+      : null;
+
+  const preferNewlyUndefended = roundIdx % 2 === 1;
+  if (preferNewlyUndefended && newlyUndefended.length > 0) {
     return {
       startFen: chosen.fen,
       orientation,
       moveLabels,
       pvUci,
-      targetSquares: allUndefended,
-      prompt: 'Tap any undefended piece after these moves',
+      targetSquares: newlyUndefended,
+      prompt: 'Tap a piece left newly undefended after these moves',
       finalFen: sim.fen(),
     };
   }
 
-  const matching = sim.findPiece({ type: lastMovedType, color: lastMovedColor });
-  const colorLabel = lastMovedColor === 'w' ? 'White' : 'Black';
-  const pieceLabel = PIECE_NAMES[lastMovedType] ?? 'Piece';
-  if (matching.length > 0) {
+  if (trackedPick) {
+    const [finalSq, info] = trackedPick;
+    const colorLabel = info.color === 'w' ? 'White' : 'Black';
+    const pieceLabel = PIECE_NAMES[info.type] ?? 'Piece';
     return {
       startFen: chosen.fen,
       orientation,
       moveLabels,
       pvUci,
-      targetSquares: matching,
-      prompt: `Where is ${matching.length > 1 ? 'a' : 'the'} ${colorLabel} ${pieceLabel} after these moves?`,
+      targetSquares: [finalSq],
+      prompt: `Where does the ${colorLabel} ${pieceLabel} from ${info.originSq} end up?`,
+      finalFen: sim.fen(),
+    };
+  }
+
+  if (newlyUndefended.length > 0) {
+    return {
+      startFen: chosen.fen,
+      orientation,
+      moveLabels,
+      pvUci,
+      targetSquares: newlyUndefended,
+      prompt: 'Tap a piece left newly undefended after these moves',
+      finalFen: sim.fen(),
+    };
+  }
+
+  if (lastMovedTo) {
+    const lastLabel = lastMovedColor === 'w' ? 'White' : 'Black';
+    return {
+      startFen: chosen.fen,
+      orientation,
+      moveLabels,
+      pvUci,
+      targetSquares: [lastMovedTo],
+      prompt: `Which square does ${lastLabel} land on with the final move?`,
       finalFen: sim.fen(),
     };
   }
@@ -144,17 +202,22 @@ export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData
   const [vizReplayShapes, setVizReplayShapes] = useState<DrawShape[]>(EMPTY_SHAPES);
   const [vizStatus, setVizStatus] = useState<string | null>(null);
   const [vizStreak, setVizStreak] = useState(0);
+  const [wrongSquare, setWrongSquare] = useState<string | null>(null);
   const seenIdsRef = useRef<Set<string>>(new Set());
+  const roundRef = useRef(0);
+  const loadedDepthRef = useRef(profile.calibration.vizPlyDepth);
 
   const loadNextViz = async (depth: number) => {
+    loadedDepthRef.current = depth;
     setVizLoading(true);
     setVizRevealed(false);
     setVizReplayFen(null);
     setVizLastMove(undefined);
     setVizReplayShapes(EMPTY_SHAPES);
     setVizStatus(null);
+    setWrongSquare(null);
     try {
-      const next = await buildVizChallenge(pool, depth, seenIdsRef.current);
+      const next = await buildVizChallenge(pool, depth, seenIdsRef.current, roundRef.current++);
       setViz(next);
     } finally {
       setVizLoading(false);
@@ -167,26 +230,44 @@ export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData
     }
   }, [pool.length]);
 
+  useEffect(() => {
+    if (
+      viz &&
+      !vizRevealed &&
+      !vizLoading &&
+      pool.length > 0 &&
+      loadedDepthRef.current !== profile.calibration.vizPlyDepth
+    ) {
+      loadNextViz(profile.calibration.vizPlyDepth);
+    }
+  }, [profile.calibration.vizPlyDepth]);
+
   const handleVizSquareClick = async (sq: string) => {
     if (!viz || vizRevealed) return;
     setVizRevealed(true);
     const hit = viz.targetSquares.includes(sq as Square);
     if (hit) {
       sfx.play('solve');
+      setWrongSquare(null);
       const nextStreak = vizStreak + 1;
       setVizStreak(nextStreak);
       setVizStatus(`Exact · ${sq}`);
       if (nextStreak >= 2 && profile.calibration.vizPlyDepth < 8) {
-        await updateCalibration({ vizPlyDepth: profile.calibration.vizPlyDepth + 1 });
+        const bumped = profile.calibration.vizPlyDepth + 1;
+        loadedDepthRef.current = bumped;
+        await updateCalibration({ vizPlyDepth: bumped });
         setVizStreak(0);
       }
       await updateSkillDna('plyDepth', 20, true);
     } else {
       sfx.play('wrong');
+      setWrongSquare(sq);
       setVizStreak(0);
-      setVizStatus(`Drift · expected ${viz.targetSquares.join(', ')}`);
+      setVizStatus(`Drift · tapped ${sq}, expected ${viz.targetSquares.join(', ')}`);
       if (profile.calibration.vizPlyDepth > 3) {
-        await updateCalibration({ vizPlyDepth: profile.calibration.vizPlyDepth - 1 });
+        const lowered = profile.calibration.vizPlyDepth - 1;
+        loadedDepthRef.current = lowered;
+        await updateCalibration({ vizPlyDepth: lowered });
       }
       await updateSkillDna('plyDepth', -10, false, 'Horizon Cut-off');
     }
@@ -207,6 +288,14 @@ export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData
   }
 
   const showTargetHighlights = vizRevealed && (!vizReplayFen || vizReplayFen === viz.finalFen);
+  const boardShapes = vizRevealed
+    ? [
+        ...vizReplayShapes,
+        ...(showTargetHighlights && wrongSquare
+          ? [{ orig: wrongSquare as Key, brush: 'red' as const }]
+          : []),
+      ]
+    : EMPTY_SHAPES;
 
   return (
     <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
@@ -217,7 +306,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData
           mode={vizRevealed ? 'viewOnly' : 'selectSquare'}
           fogMode={vizRevealed ? 'none' : profile.calibration.vizFogMode}
           lastMove={vizRevealed ? vizLastMove : undefined}
-          shapes={vizRevealed ? vizReplayShapes : EMPTY_SHAPES}
+          shapes={boardShapes}
           highlightedSquares={showTargetHighlights ? viz.targetSquares : EMPTY_SQUARES}
           onSquareClick={handleVizSquareClick}
           sizeClass="w-full max-w-[540px]"

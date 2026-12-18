@@ -12,6 +12,7 @@ import {
 import { SettingsModal } from './components/SettingsModal';
 import { UpdatePrompt } from './components/UpdatePrompt';
 import { DEFAULT_SKILL_PROFILE, db, ensureSkillProfile } from './db/database';
+import { hashString } from './engine/hash';
 import { seedCoreCorpus } from './engine/importer';
 import type { OpeningLeakNode } from './engine/openingLeaks';
 import { sfx } from './engine/soundHaptics';
@@ -46,6 +47,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [pendingLeak, setPendingLeak] = useState<OpeningLeakNode | null>(null);
+  const [reviewGameFilter, setReviewGameFilter] = useState<string | null>(null);
 
   const refreshData = useCallback(async () => {
     const [p, g, m, f, s, n] = await Promise.all([
@@ -56,9 +58,15 @@ export function App() {
       db.structureDepth.toArray(),
       db.novelties.orderBy('createdAt').reverse().toArray(),
     ]);
+    const gameTime = new Map(g.map((rec) => [rec.id, rec.playedAt]));
+    const sortedMoments = [...m].sort((a, b) => {
+      const gtDiff = (gameTime.get(b.gameId) ?? 0) - (gameTime.get(a.gameId) ?? 0);
+      if (gtDiff !== 0) return gtDiff;
+      return hashString(a.id).localeCompare(hashString(b.id));
+    });
     setProfile(p);
     setGames(g);
-    setMoments(m);
+    setMoments(sortedMoments);
     setFsrsCards(f);
     setStructures(s.sort((a, b) => b.visits - a.visits));
     setNovelties(n);
@@ -95,6 +103,9 @@ export function App() {
   }, [hasFutureFsrs]);
 
   const dueFsrsCount = fsrsCards.filter((c) => c.due <= nowTick).length;
+  const avgDna = Math.round(
+    Object.values(profile.dna).reduce((sum, v) => sum + v, 0) / Object.values(profile.dna).length
+  );
 
   const navItems: Array<{
     id: NavTab;
@@ -295,6 +306,10 @@ export function App() {
                   setPendingLeak(leak);
                   setTab('forge');
                 }}
+                onOpenGameInReview={(gameId) => {
+                  setReviewGameFilter(gameId);
+                  setTab('autopsy');
+                }}
               />
             )}
             {tab === 'autopsy' && (
@@ -302,6 +317,8 @@ export function App() {
                 moments={moments}
                 games={games}
                 profile={profile}
+                gameFilterId={reviewGameFilter}
+                onChangeGameFilter={setReviewGameFilter}
                 onRefreshData={refreshData}
                 onGoToCommandDeck={() => setTab('deck')}
                 onGoToRepeat={() => setTab('fsrs')}
@@ -312,6 +329,9 @@ export function App() {
                 allCards={fsrsCards}
                 now={nowTick}
                 blindLensMode={profile.calibration.blindLensMode ?? true}
+                repeatSeconds={profile.calibration.repeatSeconds ?? 25}
+                thinkLockSeconds={profile.calibration.thinkLockSeconds ?? 0}
+                targetRating={avgDna}
                 onRefreshData={refreshData}
                 onGoToAutopsy={() => setTab('autopsy')}
               />

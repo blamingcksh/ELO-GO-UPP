@@ -41,6 +41,25 @@ export function oppositeColor(c: Color): Color {
   return c === 'w' ? 'b' : 'w';
 }
 
+export function createChessFromPgnStart(pgn: string): Chess {
+  const fenMatch = pgn.match(/\[FEN\s+"([^"]+)"\]/i);
+  if (fenMatch?.[1]) {
+    try {
+      return new Chess(fenMatch[1]);
+    } catch {
+      return new Chess();
+    }
+  }
+  return new Chess();
+}
+
+export function isStandardChessPgn(pgn: string): boolean {
+  const variantMatch = pgn.match(/\[Variant\s+"([^"]+)"\]/i);
+  if (!variantMatch?.[1]) return true;
+  const v = variantMatch[1].trim().toLowerCase();
+  return v === 'standard' || v === 'from position';
+}
+
 export function uciToMoveObj(uci: string): { from: Square; to: Square; promotion?: PieceSymbol } {
   const from = uci.slice(0, 2) as Square;
   const to = uci.slice(2, 4) as Square;
@@ -469,7 +488,8 @@ export function classifyMotifs(fen: string, pvUci: string[]): Motif[] {
 export function analyzeCausalDiff(
   fen: string,
   playedUci: string | null,
-  bestPvUci: string[]
+  bestPvUci: string[],
+  opts?: { isQuiet?: boolean }
 ): CausalAnalysis {
   const chess = new Chess(fen);
   const mover = chess.turn() as Color;
@@ -480,6 +500,29 @@ export function analyzeCausalDiff(
   const afterBestChess = new Chess(fen);
   if (bestPvUci[0]) applyUciMove(afterBestChess, bestPvUci[0]);
   const afterBest = computeBoardPhysics(afterBestChess.fen(), mover);
+
+  if (opts?.isQuiet) {
+    const quietBreakdown: string[] = [];
+    if (afterBest.mobility - before.mobility >= 1) {
+      quietBreakdown.push(`Improves piece activity (+${afterBest.mobility - before.mobility} squares)`);
+    }
+    if (afterBest.centerControl > before.centerControl) {
+      quietBreakdown.push('Strengthens control over central squares');
+    }
+    if (afterBest.kingRingPressure > before.kingRingPressure) {
+      quietBreakdown.push('Builds quiet pressure near the opponent king');
+    }
+    if (quietBreakdown.length === 0) {
+      quietBreakdown.push('Maintains balance and improves piece coordination without creating weaknesses');
+    }
+    return {
+      hint1: 'No forced tactic here — improve your worst piece, fight for the center, or strengthen king safety.',
+      hint2: bestMove
+        ? `Look for a quiet consolidating move around ${bestMove.to}.`
+        : 'Improve piece activity without creating weaknesses.',
+      causalBreakdown: quietBreakdown,
+    };
+  }
 
   const motifs = classifyMotifs(fen, bestPvUci);
   const causalBreakdown: string[] = [];

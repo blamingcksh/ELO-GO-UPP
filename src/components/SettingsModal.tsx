@@ -1,9 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react';
+import { exportBackupToFile, restoreBackupFromFile } from '../db/backupHelpers';
 import {
   clearAllUserData,
-  exportDatabaseBackup,
-  importDatabaseBackup,
   updateCalibration,
 } from '../db/database';
 import { sfx } from '../engine/soundHaptics';
@@ -55,21 +54,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleExport = async () => {
     setNotice(null);
     try {
-      const payload = await exportDatabaseBackup();
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const stamp = new Date().toISOString().slice(0, 10);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `elo-go-upp-backup-${stamp}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      const counts = await exportBackupToFile();
       sfx.play('solve');
       setNotice({
         type: 'ok',
-        text: `Exported ${payload.data.games.length} games & ${payload.data.fsrsCards.length} cards.`,
+        text: `Exported ${counts.games} games & ${counts.fsrsCards} cards.`,
       });
     } catch (err) {
       sfx.play('wrong');
@@ -83,8 +72,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!file) return;
     setNotice(null);
     try {
-      const text = await file.text();
-      const summary = await importDatabaseBackup(text);
+      const summary = await restoreBackupFromFile(file);
       await onRefreshData();
       sfx.play('solve');
       setNotice({
@@ -157,6 +145,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="w-24 accent-[#c8a15a] cursor-pointer"
                 />
                 <span className="w-9 text-right font-mono text-[#dfbe7a]">{cal.autopsySeconds}s</span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[#eae0ce]">Repeat timer</div>
+                <div className="text-[11px] text-[#8a7a67]">Seconds per spaced-repetition drill</div>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min={15}
+                  max={60}
+                  step={5}
+                  value={cal.repeatSeconds ?? 25}
+                  onChange={(e) => patchCal({ repeatSeconds: Number(e.target.value) })}
+                  className="w-24 accent-[#c8a15a] cursor-pointer"
+                />
+                <span className="w-9 text-right font-mono text-[#dfbe7a]">{cal.repeatSeconds ?? 25}s</span>
               </div>
             </div>
 

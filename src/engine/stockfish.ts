@@ -76,6 +76,7 @@ export function parseInfoLine(raw: string): EngineLine | null {
   if (!raw.startsWith('info ') || !raw.includes(' pv ')) return null;
 
   const tokens = raw.trim().split(/\s+/);
+  if (tokens.includes('lowerbound') || tokens.includes('upperbound')) return null;
   let depth = 0;
   let multipv = 1;
   let scoreCp = 0;
@@ -132,6 +133,9 @@ class StockfishEngine {
   private stateListeners = new Set<(state: EngineState, msg?: string) => void>();
   private queue: Promise<unknown> = Promise.resolve();
   private activeHandler: ((line: string) => void) | null = null;
+  private activeReject: ((err: Error) => void) | null = null;
+  private activeCleanup: (() => void) | null = null;
+  private current960 = false;
 
   getState(): EngineState {
     return this.state;
@@ -173,8 +177,19 @@ class StockfishEngine {
 
         worker.onerror = (err) => {
           window.clearTimeout(timeout);
-          this.setState('error', err.message || 'Stockfish worker error');
-          reject(new Error(err.message || 'Stockfish worker error'));
+          const msg = err.message || 'Stockfish worker error';
+          if (uciOk && this.state !== 'booting') {
+            const rej = this.activeReject;
+            const cln = this.activeCleanup;
+            this.activeReject = null;
+            this.activeCleanup = null;
+            cln?.();
+            this.resetWorker(msg);
+            rej?.(new Error(msg));
+            return;
+          }
+          this.setState('error', msg);
+          reject(new Error(msg));
         };
 
         worker.onmessage = (ev: MessageEvent<unknown>) => {
@@ -229,6 +244,9 @@ class StockfishEngine {
     this.worker = null;
     this.initPromise = null;
     this.activeHandler = null;
+    this.activeReject = null;
+    this.activeCleanup = null;
+    this.current960 = false;
     if (errorMsg) {
       this.setState('error', errorMsg);
     } else {
@@ -242,6 +260,7 @@ class StockfishEngine {
       () =>
         new Promise<void>((resolve) => {
           if (!this.worker) return resolve();
+          this.current960 = enabled;
           let settled = false;
           const timer = window.setTimeout(() => {
             if (!settled) {
@@ -259,6 +278,7 @@ class StockfishEngine {
             }
           };
           this.worker.postMessage(`setoption name UCI_Chess960 value ${enabled ? 'true' : 'false'}`);
+          this.worker.postMessage('ucinewgame');
           this.worker.postMessage('isready');
         })
     );
@@ -275,114 +295,130 @@ class StockfishEngine {
     const depth = opts.depth ?? 12;
     const multiPv = opts.multiPv ?? 1;
     const movetime = opts.movetime;
+    const want960 = opts.is960 ?? false;
     const signal = opts.signal;
 
-    return this.enqueue(
-      () =>
-        new Promise<AnalysisResult>((resolve, reject) => {
-          if (signal?.aborted) {
-            reject(new DOMException('Analysis aborted', 'AbortError'));
-            return;
-          }
-          const worker = this.worker;
-          if (!worker) {
-            reject(new Error('Stockfish worker unavailable'));
-            return;
-          }
+    return this.enqueue(async () => {
+      if (signal?.aborted) {
+        throw new DOMException('Analysis aborted', 'AbortError');
+      }
+      if (!this.worker) {
+        await this.init();
+      }
+      return new Promise<AnalysisResult>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(new DOMException('Analysis aborted', 'AbortError'));
+          return;
+        }
+        const worker = this.worker;
+        if (!worker) {
+          reject(new Error('Stockfish worker unavailable'));
+          return;
+        }
 
-          this.setState('analyzing');
-          const linesByPv = new Map<number, EngineLine>();
-          let settled = false;
-          let aborted = false;
+        this.setState('analyzing');
+        const linesByPv = new Map<number, EngineLine>();
+        let settled = false;
+        let aborted = false;
 
-          const cleanup = () => {
-            window.clearTimeout(safetyTimer);
-            window.clearTimeout(hardTimer);
-            if (abortFallbackTimer !== null) window.clearTimeout(abortFallbackTimer);
-            if (signal && onAbort) {
-              signal.removeEventListener('abort', onAbort);
+        const cleanup = () => {
+          window.clearTimeout(safetyTimer);
+          window.clearTimeout(hardTimer);
+          if (abortFallbackTimer !== null) window.clearTimeout(abortFallbackTimer);
+          if (signal && onAbort) {
+            signal.removeEventListener('abort', onAbort);
+          }
+          if (this.activeCleanup === cleanup) this.activeCleanup = null;
+          if (this.activeReject === reject) this.activeReject = null;
+        };
+
+        let abortFallbackTimer: number | null = null;
+        this.activeCleanup = cleanup;
+        this.activeReject = reject;
+
+        const onAbort = () => {
+          if (settled || aborted) return;
+          aborted = true;
+          try {
+            worker.postMessage('stop');
+          } catch {
+            // ignore
+          }
+          abortFallbackTimer = window.setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              cleanup();
+              this.resetWorker();
+              reject(new DOMException('Analysis aborted', 'AbortError'));
             }
-          };
+          }, 600);
+        };
 
-          let abortFallbackTimer: number | null = null;
+        if (signal) {
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
 
-          const onAbort = () => {
-            if (settled || aborted) return;
-            aborted = true;
+        const safetyMs = (movetime ?? 8000) + 4000;
+        const safetyTimer = window.setTimeout(() => {
+          if (!settled) {
             try {
               worker.postMessage('stop');
             } catch {
               // ignore
             }
-            abortFallbackTimer = window.setTimeout(() => {
-              if (!settled) {
-                settled = true;
-                cleanup();
-                this.resetWorker();
-                reject(new DOMException('Analysis aborted', 'AbortError'));
-              }
-            }, 600);
-          };
-
-          if (signal) {
-            signal.addEventListener('abort', onAbort, { once: true });
           }
+        }, safetyMs);
 
-          const safetyMs = (movetime ?? 8000) + 4000;
-          const safetyTimer = window.setTimeout(() => {
-            if (!settled) {
-              try {
-                worker.postMessage('stop');
-              } catch {
-                // ignore
-              }
-            }
-          }, safetyMs);
-
-          const hardTimer = window.setTimeout(() => {
-            if (!settled) {
-              settled = true;
-              cleanup();
-              const errMsg = 'Stockfish worker stopped responding';
-              this.resetWorker(errMsg);
-              reject(new Error(errMsg));
-            }
-          }, safetyMs + 3000);
-
-          this.activeHandler = (raw) => {
-            if (raw.startsWith('info ')) {
-              const parsed = parseInfoLine(raw);
-              if (parsed) {
-                const prev = linesByPv.get(parsed.multipv);
-                if (!prev || parsed.depth >= prev.depth) {
-                  linesByPv.set(parsed.multipv, parsed);
-                }
-              }
-            } else if (raw.startsWith('bestmove ')) {
-              if (settled) return;
-              settled = true;
-              cleanup();
-              this.activeHandler = null;
-              this.setState('ready');
-              if (aborted || signal?.aborted) {
-                reject(new DOMException('Analysis aborted', 'AbortError'));
-                return;
-              }
-              const parts = raw.trim().split(/\s+/);
-              const bestMove = parts[1] && parts[1] !== '(none)' ? parts[1] : '';
-              const lines = Array.from(linesByPv.values()).sort((a, b) => a.multipv - b.multipv);
-              resolve({ bestMove: bestMove || lines[0]?.pv[0] || '', lines });
-            }
-          };
-
-          if (typeof opts.is960 === 'boolean') {
-            worker.postMessage(`setoption name UCI_Chess960 value ${opts.is960 ? 'true' : 'false'}`);
+        const hardTimer = window.setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            cleanup();
+            const errMsg = 'Stockfish worker stopped responding';
+            this.resetWorker(errMsg);
+            reject(new Error(errMsg));
           }
-          worker.postMessage(`setoption name MultiPV value ${multiPv}`);
-          worker.postMessage(`position fen ${fen}`);
-          worker.postMessage(buildGoCommand({ depth, movetime }));
-        })
-    );
+        }, safetyMs + 3000);
+
+        this.activeHandler = (raw) => {
+          if (raw.startsWith('info ')) {
+            const parsed = parseInfoLine(raw);
+            if (parsed) {
+              const prev = linesByPv.get(parsed.multipv);
+              if (
+                !prev ||
+                parsed.depth > prev.depth ||
+                (parsed.depth === prev.depth && parsed.pv.length >= prev.pv.length)
+              ) {
+                linesByPv.set(parsed.multipv, parsed);
+              }
+            }
+          } else if (raw.startsWith('bestmove ')) {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            this.activeHandler = null;
+            this.setState('ready');
+            if (aborted || signal?.aborted) {
+              reject(new DOMException('Analysis aborted', 'AbortError'));
+              return;
+            }
+            const parts = raw.trim().split(/\s+/);
+            const bestMove = parts[1] && parts[1] !== '(none)' ? parts[1] : '';
+            const lines = Array.from(linesByPv.values()).sort((a, b) => a.multipv - b.multipv);
+            resolve({ bestMove: bestMove || lines[0]?.pv[0] || '', lines });
+          }
+        };
+
+        if (want960 !== this.current960) {
+          worker.postMessage(`setoption name UCI_Chess960 value ${want960 ? 'true' : 'false'}`);
+          worker.postMessage('ucinewgame');
+          this.current960 = want960;
+        }
+        worker.postMessage(`setoption name MultiPV value ${multiPv}`);
+        worker.postMessage(`position fen ${fen}`);
+        worker.postMessage(buildGoCommand({ depth, movetime }));
+      });
+    });
   }
 
   async getBestMove(fen: string, depth = 11, is960 = false): Promise<string> {

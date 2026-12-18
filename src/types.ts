@@ -61,6 +61,7 @@ export interface GameRecord {
   summary: string;
   timeControl?: TimeControlClass;
   rawTimeControl?: string;
+  openingName?: string;
 }
 
 export interface CausalAnalysis {
@@ -94,6 +95,8 @@ export interface MomentRecord {
   clockRemainingSec?: number;
   timePressureTag?: TimePressureTag;
   isQuietPosition?: boolean;
+  opponentLastMoveUci?: string;
+  playedMoveSan?: string;
 }
 
 export interface FsrsCardRecord {
@@ -152,6 +155,7 @@ export interface BrutalCalibration {
   miningMode?: MiningMode;
   blindLensMode?: boolean;
   thinkLockSeconds?: number;
+  repeatSeconds?: number;
 }
 
 export interface SkillProfileRecord {

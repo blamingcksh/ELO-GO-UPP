@@ -47,6 +47,14 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
     await onRefreshData();
   };
 
+  const stepDepth = async (delta: number) => {
+    const next = Math.max(3, Math.min(8, profile.calibration.vizPlyDepth + delta));
+    if (next === profile.calibration.vizPlyDepth) return;
+    sfx.play('toggle');
+    await updateCalibration({ vizPlyDepth: next });
+    await onRefreshData();
+  };
+
   return (
     <div className="space-y-5">
       {/* Mode Switch */}
@@ -78,25 +86,51 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
         </div>
 
         {mode === 'viz' && (
-          <button
-            type="button"
-            onClick={cycleFog}
-            title="Tap to cycle veil"
-            className="flex items-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#1b1511] px-3 py-1.5 text-xs font-medium text-[#dfbe7a] transition hover:border-[#c8a15a]/55 cursor-pointer"
-          >
-            {profile.calibration.vizFogMode === 'blind' ? (
-              <EyeOff className="h-3.5 w-3.5" />
-            ) : (
-              <Eye className="h-3.5 w-3.5" />
-            )}
-            <span>
-              {profile.calibration.vizFogMode === 'ghost'
-                ? 'Blur'
-                : profile.calibration.vizFogMode === 'blind'
-                  ? 'Hidden'
-                  : 'Clear'}
-            </span>
-          </button>
+          <div className="flex items-center gap-2">
+            <div className="inline-flex items-center rounded-sm border border-[#c8a15a]/20 bg-[#1b1511] text-xs">
+              <button
+                type="button"
+                disabled={profile.calibration.vizPlyDepth <= 3}
+                onClick={() => stepDepth(-1)}
+                aria-label="Decrease plies"
+                className="px-2 py-1 font-mono text-[#b7a690] hover:text-[#dfbe7a] disabled:opacity-35 cursor-pointer"
+              >
+                -
+              </button>
+              <span className="px-1.5 font-mono text-[11px] text-[#dfbe7a]">
+                {profile.calibration.vizPlyDepth}p
+              </span>
+              <button
+                type="button"
+                disabled={profile.calibration.vizPlyDepth >= 8}
+                onClick={() => stepDepth(1)}
+                aria-label="Increase plies"
+                className="px-2 py-1 font-mono text-[#b7a690] hover:text-[#dfbe7a] disabled:opacity-35 cursor-pointer"
+              >
+                +
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={cycleFog}
+              title="Tap to cycle veil"
+              className="flex items-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#1b1511] px-3 py-1.5 text-xs font-medium text-[#dfbe7a] transition hover:border-[#c8a15a]/55 cursor-pointer"
+            >
+              {profile.calibration.vizFogMode === 'blind' ? (
+                <EyeOff className="h-3.5 w-3.5" />
+              ) : (
+                <Eye className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {profile.calibration.vizFogMode === 'ghost'
+                  ? 'Blur'
+                  : profile.calibration.vizFogMode === 'blind'
+                    ? 'Hidden'
+                    : 'Clear'}
+              </span>
+            </button>
+          </div>
         )}
       </div>
 

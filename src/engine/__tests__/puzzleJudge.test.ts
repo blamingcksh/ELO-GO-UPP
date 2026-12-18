@@ -144,4 +144,59 @@ describe('puzzleJudge', () => {
     });
     expect(res.outcome).toBe('solved');
   });
+
+  it('honors custom toleranceWinPct on quiet moves and tracks Steelman PV deviation + userMovesSurvived', async () => {
+    const afterD4 = 'rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1';
+    const analyzer = makeAnalyzer((fen) => {
+      if (fen === START_FEN) return { bestMove: 'e2e4', winProbStm: 55 };
+      if (fen === afterD4) return { bestMove: 'd7d5', winProbStm: 51, pv: ['d7d5', 'c2c4'] }; // 6% drop
+      return { bestMove: 'e7e5', winProbStm: 50 };
+    });
+
+    // Strict 4.5% rejects a 6% drop, quiet 7.5% accepts it
+    const strictRes = await judgeStandardPuzzleMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      sideToPlay: 'w',
+      activePv: ['e2e4', 'e7e5'],
+      pvStep: 0,
+      pliesProved: 0,
+      targetUserPlies: 1,
+      toleranceWinPct: 4.5,
+      analyzer,
+    });
+    expect(strictRes.outcome).toBe('wrong');
+
+    const quietRes = await judgeStandardPuzzleMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      sideToPlay: 'w',
+      activePv: ['e2e4', 'e7e5'],
+      pvStep: 0,
+      pliesProved: 0,
+      targetUserPlies: 1,
+      toleranceWinPct: 7.5,
+      analyzer,
+    });
+    expect(quietRes.outcome).toBe('solved');
+
+    // Steelman: when onOriginalPv is false, even matching bestPvUci[steelmanPliesDone] doesn't bypass >13% blunder check
+    const steelmanAnalyzer = makeAnalyzer((fen) => {
+      if (fen === START_FEN) return { bestMove: 'e2e4', winProbStm: 65 };
+      return { bestMove: 'e7e5', winProbStm: 60 }; // 65 -> 40 = 25% drop > 13%
+    });
+    const deviatedBlunder = await judgeSteelmanMove({
+      fen: START_FEN,
+      from: 'f2',
+      to: 'f3',
+      sideToPlay: 'w',
+      bestPvUci: ['f2f3'],
+      steelmanPliesDone: 0,
+      onOriginalPv: false,
+      analyzer: steelmanAnalyzer,
+    });
+    expect(deviatedBlunder).toEqual({ outcome: 'wrong', moveSan: 'f3', dropPct: 25 });
+  });
 });

@@ -15,6 +15,7 @@ import {
   applyUciMove,
   classifyStructureLabel,
   computeBoardPhysics,
+  createChessFromPgnStart,
   moveToUci,
   oppositeColor,
   uciToSan,
@@ -106,6 +107,25 @@ function buildDiagnostic(fen: string): { prompt: string; squares: Square[] } {
   };
 }
 
+function resolveUserWinProb(
+  fen: string,
+  evalRes: AnalysisResult,
+  userColor: Color
+): number | null {
+  if (evalRes.lines[0]) {
+    const turn = new Chess(fen).turn() as Color;
+    return winProbForColor(evalRes.lines[0], turn, userColor);
+  }
+  const c = new Chess(fen);
+  if (c.isCheckmate()) {
+    return c.turn() === userColor ? 0.1 : 99.9;
+  }
+  if (c.isDraw()) {
+    return 50;
+  }
+  return null;
+}
+
 export async function mineGamesDeepAutopsy(
   games: GameRecord[],
   onProgress?: (p: MineProgress) => void,
@@ -131,8 +151,8 @@ export async function mineGamesDeepAutopsy(
     const history = chess.history({ verbose: true });
     if (history.length < 6) continue;
 
-    // Replay positions
-    const sim = new Chess();
+    // Replay positions (supports custom [FEN "..."] setups as well as standard starting positions)
+    const sim = createChessFromPgnStart(game.pgn);
     const fens: string[] = [sim.fen()];
     const ucis: string[] = [];
     for (const mv of history) {
@@ -175,6 +195,7 @@ export async function mineGamesDeepAutopsy(
     };
 
     const gameMoments: MomentRecord[] = [];
+    const missedPunishmentPlies = new Set<number>();
     let quietCandidate: { moment: MomentRecord; balanceScore: number } | null = null;
     let biggestFallback: {
       ply: number;
@@ -201,22 +222,29 @@ export async function mineGamesDeepAutopsy(
       const fenBefore = fens[ply];
       const fenAfter = fens[ply + 1];
       const turnBefore = new Chess(fenBefore).turn() as Color;
-      const turnAfter = new Chess(fenAfter).turn() as Color;
       const playedUci = ucis[ply];
+      const prevOppUci = ply > 0 ? ucis[ply - 1] : undefined;
 
       const beforeEval = await getEval(ply);
       const afterEval = await getEval(ply + 1);
-      if (!beforeEval.lines[0] || !afterEval.lines[0]) continue;
 
-      const winBeforeUser = winProbForColor(beforeEval.lines[0], turnBefore, game.userColor);
-      const winAfterUser = winProbForColor(afterEval.lines[0], turnAfter, game.userColor);
+      const winBeforeUser = resolveUserWinProb(fenBefore, beforeEval, game.userColor);
+      const winAfterUser = resolveUserWinProb(fenAfter, afterEval, game.userColor);
+      if (winBeforeUser === null || winAfterUser === null) continue;
       const userDelta = winAfterUser - winBeforeUser; // negative = bad for user
 
       const moveNumber = Math.floor(ply / 2) + 1;
 
       if (turnBefore === game.userColor) {
         const drop = -userDelta;
-        if (drop >= 12 && afterEval.lines[0].pv.length > 0 && afterEval.bestMove) {
+        const canEmitRoleReversal =
+          drop >= 12 &&
+          winAfterUser <= 45 &&
+          !missedPunishmentPlies.has(ply) &&
+          (afterEval.lines[0]?.pv.length ?? 0) > 0 &&
+          Boolean(afterEval.bestMove);
+
+        if (canEmitRoleReversal) {
           // Lens 1: ROLE_REVERSAL — flip board to punish user's own blunder
           const deep = await stockfish.analyze(fenAfter, {
             depth: preset.refineDepth,
@@ -236,6 +264,7 @@ export async function mineGamesDeepAutopsy(
               lens: 'ROLE_REVERSAL',
               sideToPlay: oppositeColor(game.userColor),
               userPlayedUci: playedUci,
+              playedMoveSan: history[ply].san,
               bestPvUci: pv,
               winDropPct: Math.round(drop),
               causalSummary: `You played ${history[ply].san} (mistake). Play their side and punish it.`,
@@ -250,6 +279,49 @@ export async function mineGamesDeepAutopsy(
               ...clockFieldsForPly(ply),
             });
           }
+        } else if (
+          drop >= 15 &&
+          winBeforeUser >= 75 &&
+          winAfterUser === 50 &&
+          new Chess(fenAfter).isDraw() &&
+          beforeEval.bestMove &&
+          beforeEval.lines[0]?.pv.length
+        ) {
+          // Terminal stalemate blunder from a won position — let user find the winning move from fenBefore
+          const deep = await stockfish.analyze(fenBefore, {
+            depth: preset.refineDepth,
+            multiPv: 1,
+            movetime: preset.refineMovetime,
+            signal,
+          });
+          const pv = deep.lines[0]?.pv.slice(0, 5) ?? beforeEval.lines[0].pv.slice(0, 5);
+          if (pv.length > 0 && pv[0] !== playedUci) {
+            const causal = analyzeCausalDiff(fenBefore, playedUci, pv);
+            const diag = buildDiagnostic(fenBefore);
+            gameMoments.push({
+              id: `${game.id}-init-${ply}`,
+              gameId: game.id,
+              moveNumber,
+              fen: fenBefore,
+              lens: 'INITIATIVE_DROP',
+              sideToPlay: game.userColor,
+              userPlayedUci: playedUci,
+              playedMoveSan: history[ply].san,
+              opponentLastMoveUci: prevOppUci,
+              bestPvUci: pv,
+              winDropPct: Math.round(drop),
+              causalSummary: `${history[ply].san} allowed a draw from a won position. Find the winning move.`,
+              causalAnalysis: causal,
+              diagnosticPrompt: diag.prompt,
+              diagnosticTargetSquares: diag.squares,
+              solved: false,
+              attempts: 0,
+              due: Date.now(),
+              depthLayer: depthRec.depthLayer,
+              fingerprint: extractFingerprint(fenBefore, pv),
+              ...clockFieldsForPly(ply),
+            });
+          }
         } else {
           // Check Lens 4: INITIATIVE_DROP
           const physBefore = computeBoardPhysics(fenBefore, game.userColor);
@@ -258,7 +330,8 @@ export async function mineGamesDeepAutopsy(
             (winBeforeUser >= 54 || physBefore.kingRingPressure >= 1) &&
             drop >= 7 &&
             bestFirst &&
-            bestFirst !== playedUci
+            bestFirst !== playedUci &&
+            !missedPunishmentPlies.has(ply)
           ) {
             const deep = await stockfish.analyze(fenBefore, {
               depth: preset.refineDepth,
@@ -266,7 +339,7 @@ export async function mineGamesDeepAutopsy(
               movetime: preset.refineMovetime,
               signal,
             });
-            const pv = deep.lines[0]?.pv.slice(0, 5) ?? beforeEval.lines[0].pv.slice(0, 5);
+            const pv = deep.lines[0]?.pv.slice(0, 5) ?? beforeEval.lines[0]?.pv.slice(0, 5) ?? [];
             if (pv.length > 0 && pv[0] !== playedUci) {
               const causal = analyzeCausalDiff(fenBefore, playedUci, pv);
               const diag = buildDiagnostic(fenBefore);
@@ -278,6 +351,8 @@ export async function mineGamesDeepAutopsy(
                 lens: 'INITIATIVE_DROP',
                 sideToPlay: game.userColor,
                 userPlayedUci: playedUci,
+                playedMoveSan: history[ply].san,
+                opponentLastMoveUci: prevOppUci,
                 bestPvUci: pv,
                 winDropPct: Math.round(drop),
                 causalSummary: `${history[ply].san} was too slow. Find the sharper move to keep attacking.`,
@@ -298,7 +373,7 @@ export async function mineGamesDeepAutopsy(
             winBeforeUser <= 62 &&
             Math.abs(userDelta) <= 4.5 &&
             beforeEval.bestMove &&
-            beforeEval.lines[0].pv.length > 0
+            (beforeEval.lines[0]?.pv.length ?? 0) > 0
           ) {
             const quietChess = new Chess(fenBefore);
             if (!quietChess.inCheck()) {
@@ -317,11 +392,13 @@ export async function mineGamesDeepAutopsy(
                       lens: 'QUIET_IMPROVEMENT',
                       sideToPlay: game.userColor,
                       userPlayedUci: playedUci,
+                      playedMoveSan: history[ply].san,
+                      opponentLastMoveUci: prevOppUci,
                       bestPvUci: pv,
                       winDropPct: 0,
                       isQuietPosition: true,
                       causalSummary: 'Quiet position — no tactic here. Find a solid improving move.',
-                      causalAnalysis: analyzeCausalDiff(fenBefore, null, pv),
+                      causalAnalysis: analyzeCausalDiff(fenBefore, null, pv, { isQuiet: true }),
                       diagnosticPrompt: '',
                       diagnosticTargetSquares: [],
                       solved: false,
@@ -338,7 +415,7 @@ export async function mineGamesDeepAutopsy(
           }
         }
 
-        if (!biggestFallback || drop > biggestFallback.swing) {
+        if ((afterEval.lines[0]?.pv.length ?? 0) > 0 && (!biggestFallback || drop > biggestFallback.swing)) {
           biggestFallback = {
             ply,
             swing: drop,
@@ -354,12 +431,10 @@ export async function mineGamesDeepAutopsy(
         if (oppGift >= 13 && ply + 1 < history.length) {
           const userNextUci = ucis[ply + 1];
           const userNextEval = await getEval(ply + 2);
-          const turnAfterUser = new Chess(fens[ply + 2]).turn() as Color;
-          const winAfterUserReply = userNextEval.lines[0]
-            ? winProbForColor(userNextEval.lines[0], turnAfterUser, game.userColor)
-            : winAfterUser;
+          const winAfterUserReply =
+            resolveUserWinProb(fens[ply + 2], userNextEval, game.userColor) ?? winAfterUser;
 
-          if (winAfterUser - winAfterUserReply >= 8) {
+          if (winAfterUser - winAfterUserReply >= 8 && afterEval.lines[0]) {
             // Lens 2: MISSED_PUNISHMENT
             const deep = await stockfish.analyze(fenAfter, {
               depth: preset.refineDepth,
@@ -369,6 +444,7 @@ export async function mineGamesDeepAutopsy(
             });
             const pv = deep.lines[0]?.pv.slice(0, 5) ?? afterEval.lines[0].pv.slice(0, 5);
             if (pv.length > 0 && pv[0] !== userNextUci) {
+              missedPunishmentPlies.add(ply + 1);
               const userMoveNumber = Math.floor((ply + 1) / 2) + 1;
               const causal = analyzeCausalDiff(fenAfter, userNextUci, pv);
               const diag = buildDiagnostic(fenAfter);
@@ -380,6 +456,8 @@ export async function mineGamesDeepAutopsy(
                 lens: 'MISSED_PUNISHMENT',
                 sideToPlay: game.userColor,
                 userPlayedUci: userNextUci,
+                playedMoveSan: history[ply + 1].san,
+                opponentLastMoveUci: playedUci,
                 bestPvUci: pv,
                 winDropPct: Math.round(oppGift),
                 causalSummary: `They messed up with ${history[ply].san}, and you played ${history[ply + 1].san}. Find the winning move.`,

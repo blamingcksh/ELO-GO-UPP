@@ -17,7 +17,7 @@ import {
 } from '../stockfish';
 import { CORE_CORPUS } from '../../data/tacticsCorpus';
 import { RAW_CORPUS_SEEDS } from '../../data/corpusSeeds';
-import { computeStrictGrade } from '../fsrsManager';
+import { computeStrictGrade, formatNextDue } from '../fsrsManager';
 import type { CorpusItem } from '../../types';
 
 describe('isomorphism: flipColors', () => {
@@ -143,6 +143,29 @@ describe('isomorphism: visual overlap & sibling matcher', () => {
     const excludedMatch = findIsomorphicSibling(targetFp, sourceFen, [item2, item1], ['c-same-motif']);
     expect(excludedMatch?.item.id).toBe('c-different-motif');
   });
+
+  it('uses targetRating as a tie-breaker among structurally identical siblings', () => {
+    const sourceFen = '6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 30';
+    const targetFp = extractFingerprint(sourceFen, ['e1e8'], ['back_rank']);
+    const lowRated: CorpusItem = {
+      id: 'c-low',
+      fen: '2r3k1/5ppp/8/8/8/8/2R2PPP/2R3K1 w - - 0 30',
+      pvUci: ['c2c8', 'c8c8', 'c1c8'],
+      rating: 900,
+      motifs: ['back_rank'],
+      title: 'Low',
+      fingerprint: extractFingerprint(
+        '2r3k1/5ppp/8/8/8/8/2R2PPP/2R3K1 w - - 0 30',
+        ['c2c8', 'c8c8', 'c1c8'],
+        ['back_rank']
+      ),
+      source: 'core',
+    };
+    const highRated: CorpusItem = { ...lowRated, id: 'c-high', rating: 1900, title: 'High' };
+
+    expect(findIsomorphicSibling(targetFp, sourceFen, [lowRated, highRated], [], 1850)?.item.id).toBe('c-high');
+    expect(findIsomorphicSibling(targetFp, sourceFen, [highRated, lowRated], [], 950)?.item.id).toBe('c-low');
+  });
 });
 
 describe('stockfish: parseInfoLine & POV conversions', () => {
@@ -179,6 +202,8 @@ describe('stockfish: parseInfoLine & POV conversions', () => {
 
     expect(parseInfoLine('info string NNUE evaluation using nn-123.nnue')).toBeNull();
     expect(parseInfoLine('bestmove e2e4 ponder e7e5')).toBeNull();
+    expect(parseInfoLine('info depth 14 score cp 300 lowerbound pv e2e4 e7e5')).toBeNull();
+    expect(parseInfoLine('info depth 14 score cp 120 upperbound pv e2e4 e7e5')).toBeNull();
   });
 
   it('converts winProb and scoreCp cleanly between White and Black POV', () => {
@@ -264,5 +289,13 @@ describe('fsrsManager: computeStrictGrade', () => {
         timeLimitSec: 25,
       })
     ).toBe(Rating.Good);
+  });
+
+  it('formats next due times cleanly', () => {
+    const now = 1_700_000_000_000;
+    expect(formatNextDue(now + 30_000, now)).toBe('Now');
+    expect(formatNextDue(now + 15 * 60_000, now)).toBe('in 15m');
+    expect(formatNextDue(now + 5 * 3600_000, now)).toBe('in 5h');
+    expect(formatNextDue(now + 4 * 86400_000, now)).toBe('in 4d');
   });
 });

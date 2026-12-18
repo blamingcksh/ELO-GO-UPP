@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Chess } from 'chess.js';
+import { Chess, type Square } from 'chess.js';
 import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
 import { ChessBoard } from '../../components/ChessBoard';
 import { SwipeNextPill } from '../../components/GestureControls';
+import { InteractiveLinePlayer } from '../../components/InteractiveLinePlayer';
 import { updateCalibration, updateSkillDna } from '../../db/database';
 import { computeBoardPhysics, moveToUci, uciToSan, withFlippedTurn } from '../../engine/physics';
 import { playChessMoveSound, sfx } from '../../engine/soundHaptics';
@@ -23,6 +24,7 @@ interface RadarChallenge {
   orientation: Color;
   targetSquares: string[];
   killerUci?: string;
+  killerPv?: string[];
   killerWinProbOpp?: number;
   killerScoreCpOpp?: number;
   killerIsMate?: boolean;
@@ -86,6 +88,7 @@ async function buildRadarChallenge(
           orientation: userColor,
           targetSquares: [res.bestMove.slice(2, 4)],
           killerUci: res.bestMove,
+          killerPv: res.lines[0].pv.length > 0 ? res.lines[0].pv.slice(0, 5) : [res.bestMove],
           killerWinProbOpp,
           killerScoreCpOpp,
           killerIsMate,
@@ -95,22 +98,51 @@ async function buildRadarChallenge(
     }
   }
 
-  // Sample up to 60 items from the pool to find clean hanging-piece positions quickly
-  const sampleSlice = shuffleArray(pool).slice(0, 60);
-  const withUndefended = sampleSlice.filter((c) => {
-    if (seenIds.has(c.id)) return false;
-    const t = new Chess(c.fen).turn() as Color;
-    const phys = computeBoardPhysics(c.fen, t);
-    const targets = new Set([...phys.enemyUndefendedSquares, ...phys.undefendedSquares]);
-    return targets.size >= 1 && targets.size <= 4;
-  });
-  const pick = withUndefended[0] ?? sampleSlice[0] ?? pool[0];
-  seenIds.add(pick.id);
+  // Find clean non-pawn strictly undefended piece positions across shuffled pool
+  const shuffled = shuffleArray(pool);
+  const nonPawnTargets = (fen: string): string[] => {
+    const c = new Chess(fen);
+    const t = c.turn() as Color;
+    const phys = computeBoardPhysics(fen, t);
+    return Array.from(new Set([...phys.enemyUndefendedSquares, ...phys.undefendedSquares])).filter(
+      (sq) => {
+        const piece = c.get(sq as Square);
+        return piece && piece.type !== 'p';
+      }
+    );
+  };
 
+  let chosen: CorpusItem | null = null;
+  let finalTargets: string[] = [];
+
+  for (const c of shuffled) {
+    if (seenIds.has(c.id)) continue;
+    const targets = nonPawnTargets(c.fen);
+    if (targets.length >= 1 && targets.length <= 4) {
+      chosen = c;
+      finalTargets = targets;
+      break;
+    }
+  }
+
+  if (!chosen) {
+    seenIds.clear();
+    for (const c of shuffled) {
+      const targets = nonPawnTargets(c.fen);
+      if (targets.length >= 1 && targets.length <= 4) {
+        chosen = c;
+        finalTargets = targets;
+        break;
+      }
+    }
+  }
+
+  const pick = chosen ?? shuffled[0] ?? pool[0];
+  seenIds.add(pick.id);
   const turn = new Chess(pick.fen).turn() as Color;
-  const phys = computeBoardPhysics(pick.fen, turn);
-  const targets = Array.from(new Set([...phys.enemyUndefendedSquares, ...phys.undefendedSquares]));
-  const finalTargets = targets.length > 0 ? targets : [pick.pvUci[0].slice(2, 4)];
+  if (finalTargets.length === 0) {
+    finalTargets = nonPawnTargets(pick.fen);
+  }
 
   return {
     kind: 'HANGING_SCAN',
@@ -119,8 +151,8 @@ async function buildRadarChallenge(
     targetSquares: finalTargets,
     prompt:
       finalTargets.length === 1
-        ? 'Tap the undefended piece'
-        : `Tap all ${finalTargets.length} undefended pieces`,
+        ? 'Tap the undefended piece (non-pawn)'
+        : `Tap all ${finalTargets.length} undefended pieces (non-pawns)`,
   };
 }
 
@@ -133,11 +165,14 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
   const [radarClicks, setRadarClicks] = useState<string[]>(EMPTY_SQUARES);
   const [radarTimeLeft, setRadarTimeLeft] = useState(profile.calibration.radarSeconds);
   const [radarDone, setRadarDone] = useState(false);
+  const [checkingEngine, setCheckingEngine] = useState(false);
+  const [snapVersion, setSnapVersion] = useState(0);
   const [radarStatus, setRadarStatus] = useState<string | null>(null);
   const [radarRound, setRadarRound] = useState(0);
 
   const finishedRef = useRef(false);
   const missStreakRef = useRef(0);
+  const solveStreakRef = useRef(0);
   const lastTickSecRef = useRef<number | null>(null);
   const seenIdsRef = useRef<Set<string>>(new Set());
 
@@ -145,6 +180,7 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
     setLoading(true);
     finishedRef.current = false;
     lastTickSecRef.current = null;
+    setCheckingEngine(false);
     setRadarDone(false);
     setRadarClicks(EMPTY_SQUARES);
     setRadarStatus(null);
@@ -168,9 +204,9 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
     }
   }, [pool.length]);
 
-  // Pure countdown updater — zero side effects inside setState
+  // Pure countdown updater — paused while checking engine
   useEffect(() => {
-    if (!radar || radarDone || loading) return;
+    if (!radar || radarDone || loading || checkingEngine) return;
     const id = window.setInterval(() => {
       setRadarTimeLeft((t) => {
         if (t <= 0.2) return 0;
@@ -178,11 +214,11 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
       });
     }, 200);
     return () => window.clearInterval(id);
-  }, [radar, radarDone, loading]);
+  }, [radar, radarDone, loading, checkingEngine]);
 
   // Tick audio + timeout handling outside state updaters (StrictMode safe)
   useEffect(() => {
-    if (!radar || radarDone || loading) return;
+    if (!radar || radarDone || loading || checkingEngine) return;
 
     if (radarTimeLeft > 0 && radarTimeLeft <= 2.0) {
       const whole = Math.round(radarTimeLeft);
@@ -212,10 +248,11 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
       }
 
       (async () => {
+        solveStreakRef.current = 0;
         missStreakRef.current += 1;
         if (missStreakRef.current >= 2) {
           missStreakRef.current = 0;
-          const nextSec = Math.min(10, Math.round((profile.calibration.radarSeconds + 0.5) * 10) / 10);
+          const nextSec = Math.min(12, Math.round((profile.calibration.radarSeconds + 0.5) * 10) / 10);
           await updateCalibration({ radarSeconds: nextSec });
         }
         const dnaKey = radar.kind === 'NULL_MOVE_THREAT' ? 'prophylaxis' : 'blunderRadar';
@@ -223,7 +260,7 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
         await onRefreshData();
       })();
     }
-  }, [radarTimeLeft, radar, radarDone, loading]);
+  }, [radarTimeLeft, radar, radarDone, loading, checkingEngine]);
 
   const handleRadarSquareClick = async (sq: string) => {
     if (!radar || radarDone || finishedRef.current || radar.kind !== 'HANGING_SCAN') return;
@@ -234,10 +271,11 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
       sfx.play('wrong');
       setRadarDone(true);
       setRadarStatus(`Miss · ${radar.targetSquares.join(', ')}`);
+      solveStreakRef.current = 0;
       missStreakRef.current += 1;
       if (missStreakRef.current >= 2) {
         missStreakRef.current = 0;
-        const nextSec = Math.min(10, Math.round((profile.calibration.radarSeconds + 0.5) * 10) / 10);
+        const nextSec = Math.min(12, Math.round((profile.calibration.radarSeconds + 0.5) * 10) / 10);
         await updateCalibration({ radarSeconds: nextSec });
       }
       await updateSkillDna('blunderRadar', -10, false, 'Tunnel Vision');
@@ -252,9 +290,13 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
       sfx.play('solve');
       setRadarDone(true);
       missStreakRef.current = 0;
+      solveStreakRef.current += 1;
       setRadarStatus(`Clear · ${(profile.calibration.radarSeconds - radarTimeLeft).toFixed(1)}s`);
-      const nextSec = Math.max(2.5, Math.round((profile.calibration.radarSeconds - 0.5) * 10) / 10);
-      await updateCalibration({ radarSeconds: nextSec });
+      if (solveStreakRef.current >= 2) {
+        solveStreakRef.current = 0;
+        const nextSec = Math.max(2.5, Math.round((profile.calibration.radarSeconds - 0.5) * 10) / 10);
+        await updateCalibration({ radarSeconds: nextSec });
+      }
       await updateSkillDna('blunderRadar', 18, true);
       await onRefreshData();
     } else {
@@ -263,81 +305,105 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
   };
 
   const handleRadarNullMove = async (from: string, to: string, promotion?: string) => {
-    if (!radar || radarDone || finishedRef.current || radar.kind !== 'NULL_MOVE_THREAT') return;
+    if (!radar || radarDone || finishedRef.current || checkingEngine || radar.kind !== 'NULL_MOVE_THREAT') {
+      setSnapVersion((v) => v + 1);
+      return;
+    }
     const flipped = withFlippedTurn(radar.fen);
     if (!flipped) return;
     const chess = new Chess(flipped);
     const oppColor = chess.turn() as Color;
-    const mv = chess.move(promotion ? { from, to, promotion } : { from, to });
-    if (!mv) return;
+    let mv = null;
+    try {
+      mv = chess.move(promotion ? { from, to, promotion } : { from, to });
+    } catch {
+      mv = null;
+    }
+    if (!mv) {
+      setSnapVersion((v) => v + 1);
+      return;
+    }
     const uci = moveToUci(mv);
     finishedRef.current = true;
+    setCheckingEngine(true);
 
-    let accepted = uci === radar.killerUci;
-    if (!accepted && radar.killerWinProbOpp !== undefined) {
-      if (radar.killerIsMate) {
-        if (chess.isCheckmate()) {
-          accepted = true;
+    try {
+      let accepted = uci === radar.killerUci;
+      if (!accepted && radar.killerWinProbOpp !== undefined) {
+        if (radar.killerIsMate) {
+          if (chess.isCheckmate()) {
+            accepted = true;
+          } else {
+            const afterEval = await stockfish.analyze(chess.fen(), {
+              depth: 9,
+              multiPv: 1,
+              movetime: 90,
+            });
+            const line = afterEval.lines[0];
+            if (line && line.mate !== null && line.mate < 0) {
+              accepted = true;
+            }
+          }
         } else {
           const afterEval = await stockfish.analyze(chess.fen(), {
             depth: 9,
             multiPv: 1,
             movetime: 90,
           });
-          const line = afterEval.lines[0];
-          if (line && line.mate !== null && line.mate < 0) {
-            accepted = true;
-          }
-        }
-      } else {
-        const afterEval = await stockfish.analyze(chess.fen(), {
-          depth: 9,
-          multiPv: 1,
-          movetime: 90,
-        });
-        if (afterEval.lines[0]) {
-          const nextTurn = chess.turn() as Color;
-          const winAfterOpp = winProbForColor(afterEval.lines[0], nextTurn, oppColor);
-          const scoreAfterOpp = scoreCpForColor(afterEval.lines[0], nextTurn, oppColor);
-          const cpGap = (radar.killerScoreCpOpp ?? scoreAfterOpp) - scoreAfterOpp;
-          if (winAfterOpp >= radar.killerWinProbOpp - 4 && cpGap <= 120) {
-            accepted = true;
+          if (afterEval.lines[0]) {
+            const nextTurn = chess.turn() as Color;
+            const winAfterOpp = winProbForColor(afterEval.lines[0], nextTurn, oppColor);
+            const scoreAfterOpp = scoreCpForColor(afterEval.lines[0], nextTurn, oppColor);
+            const cpGap = (radar.killerScoreCpOpp ?? scoreAfterOpp) - scoreAfterOpp;
+            if (winAfterOpp >= radar.killerWinProbOpp - 4 && cpGap <= 120) {
+              accepted = true;
+            }
           }
         }
       }
-    }
 
-    setRadarDone(true);
-    if (accepted) {
-      missStreakRef.current = 0;
-      playChessMoveSound(mv, chess.inCheck());
-      setRadarBoardFen(chess.fen());
-      setRadarLastMove([from as Key, to as Key]);
-      setRadarShapes(EMPTY_SHAPES);
-      window.setTimeout(() => sfx.play('solve'), 120);
-      setRadarStatus(`Spotted · ${mv.san}`);
-      await updateSkillDna('prophylaxis', 20, true);
-    } else {
-      missStreakRef.current += 1;
-      sfx.play('wrong');
-      if (radar.killerUci) {
-        setRadarShapes([
-          {
-            orig: radar.killerUci.slice(0, 2) as Key,
-            dest: radar.killerUci.slice(2, 4) as Key,
-            brush: 'green',
-          },
-        ]);
-      }
-      if (missStreakRef.current >= 2) {
+      setRadarDone(true);
+      if (accepted) {
         missStreakRef.current = 0;
-        const nextSec = Math.min(10, Math.round((profile.calibration.radarSeconds + 0.5) * 10) / 10);
-        await updateCalibration({ radarSeconds: nextSec });
+        solveStreakRef.current += 1;
+        playChessMoveSound(mv, chess.inCheck());
+        setRadarBoardFen(chess.fen());
+        setRadarLastMove([from as Key, to as Key]);
+        setRadarShapes(EMPTY_SHAPES);
+        window.setTimeout(() => sfx.play('solve'), 120);
+        setRadarStatus(`Spotted · ${mv.san}`);
+        if (solveStreakRef.current >= 2) {
+          solveStreakRef.current = 0;
+          const nextSec = Math.max(2.5, Math.round((profile.calibration.radarSeconds - 0.5) * 10) / 10);
+          await updateCalibration({ radarSeconds: nextSec });
+        }
+        await updateSkillDna('prophylaxis', 20, true);
+      } else {
+        solveStreakRef.current = 0;
+        missStreakRef.current += 1;
+        setSnapVersion((v) => v + 1);
+        sfx.play('wrong');
+        if (radar.killerUci) {
+          setRadarShapes([
+            {
+              orig: radar.killerUci.slice(0, 2) as Key,
+              dest: radar.killerUci.slice(2, 4) as Key,
+              brush: 'green',
+            },
+          ]);
+        }
+        if (missStreakRef.current >= 2) {
+          missStreakRef.current = 0;
+          const nextSec = Math.min(12, Math.round((profile.calibration.radarSeconds + 0.5) * 10) / 10);
+          await updateCalibration({ radarSeconds: nextSec });
+        }
+        setRadarStatus(`Missed · Best threat was ${uciToSan(flipped, radar.killerUci ?? '')}`);
+        await updateSkillDna('prophylaxis', -10, false, 'Tunnel Vision');
       }
-      setRadarStatus(`Missed · Best threat was ${uciToSan(flipped, radar.killerUci ?? '')}`);
-      await updateSkillDna('prophylaxis', -10, false, 'Tunnel Vision');
+      await onRefreshData();
+    } finally {
+      setCheckingEngine(false);
     }
-    await onRefreshData();
   };
 
   const radarSwipe = useSwipe({
@@ -372,7 +438,7 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
           fen={radarBoardFen}
           orientation={radar.orientation}
           mode={
-            radarDone
+            radarDone || checkingEngine
               ? 'viewOnly'
               : radar.kind === 'HANGING_SCAN'
                 ? 'selectSquare'
@@ -383,6 +449,7 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
           highlightedSquares={highlightedSquares}
           onSquareClick={handleRadarSquareClick}
           onMove={handleRadarNullMove}
+          boardSyncKey={snapVersion}
           sizeClass="w-full max-w-[540px]"
         />
       </div>
@@ -415,6 +482,13 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
             </div>
           )}
 
+          {checkingEngine && (
+            <div className="flex items-center gap-2 text-xs text-[#dfbe7a]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#c8a15a] animate-ping" />
+              Checking threat...
+            </div>
+          )}
+
           {radarStatus && (
             <div
               className={`rounded-sm border px-3.5 py-2.5 text-xs font-medium ${
@@ -425,6 +499,21 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
             >
               {radarStatus}
             </div>
+          )}
+
+          {radarDone && radar.kind === 'NULL_MOVE_THREAT' && radar.killerPv && radar.killerPv.length > 0 && (
+            <InteractiveLinePlayer
+              baseFen={withFlippedTurn(radar.fen) ?? radar.fen}
+              pvUci={radar.killerPv}
+              initialStep={radarStatus?.startsWith('Spotted') ? 1 : 0}
+              label="Strongest threat — step live"
+              tone={radarStatus?.startsWith('Spotted') ? 'good' : 'danger'}
+              onStepChange={(step) => {
+                setRadarBoardFen(step.fen);
+                setRadarLastMove(step.lastMove);
+                setRadarShapes(step.nextArrow ? [step.nextArrow] : EMPTY_SHAPES);
+              }}
+            />
           )}
         </div>
 

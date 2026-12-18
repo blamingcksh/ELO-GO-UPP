@@ -78,9 +78,9 @@ export function extractFingerprint(
   };
 }
 
-export function computeVisualOverlap(fenA: string, fenB: string): number {
-  const occA = new Set(getOccupiedPieceSquares(fenA));
-  const occB = new Set(getOccupiedPieceSquares(fenB));
+export function computeVisualOverlapFromOccupied(occListA: string[], occListB: string[]): number {
+  const occA = new Set(occListA);
+  const occB = new Set(occListB);
   if (occA.size === 0 || occB.size === 0) return 0;
 
   let inter = 0;
@@ -109,6 +109,13 @@ export function computeVisualOverlap(fenA: string, fenB: string): number {
   for (let i = 0; i < 4; i++) qSim += Math.min(qa[i], qb[i]);
 
   return Math.min(1, 0.65 * jaccard + 0.35 * qSim);
+}
+
+export function computeVisualOverlap(fenA: string, fenB: string): number {
+  return computeVisualOverlapFromOccupied(
+    getOccupiedPieceSquares(fenA),
+    getOccupiedPieceSquares(fenB)
+  );
 }
 
 function computeStructuralSimilarity(a: TacticalFingerprint, b: TacticalFingerprint): number {
@@ -282,13 +289,15 @@ export function findIsomorphicSibling(
   targetFp: TacticalFingerprint,
   sourceFen: string,
   corpus: CorpusItem[],
-  excludeIds: string[]
+  excludeIds: string[],
+  targetRating?: number
 ): IsomorphicMatch | null {
   const excluded = new Set(excludeIds);
   const candidates = corpus.filter((c) => !excluded.has(c.id));
   const pool = candidates.length > 0 ? candidates : corpus;
   if (pool.length === 0) return null;
 
+  const sourceOcc = getOccupiedPieceSquares(sourceFen);
   let bestItem = pool[0];
   let bestScore = -Infinity;
   let bestStructural = 0;
@@ -296,8 +305,16 @@ export function findIsomorphicSibling(
 
   for (const item of pool) {
     const structural = computeStructuralSimilarity(targetFp, item.fingerprint);
-    const overlap = computeVisualOverlap(sourceFen, item.fen);
-    const score = structural - 0.55 * overlap;
+    const itemOcc =
+      item.fingerprint.occupiedSquares.length > 0
+        ? item.fingerprint.occupiedSquares
+        : getOccupiedPieceSquares(item.fen);
+    const overlap = computeVisualOverlapFromOccupied(sourceOcc, itemOcc);
+    const ratingPenalty =
+      typeof targetRating === 'number'
+        ? 0.00018 * Math.min(800, Math.abs(item.rating - targetRating))
+        : 0;
+    const score = structural - 0.55 * overlap - ratingPenalty;
     if (score > bestScore) {
       bestScore = score;
       bestItem = item;

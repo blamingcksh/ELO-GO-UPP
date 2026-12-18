@@ -1,6 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
-import { Bookmark, Dices, Layers, RotateCcw, Swords, Trash2, Undo2, X } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  Bookmark,
+  Dices,
+  FileText,
+  Layers,
+  Play,
+  RotateCcw,
+  Swords,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
 import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
 import { ChessBoard } from '../components/ChessBoard';
@@ -11,12 +23,13 @@ import { detectOpeningLeaks, type OpeningLeakNode } from '../engine/openingLeaks
 import {
   applyUciMove,
   computeBoardPhysics,
+  createChessFromPgnStart,
   moveToUci,
   oppositeColor,
   pvUciToSan,
 } from '../engine/physics';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
-import { scoreCpForColor, stockfish } from '../engine/stockfish';
+import { scoreCpForColor, stockfish, type EngineLine } from '../engine/stockfish';
 import type { Color, GameRecord, MomentRecord, NoveltyRecord, NoveltyTelemetry } from '../types';
 
 interface NoveltyForgeProps {
@@ -78,11 +91,15 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   const [lastMove, setLastMove] = useState<[Key, Key] | undefined>(undefined);
   const [sparMode, setSparMode] = useState(false);
   const [userColor, setUserColor] = useState<Color>('w');
+  const [boardOrientation, setBoardOrientation] = useState<Color>('w');
+  const [snapVersion, setSnapVersion] = useState(0);
 
   const [verdict, setVerdict] = useState<NoveltyRecord['soundnessVerdict']>('SOUND');
   const [evalCp, setEvalCp] = useState<number>(20);
+  const [topLines, setTopLines] = useState<EngineLine[]>([]);
   const [refutationPv, setRefutationPv] = useState<string[]>([]);
   const [previewStep, setPreviewStep] = useState<ReplayStep | null>(null);
+  const [previewLineLabel, setPreviewLineLabel] = useState<string>('Previewing line');
   const [previewResetKey, setPreviewResetKey] = useState(0);
   const [telemetry, setTelemetry] = useState<NoveltyTelemetry>({
     tempoEfficiency: 100,
@@ -96,12 +113,21 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   const [activeLeak, setActiveLeak] = useState<OpeningLeakNode | null>(null);
   const [leakFixPv, setLeakFixPv] = useState<string[]>([]);
   const [leakQueuedMsg, setLeakQueuedMsg] = useState<string | null>(null);
+  const [showImportBox, setShowImportBox] = useState(false);
+  const [importInput, setImportInput] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
 
   const evalSeqRef = useRef(0);
 
   useEffect(() => {
     stockfish.setChess960(is960).catch(() => undefined);
   }, [is960]);
+
+  useEffect(() => {
+    return () => {
+      stockfish.setChess960(false).catch(() => undefined);
+    };
+  }, []);
 
   const evaluateCurrentPosition = async (
     currentFen: string,
@@ -114,13 +140,14 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     try {
       const turn = new Chess(currentFen).turn() as Color;
       const res = await stockfish.analyze(currentFen, {
-        depth: 11,
-        multiPv: 1,
-        movetime: 140,
+        depth: 12,
+        multiPv: 3,
+        movetime: 260,
         is960: freestyle,
       });
       if (seq !== evalSeqRef.current) return [];
 
+      setTopLines(res.lines);
       const top = res.lines[0];
       const cpUser = top ? scoreCpForColor(top, turn, targetColor) : 0;
       setEvalCp(cpUser);
@@ -175,6 +202,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     setIs960(false);
     setSparMode(false);
     setUserColor(leak.userColor);
+    setBoardOrientation(leak.userColor);
     setStartFen(freshStart);
     setFen(sim.fen());
     setMovesUci(leak.movesUci);
@@ -206,13 +234,14 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   useEffect(() => {
     if (!sparMode || userColor !== 'b' || movesUci.length > 0 || analyzing) return;
     let cancelled = false;
+    const seqAtStart = evalSeqRef.current;
     (async () => {
       setAnalyzing(true);
       try {
         const chess = new Chess(startFen);
         if (chess.turn() !== 'w') return;
         const reply = await stockfish.getBestMove(startFen, 10, is960);
-        if (cancelled || !reply) return;
+        if (cancelled || seqAtStart !== evalSeqRef.current || !reply) return;
         const replyMv = applyUciMove(chess, reply);
         if (replyMv) {
           playChessMoveSound(replyMv, chess.inCheck());
@@ -223,7 +252,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           await evaluateCurrentPosition(chess.fen(), 'b', startFen, is960);
         }
       } finally {
-        if (!cancelled) setAnalyzing(false);
+        if (!cancelled && seqAtStart === evalSeqRef.current) setAnalyzing(false);
       }
     })();
     return () => {
@@ -232,10 +261,21 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   }, [sparMode, userColor, startFen, movesUci.length]);
 
   const handleMove = async (from: string, to: string, promotion?: string) => {
-    if (analyzing) return;
+    if (analyzing) {
+      setSnapVersion((v) => v + 1);
+      return;
+    }
     const chess = new Chess(fen);
-    const mv = chess.move(promotion ? { from, to, promotion } : { from, to });
-    if (!mv) return;
+    let mv = null;
+    try {
+      mv = chess.move(promotion ? { from, to, promotion } : { from, to });
+    } catch {
+      mv = null;
+    }
+    if (!mv) {
+      setSnapVersion((v) => v + 1);
+      return;
+    }
 
     playChessMoveSound(mv, chess.inCheck());
     const uci = moveToUci(mv);
@@ -251,9 +291,11 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     setSavedNotice(null);
 
     if (sparMode && !chess.isGameOver() && chess.turn() !== userColor) {
+      const seqAtStart = evalSeqRef.current;
       setAnalyzing(true);
       try {
         const reply = await stockfish.getBestMove(nextFen, 10, is960);
+        if (seqAtStart !== evalSeqRef.current) return;
         const replyMv = reply ? applyUciMove(chess, reply) : null;
         if (reply && replyMv) {
           window.setTimeout(() => playChessMoveSound(replyMv, chess.inCheck()), 90);
@@ -265,19 +307,17 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           return;
         }
       } finally {
-        setAnalyzing(false);
+        if (seqAtStart === evalSeqRef.current) setAnalyzing(false);
       }
     }
 
     await evaluateCurrentPosition(nextFen, userColor);
   };
 
-  const handleStepBack = async () => {
-    if (movesUci.length === 0 || analyzing) return;
+  const jumpToPly = async (plyCount: number) => {
+    if (analyzing) return;
     sfx.play('toggle');
-    const stepCount =
-      sparMode && movesUci.length >= 2 && new Chess(fen).turn() === userColor ? 2 : 1;
-    const nextUcis = movesUci.slice(0, Math.max(0, movesUci.length - stepCount));
+    const nextUcis = movesUci.slice(0, plyCount);
     const sim = new Chess(startFen);
     const nextSans: string[] = [];
     for (const u of nextUcis) {
@@ -300,6 +340,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     if (nextUcis.length === 0) {
       evalSeqRef.current++;
       setEvalCp(20);
+      setTopLines([]);
       setVerdict('SOUND');
       setRefutationPv([]);
       setTelemetry({
@@ -313,17 +354,26 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     }
   };
 
+  const handleStepBack = async () => {
+    if (movesUci.length === 0 || analyzing) return;
+    const stepCount =
+      sparMode && movesUci.length >= 2 && new Chess(fen).turn() === userColor ? 2 : 1;
+    await jumpToPly(Math.max(0, movesUci.length - stepCount));
+  };
+
   const resetBoard = (use960: boolean, nextColor: Color = userColor) => {
     evalSeqRef.current++;
     const freshFen = use960 ? generateFreestyleFen() : new Chess().fen();
     setAnalyzing(false);
     setIs960(use960);
     setUserColor(nextColor);
+    setBoardOrientation(nextColor);
     setStartFen(freshFen);
     setFen(freshFen);
     setMovesUci([]);
     setMovesSan([]);
     setLastMove(undefined);
+    setTopLines([]);
     setRefutationPv([]);
     setPreviewStep(null);
     setPreviewResetKey((k) => k + 1);
@@ -339,10 +389,77 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     setActiveLeak(null);
     setLeakFixPv([]);
     setLeakQueuedMsg(null);
+    setSnapVersion((v) => v + 1);
+  };
+
+  const handleLoadFenOrPgn = async () => {
+    const raw = importInput.trim();
+    if (!raw) return;
+    setImportError(null);
+    try {
+      // Try FEN first
+      if (raw.split(' ').length >= 4 && raw.includes('/')) {
+        const c = new Chess(raw);
+        evalSeqRef.current++;
+        setAnalyzing(false);
+        setIs960(false);
+        setSparMode(false);
+        setStartFen(c.fen());
+        setFen(c.fen());
+        setMovesUci([]);
+        setMovesSan([]);
+        setLastMove(undefined);
+        setPreviewStep(null);
+        setShowImportBox(false);
+        setImportInput('');
+        await evaluateCurrentPosition(c.fen(), userColor, c.fen(), false);
+        return;
+      }
+    } catch {
+      // Fall through to PGN parse
+    }
+    try {
+      const c = new Chess();
+      c.loadPgn(raw);
+      const history = c.history({ verbose: true });
+      const baseSim = createChessFromPgnStart(raw);
+      const baseFen = baseSim.fen();
+      const ucis: string[] = [];
+      const sans: string[] = [];
+      for (const mv of history) {
+        baseSim.move(mv);
+        ucis.push(moveToUci(mv));
+        sans.push(mv.san);
+      }
+      const lastUci = ucis[ucis.length - 1];
+      evalSeqRef.current++;
+      setAnalyzing(false);
+      setIs960(false);
+      setSparMode(false);
+      setStartFen(baseFen);
+      setFen(baseSim.fen());
+      setMovesUci(ucis);
+      setMovesSan(sans);
+      setLastMove(
+        lastUci && lastUci.length >= 4
+          ? [lastUci.slice(0, 2) as Key, lastUci.slice(2, 4) as Key]
+          : undefined
+      );
+      setPreviewStep(null);
+      setShowImportBox(false);
+      setImportInput('');
+      await evaluateCurrentPosition(baseSim.fen(), userColor, baseFen, false);
+    } catch {
+      setImportError('Invalid FEN or PGN text.');
+    }
   };
 
   const handleSaveArsenal = async () => {
     if (movesUci.length === 0) return;
+    const movesKey = movesUci.join(' ');
+    const alreadySaved = novelties.some(
+      (n) => n.startFen === startFen && n.movesUci.join(' ') === movesKey
+    );
     const rec: NoveltyRecord = {
       id: `nov-${Date.now()}`,
       name: weaponName.trim() || `${is960 ? 'Freestyle ' : ''}${movesSan.slice(0, 4).join(' ')}`,
@@ -358,11 +475,11 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     };
     await db.novelties.put(rec);
     sfx.play('solve');
-    if (movesUci.length >= 4 && (verdict === 'SOUND' || verdict === 'SHARP_GAMBIT')) {
+    if (!alreadySaved && movesUci.length >= 4 && (verdict === 'SOUND' || verdict === 'SHARP_GAMBIT')) {
       await updateSkillDna('prophylaxis', 12, true);
     }
     setWeaponName('');
-    setSavedNotice('Saved');
+    setSavedNotice(alreadySaved ? 'Saved copy' : 'Saved');
     await onRefreshData();
   };
 
@@ -388,10 +505,20 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     [games, moments, userColor]
   );
 
+  const currentTurn = useMemo(() => new Chess(fen).turn() as Color, [fen]);
   const previewShapes = useMemo<DrawShape[]>(
     () => (previewStep?.nextArrow ? [previewStep.nextArrow] : EMPTY_SHAPES),
     [previewStep?.nextArrow]
   );
+
+  const formatLineEval = (line: EngineLine): string => {
+    if (line.mate !== null) {
+      const m = currentTurn === userColor ? line.mate : -line.mate;
+      return m >= 0 ? `#+${m}` : `#${m}`;
+    }
+    const cp = scoreCpForColor(line, currentTurn, userColor);
+    return cp >= 0 ? `+${(cp / 100).toFixed(2)}` : (cp / 100).toFixed(2);
+  };
 
   return (
     <div className="space-y-4">
@@ -404,6 +531,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
               sfx.play('toggle');
               const nextColor: Color = userColor === 'w' ? 'b' : 'w';
               setUserColor(nextColor);
+              setBoardOrientation(nextColor);
               if (movesUci.length > 0) evaluateCurrentPosition(fen, nextColor);
             }}
             aria-label={`Side: ${userColor === 'w' ? 'White' : 'Black'}`}
@@ -475,12 +603,42 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
             <Swords className="h-3.5 w-3.5" />
             vs Engine
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              sfx.play('toggle');
+              setShowImportBox((s) => !s);
+              setImportError(null);
+            }}
+            title="Paste FEN or PGN"
+            className={`flex items-center gap-1 rounded-sm border px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+              showImportBox
+                ? 'border-[#c8a15a]/45 bg-[#c8a15a]/15 text-[#dfbe7a]'
+                : 'border-[#c8a15a]/18 bg-[#1b1511] text-[#9e8f7b] hover:text-[#f4ead8]'
+            }`}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            FEN/PGN
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
           <span className={`rounded-sm border px-2.5 py-1 font-mono text-xs font-semibold ${verdictColor}`}>
             {evalCp >= 0 ? `+${(evalCp / 100).toFixed(2)}` : (evalCp / 100).toFixed(2)}
           </span>
+          <button
+            type="button"
+            onClick={() => {
+              sfx.play('toggle');
+              setBoardOrientation((o) => (o === 'w' ? 'b' : 'w'));
+            }}
+            title="Flip board"
+            aria-label="Flip board"
+            className="flex h-8 w-8 items-center justify-center rounded-sm border border-[#c8a15a]/20 bg-[#1b1511] text-[#9e8f7b] hover:border-[#c8a15a]/45 hover:text-[#f4ead8] cursor-pointer"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             disabled={movesUci.length === 0 || analyzing}
@@ -506,17 +664,43 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
         </div>
       </div>
 
+      {showImportBox && (
+        <div className="salon-card space-y-2 rounded-sm p-3 text-xs">
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={importInput}
+              onChange={(e) => setImportInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleLoadFenOrPgn();
+              }}
+              placeholder="Paste FEN or PGN moves..."
+              className="salon-inset w-full rounded-sm px-3 py-1.5 font-mono text-xs text-[#eae0ce] placeholder-[#6e6050] focus:border-[#c8a15a]/50 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={handleLoadFenOrPgn}
+              className="shrink-0 rounded-sm bg-[#c8a15a] px-3 py-1.5 font-semibold text-[#140f0b] hover:bg-[#d9b672] cursor-pointer"
+            >
+              Load
+            </button>
+          </div>
+          {importError && <div className="text-[#e58982]">{importError}</div>}
+        </div>
+      )}
+
       {/* Board-First Lab */}
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
         <div className="flex flex-col items-center">
           <ChessBoard
             fen={previewStep ? previewStep.fen : fen}
-            orientation={userColor}
-            mode={previewStep ? 'viewOnly' : 'play'}
+            orientation={boardOrientation}
+            mode={previewStep || analyzing ? 'viewOnly' : 'play'}
             interactiveColor={sparMode ? userColor : 'both'}
             lastMove={previewStep ? previewStep.lastMove : lastMove}
             shapes={previewShapes}
             onMove={handleMove}
+            boardSyncKey={snapVersion}
             sizeClass="w-full max-w-[540px]"
           />
           {is960 && (
@@ -526,7 +710,9 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           )}
           {previewStep && (
             <div className="mt-2 flex w-full max-w-[540px] items-center justify-between rounded-sm border border-[#a6342f]/40 bg-[#a6342f]/15 px-3 py-1.5 text-xs text-[#e58982]">
-              <span>Previewing punishment (step {previewStep.index})</span>
+              <span>
+                {previewLineLabel} (step {previewStep.index})
+              </span>
               <button
                 type="button"
                 onClick={() => {
@@ -541,8 +727,22 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
             </div>
           )}
           {movesSan.length > 0 && (
-            <div className="mt-2.5 w-full max-w-[540px] truncate font-mono text-xs text-[#9e8f7b]">
-              {movesSan.join(' ')}
+            <div className="mt-2.5 flex w-full max-w-[540px] flex-wrap gap-1 font-mono text-xs text-[#9e8f7b]">
+              {movesSan.map((san, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  disabled={analyzing}
+                  onClick={() => jumpToPly(idx + 1)}
+                  title={`Jump to ply ${idx + 1}`}
+                  className="rounded-xs px-1 py-0.5 hover:bg-[#241c16] hover:text-[#f4ead8] cursor-pointer"
+                >
+                  {idx % 2 === 0 && (
+                    <span className="mr-1 text-[#756756]">{Math.floor(idx / 2) + 1}.</span>
+                  )}
+                  {san}
+                </button>
+              ))}
             </div>
           )}
         </div>
@@ -559,7 +759,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
             <div className="salon-inset rounded-sm p-3">
               <div className="text-[11px] text-[#8a7a67]">Tempo</div>
               <div className="mt-0.5 font-mono text-lg font-semibold text-[#f4ead8]">
-                {telemetry.tempoEfficiency}%
+                {movesUci.length === 0 ? '—' : `${telemetry.tempoEfficiency}%`}
               </div>
             </div>
             <div className="salon-inset rounded-sm p-3">
@@ -581,6 +781,44 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
               </div>
             </div>
           </div>
+
+          {topLines.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-[#8a7a67]">Top Engine Lines</div>
+              <div className="space-y-1">
+                {topLines.slice(0, 3).map((line) => {
+                  const firstUci = line.pv[0];
+                  return (
+                    <div
+                      key={line.multipv}
+                      className="flex items-center justify-between gap-2 rounded-xs border border-[#c8a15a]/12 bg-[#140f0b]/60 px-2.5 py-1.5 text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="shrink-0 rounded-xs border border-[#c8a15a]/25 bg-[#1b1511] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#dfbe7a]">
+                          {formatLineEval(line)}
+                        </span>
+                        <span className="truncate font-mono text-[11px] text-[#d4c4ac]">
+                          {pvUciToSan(fen, line.pv.slice(0, 5))}
+                        </span>
+                      </div>
+                      {firstUci && firstUci.length >= 4 && (
+                        <button
+                          type="button"
+                          disabled={analyzing || is960}
+                          onClick={() => handleMove(firstUci.slice(0, 2), firstUci.slice(2, 4), firstUci[4])}
+                          title="Play first move on board"
+                          className="flex shrink-0 items-center gap-1 rounded-xs border border-[#c8a15a]/25 bg-[#1b1511] px-2 py-0.5 text-[10px] font-medium text-[#dfbe7a] hover:border-[#c8a15a] disabled:opacity-35 cursor-pointer"
+                        >
+                          <Play className="h-2.5 w-2.5" />
+                          Play
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {activeLeak && (
             <div className="space-y-2 rounded-sm border border-[#c8a15a]/30 bg-[#140f0b]/75 p-3 text-xs">
@@ -630,6 +868,20 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                   </>
                 )}
               </div>
+              {leakFixPv.length > 0 && (
+                <InteractiveLinePlayer
+                  key={`leak-${activeLeak.id}-${leakFixPv.join(',')}`}
+                  baseFen={activeLeak.fen}
+                  pvUci={leakFixPv}
+                  initialStep={0}
+                  label="Best continuation — step live"
+                  tone="good"
+                  onStepChange={(step) => {
+                    setPreviewLineLabel('Previewing best line');
+                    setPreviewStep(step.index === 0 ? null : step);
+                  }}
+                />
+              )}
             </div>
           )}
 
@@ -639,9 +891,18 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
               baseFen={fen}
               pvUci={refutationPv}
               initialStep={0}
-              label="How they punish you — step live"
+              label={
+                currentTurn !== userColor
+                  ? 'How they punish you — step live'
+                  : 'Best defense — step live'
+              }
               tone="danger"
-              onStepChange={(step) => setPreviewStep(step.index === 0 ? null : step)}
+              onStepChange={(step) => {
+                setPreviewLineLabel(
+                  currentTurn !== userColor ? 'Previewing punishment' : 'Previewing best defense'
+                );
+                setPreviewStep(step.index === 0 ? null : step);
+              }}
             />
           )}
 
@@ -721,7 +982,10 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                         const finalUci = n.movesUci[n.movesUci.length - 1];
                         setAnalyzing(false);
                         setIs960(n.is960);
-                        if (n.userColor) setUserColor(n.userColor);
+                        if (n.userColor) {
+                          setUserColor(n.userColor);
+                          setBoardOrientation(n.userColor);
+                        }
                         setStartFen(n.startFen);
                         setFen(sim.fen());
                         setMovesUci(n.movesUci);

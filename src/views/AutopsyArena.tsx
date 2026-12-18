@@ -25,6 +25,7 @@ import {
   updateSkillDna,
 } from '../db/database';
 import { queueMomentToFsrs } from '../engine/fsrsManager';
+import { uciToSan } from '../engine/physics';
 import { judgeStandardPuzzleMove, judgeSteelmanMove } from '../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { useSwipe } from '../hooks/useGestures';
@@ -40,6 +41,8 @@ interface AutopsyArenaProps {
   moments: MomentRecord[];
   games: GameRecord[];
   profile: SkillProfileRecord;
+  gameFilterId?: string | null;
+  onChangeGameFilter?: (gameId: string | null) => void;
   onRefreshData: () => Promise<void>;
   onGoToCommandDeck: () => void;
   onGoToRepeat: () => void;
@@ -94,28 +97,54 @@ function plainSummary(m: MomentRecord): string {
     .replace(/Execute the kill\.?/gi, 'Find the winning move.');
 }
 
+function getInitialLastMove(m: MomentRecord | null): [Key, Key] | undefined {
+  if (!m) return undefined;
+  const uci =
+    m.lens === 'ROLE_REVERSAL'
+      ? m.userPlayedUci
+      : m.lens === 'STEELMAN_DUEL'
+        ? m.steelmanReplyUci
+        : m.opponentLastMoveUci;
+  if (!uci || uci.length < 4) return undefined;
+  return [uci.slice(0, 2) as Key, uci.slice(2, 4) as Key];
+}
+
 export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   moments,
   games,
   profile,
+  gameFilterId = null,
+  onChangeGameFilter,
   onRefreshData,
   onGoToCommandDeck,
   onGoToRepeat,
 }) => {
-  const pending = useMemo(() => moments.filter((m) => !m.solved), [moments]);
+  const [statusFilter, setStatusFilter] = useState<'pending' | 'all'>('pending');
+
+  const gameScopedMoments = useMemo(
+    () => (gameFilterId ? moments.filter((m) => m.gameId === gameFilterId) : moments),
+    [moments, gameFilterId]
+  );
+  const pending = useMemo(() => gameScopedMoments.filter((m) => !m.solved), [gameScopedMoments]);
+  const allPendingCount = useMemo(() => moments.filter((m) => !m.solved).length, [moments]);
+  const visibleMoments = useMemo(
+    () => (statusFilter === 'pending' && pending.length > 0 ? pending : gameScopedMoments),
+    [statusFilter, pending, gameScopedMoments]
+  );
+
   const [activeMomentId, setActiveMomentId] = useState<string | null>(
-    () => pending[0]?.id ?? moments[0]?.id ?? null
+    () => pending[0]?.id ?? gameScopedMoments[0]?.id ?? null
   );
 
   useEffect(() => {
-    if (!activeMomentId || !moments.some((m) => m.id === activeMomentId)) {
-      setActiveMomentId(pending[0]?.id ?? moments[0]?.id ?? null);
+    if (!activeMomentId || !visibleMoments.some((m) => m.id === activeMomentId)) {
+      setActiveMomentId(pending[0]?.id ?? visibleMoments[0]?.id ?? null);
     }
-  }, [activeMomentId, moments, pending]);
+  }, [activeMomentId, visibleMoments, pending]);
 
   const current = useMemo(
-    () => moments.find((m) => m.id === activeMomentId) ?? pending[0] ?? moments[0] ?? null,
-    [moments, activeMomentId, pending]
+    () => visibleMoments.find((m) => m.id === activeMomentId) ?? pending[0] ?? visibleMoments[0] ?? null,
+    [visibleMoments, activeMomentId, pending]
   );
 
   const gamesById = useMemo(() => {
@@ -125,15 +154,18 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   }, [games]);
 
   const currentGame = current ? gamesById.get(current.gameId) : undefined;
-  const currentIdx = current ? moments.findIndex((m) => m.id === current.id) : -1;
+  const currentIdx = current ? visibleMoments.findIndex((m) => m.id === current.id) : -1;
 
   const [fen, setFen] = useState<string>(current?.fen ?? new Chess().fen());
-  const [lastMove, setLastMove] = useState<[Key, Key] | undefined>(undefined);
+  const [lastMove, setLastMove] = useState<[Key, Key] | undefined>(() => getInitialLastMove(current));
   const [replayShapes, setReplayShapes] = useState<DrawShape[]>(EMPTY_SHAPES);
   const [activePv, setActivePv] = useState<string[]>(current?.bestPvUci ?? []);
   const [pvStep, setPvStep] = useState(0);
   const [pliesProved, setPliesProved] = useState(0);
   const [steelmanPliesDone, setSteelmanPliesDone] = useState(0);
+  const [steelmanOnPv, setSteelmanOnPv] = useState(true);
+  const [snapVersion, setSnapVersion] = useState(0);
+  const [isLocalRetry, setIsLocalRetry] = useState(false);
   const [diagnosticDone, setDiagnosticDone] = useState(false);
   const [diagnosticSolvedByClick, setDiagnosticSolvedByClick] = useState(false);
   const [confirmedDiagSquares, setConfirmedDiagSquares] = useState<string[]>(EMPTY_SQUARES);
@@ -152,6 +184,11 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   const thinkLockSetting = profile.calibration.thinkLockSeconds ?? 0;
 
   const timeLimit = profile.calibration.autopsySeconds;
+  const timeLimitRef = useRef(timeLimit);
+  timeLimitRef.current = timeLimit;
+  const thinkLockRef = useRef(thinkLockSetting);
+  thinkLockRef.current = thinkLockSetting;
+
   const [secondsLeft, setSecondsLeft] = useState(timeLimit);
   const [thinkLockLeft, setThinkLockLeft] = useState(() =>
     current?.solved ? 0 : thinkLockSetting
@@ -170,12 +207,14 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   useEffect(() => {
     if (!current) return;
     setFen(current.fen);
-    setLastMove(undefined);
+    setLastMove(getInitialLastMove(current));
     setReplayShapes(EMPTY_SHAPES);
     setActivePv(current.bestPvUci);
     setPvStep(0);
     setPliesProved(0);
     setSteelmanPliesDone(0);
+    setSteelmanOnPv(true);
+    setIsLocalRetry(false);
     setDiagnosticDone(current.diagnosticTargetSquares.length === 0);
     setDiagnosticSolvedByClick(false);
     setConfirmedDiagSquares(EMPTY_SQUARES);
@@ -186,11 +225,11 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setSolvedState(current.solved);
     setFailedOutcome(false);
     setSelectedFailureMode(current.failureMode);
-    setSecondsLeft(timeLimit);
-    setThinkLockLeft(current.solved ? 0 : thinkLockSetting);
+    setSecondsLeft(timeLimitRef.current);
+    setThinkLockLeft(current.solved ? 0 : thinkLockRef.current);
     flaggedRef.current = current.solved;
     setJustFinishedQueue(false);
-  }, [current?.id, timeLimit, thinkLockSetting]);
+  }, [current?.id]);
 
   useEffect(() => {
     if (!current || solvedState || thinkLockLeft <= 0) return;
@@ -201,7 +240,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   }, [current?.id, solvedState, thinkLockLeft > 0]);
 
   useEffect(() => {
-    if (!current || solvedState || thinkLockLeft > 0) return;
+    if (!current || solvedState || thinkLockLeft > 0 || checkingEngine) return;
     const id = window.setInterval(() => {
       setSecondsLeft((prev) => {
         if (prev <= 1) return 0;
@@ -211,7 +250,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [current?.id, solvedState, thinkLockLeft > 0]);
+  }, [current?.id, solvedState, thinkLockLeft > 0, checkingEngine]);
 
   const finalizeSolve = async (failed = false, reason?: 'time' | 'strikes' | 'reveal') => {
     if (!current || flaggedRef.current) return;
@@ -226,7 +265,12 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       setFeedback({ type: 'error', text: 'Out of tries · Step through the best moves below.' });
     }
 
-    const wasLastPending = !current.solved && pending.length <= 1;
+    if (isLocalRetry) {
+      if (!failed) sfx.play('solve');
+      return;
+    }
+
+    const wasLastPending = !current.solved && allPendingCount <= 1;
 
     await db.moments.update(current.id, {
       solved: true,
@@ -244,12 +288,16 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
 
     if (failed) {
       await updateSkillDna(dnaKey, -14, false);
-      await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: false });
+      if (current.lens !== 'QUIET_IMPROVEMENT') {
+        await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: false });
+      }
     } else {
       sfx.play('solve');
       const clean = wrongAttempts === 0 && hintsUsed === 0 && secondsLeft > 0;
       await updateSkillDna(dnaKey, clean ? 22 : 8, true);
-      await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: clean });
+      if (current.lens !== 'QUIET_IMPROVEMENT') {
+        await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: clean });
+      }
     }
 
     if (wasLastPending) {
@@ -271,22 +319,51 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     const nextPending = pending.find((m) => m.id !== current?.id) ?? pending[0];
     if (nextPending) {
       setActiveMomentId(nextPending.id);
-    } else if (moments.length > 1 && currentIdx >= 0) {
-      setActiveMomentId(moments[(currentIdx + 1) % moments.length].id);
+    } else if (visibleMoments.length > 1 && currentIdx >= 0) {
+      setActiveMomentId(visibleMoments[(currentIdx + 1) % visibleMoments.length].id);
     }
   };
 
   const resetCurrent = () => {
-    if (!current || solvedState) return;
+    if (!current || solvedState || checkingEngine) return;
     sfx.play('toggle');
     setFen(current.fen);
     setActivePv(current.bestPvUci);
     setPvStep(0);
     setPliesProved(0);
     setSteelmanPliesDone(0);
-    setLastMove(undefined);
+    setSteelmanOnPv(true);
+    setLastMove(getInitialLastMove(current));
     setReplayShapes(EMPTY_SHAPES);
     setFeedback(null);
+    setSnapVersion((v) => v + 1);
+  };
+
+  const handleRetryMoment = () => {
+    if (!current) return;
+    sfx.play('toggle');
+    flaggedRef.current = false;
+    setIsLocalRetry(true);
+    setSolvedState(false);
+    setFailedOutcome(false);
+    setFen(current.fen);
+    setActivePv(current.bestPvUci);
+    setPvStep(0);
+    setPliesProved(0);
+    setSteelmanPliesDone(0);
+    setSteelmanOnPv(true);
+    setLastMove(getInitialLastMove(current));
+    setReplayShapes(EMPTY_SHAPES);
+    setDiagnosticDone(current.diagnosticTargetSquares.length === 0);
+    setDiagnosticSolvedByClick(false);
+    setConfirmedDiagSquares(EMPTY_SQUARES);
+    setDiagMessage(null);
+    setHintsUsed(0);
+    setWrongAttempts(0);
+    setFeedback(null);
+    setSecondsLeft(timeLimitRef.current);
+    setThinkLockLeft(thinkLockRef.current);
+    setSnapVersion((v) => v + 1);
   };
 
   const cardSwipe = useSwipe({
@@ -375,9 +452,14 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           sideToPlay: current.sideToPlay,
           bestPvUci: current.bestPvUci,
           steelmanPliesDone,
+          onOriginalPv: steelmanOnPv,
         });
-        if (res.outcome === 'illegal') return;
+        if (res.outcome === 'illegal') {
+          setSnapVersion((v) => v + 1);
+          return;
+        }
         if (res.outcome === 'wrong') {
+          setSnapVersion((v) => v + 1);
           await registerStrike(res.moveSan, `Drops your chances by ${res.dropPct}%.`);
           return;
         }
@@ -395,9 +477,10 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           110
         );
         setSteelmanPliesDone(res.nextSteelmanPlies);
+        setSteelmanOnPv(res.nextOnOriginalPv);
         setFeedback({
           type: 'info',
-          text: `Good (${res.move.san}) · Move ${Math.ceil(res.nextSteelmanPlies / 2)} of 3`,
+          text: `Good (${res.move.san}) · Survived ${res.userMovesSurvived} of 3`,
         });
       } finally {
         setCheckingEngine(false);
@@ -422,10 +505,15 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         pvStep,
         pliesProved,
         targetUserPlies,
+        toleranceWinPct: current.lens === 'QUIET_IMPROVEMENT' ? 7.5 : 4.5,
       });
 
-      if (res.outcome === 'illegal') return;
+      if (res.outcome === 'illegal') {
+        setSnapVersion((v) => v + 1);
+        return;
+      }
       if (res.outcome === 'wrong') {
+        setSnapVersion((v) => v + 1);
         await registerStrike(res.moveSan);
         return;
       }
@@ -473,11 +561,21 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setSelectedFailureMode(mode);
     await db.moments.update(current.id, { failureMode: mode });
     await recordFailureModeTag(prev, mode);
-    await queueMomentToFsrs(current, mode);
+    if (current.lens !== 'QUIET_IMPROVEMENT') {
+      await queueMomentToFsrs(current, mode);
+    }
     await onRefreshData();
   };
 
   const timerPct = Math.max(0, Math.min(100, (secondsLeft / timeLimit) * 100));
+  const bestFirstSan = current.bestPvUci[0] ? uciToSan(current.fen, current.bestPvUci[0]) : '';
+  const showPlayedVsBest =
+    solvedState &&
+    Boolean(current.playedMoveSan) &&
+    current.lens !== 'ROLE_REVERSAL' &&
+    current.lens !== 'STEELMAN_DUEL' &&
+    bestFirstSan &&
+    current.playedMoveSan !== bestFirstSan;
 
   return (
     <div className="space-y-4">
@@ -515,16 +613,67 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Status & Game Filters */}
+          <div className="inline-flex rounded-sm border border-[#c8a15a]/18 bg-[#120e0b] p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => {
+                sfx.play('toggle');
+                setStatusFilter('pending');
+              }}
+              className={`rounded-xs px-2 py-0.5 transition cursor-pointer ${
+                statusFilter === 'pending' && pending.length > 0
+                  ? 'bg-[#2a2018] text-[#dfbe7a]'
+                  : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+              }`}
+            >
+              Pending ({pending.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                sfx.play('toggle');
+                setStatusFilter('all');
+              }}
+              className={`rounded-xs px-2 py-0.5 transition cursor-pointer ${
+                statusFilter === 'all' || pending.length === 0
+                  ? 'bg-[#2a2018] text-[#dfbe7a]'
+                  : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+              }`}
+            >
+              All ({gameScopedMoments.length})
+            </button>
+          </div>
+
+          {games.length > 1 && onChangeGameFilter && (
+            <select
+              aria-label="Filter by game"
+              value={gameFilterId ?? ''}
+              onChange={(e) => {
+                sfx.play('toggle');
+                onChangeGameFilter(e.target.value || null);
+              }}
+              className="max-w-[160px] rounded-sm border border-[#c8a15a]/18 bg-[#16110d] px-2 py-0.5 text-[11px] text-[#d4c4ac] focus:border-[#c8a15a] focus:outline-none cursor-pointer"
+            >
+              <option value="">All games ({moments.length})</option>
+              {games.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.white} vs {g.black}
+                </option>
+              ))}
+            </select>
+          )}
+
           {/* Queue Navigator */}
-          {moments.length > 1 && (
+          {visibleMoments.length > 1 && (
             <div className="inline-flex items-center gap-1 rounded-sm border border-[#c8a15a]/18 bg-[#16110d] px-1 py-0.5">
               <button
                 type="button"
                 aria-label="Previous moment"
                 onClick={() => {
                   sfx.play('toggle');
-                  const prevIdx = (currentIdx - 1 + moments.length) % moments.length;
-                  setActiveMomentId(moments[prevIdx].id);
+                  const prevIdx = (currentIdx - 1 + visibleMoments.length) % visibleMoments.length;
+                  setActiveMomentId(visibleMoments[prevIdx].id);
                 }}
                 className="rounded-xs p-0.5 text-[#8a7a67] hover:text-[#f4ead8] cursor-pointer"
               >
@@ -539,7 +688,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                 }}
                 className="bg-transparent font-mono text-[11px] text-[#d4c4ac] focus:outline-none cursor-pointer"
               >
-                {moments.map((m, idx) => (
+                {visibleMoments.map((m, idx) => (
                   <option key={m.id} value={m.id} className="bg-[#16110d] text-[#eae0ce]">
                     {m.solved ? '✓' : '•'} #{idx + 1} · M{m.moveNumber}
                   </option>
@@ -550,8 +699,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                 aria-label="Next moment"
                 onClick={() => {
                   sfx.play('toggle');
-                  const nextIdx = (currentIdx + 1) % moments.length;
-                  setActiveMomentId(moments[nextIdx].id);
+                  const nextIdx = (currentIdx + 1) % visibleMoments.length;
+                  setActiveMomentId(visibleMoments[nextIdx].id);
                 }}
                 className="rounded-xs p-0.5 text-[#8a7a67] hover:text-[#f4ead8] cursor-pointer"
               >
@@ -646,7 +795,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             fen={fen}
             orientation={current.sideToPlay}
             mode={
-              solvedState || thinkLockLeft > 0
+              solvedState || thinkLockLeft > 0 || checkingEngine
                 ? 'viewOnly'
                 : !effectiveDiagDone
                   ? 'selectSquare'
@@ -658,6 +807,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             highlightedSquares={diagnosticSolvedByClick ? confirmedDiagSquares : EMPTY_SQUARES}
             onSquareClick={handleDiagnosticClick}
             onMove={handleUserMove}
+            boardSyncKey={snapVersion}
             sizeClass="w-full max-w-[540px]"
           />
         </div>
@@ -775,6 +925,29 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
 
             {solvedState && (
               <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {showPlayedVsBest ? (
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="rounded-xs border border-[#a6342f]/40 bg-[#a6342f]/15 px-2 py-0.5 font-mono text-[#e58982]">
+                        Played: {current.playedMoveSan}
+                      </span>
+                      <span className="rounded-xs border border-[#4c8662]/40 bg-[#4c8662]/15 px-2 py-0.5 font-mono text-[#88c29d]">
+                        Best: {bestFirstSan}
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-[#8a7a67]">Replay or drill again</span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleRetryMoment}
+                    className="flex items-center gap-1 rounded-sm border border-[#c8a15a]/25 bg-[#140f0b] px-2.5 py-1 text-[11px] font-medium text-[#dfbe7a] transition hover:border-[#c8a15a] cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Retry
+                  </button>
+                </div>
+
                 <InteractiveLinePlayer
                   baseFen={current.fen}
                   pvUci={current.bestPvUci}

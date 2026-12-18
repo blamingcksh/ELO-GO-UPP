@@ -363,5 +363,48 @@ describe('miner: 4-lens autopsy extraction', () => {
     expect(quiet).toBeDefined();
     expect(quiet!.isQuietPosition).toBe(true);
     expect(quiet!.winDropPct).toBe(0);
+    expect(quiet!.causalAnalysis?.hint1).toContain('No forced tactic');
+    expect(quiet!.opponentLastMoveUci).toBeDefined();
+  });
+
+  it('does NOT emit bogus ROLE_REVERSAL when user merely misses an opponent gift (80% -> 50%)', async () => {
+    const fens = getFensForPgn(TEST_PGN);
+    // ply 7: Black gifts +30% (White 50 -> 80%). ply 8: White misses and returns to 50%.
+    analyzeImpl = (fen) => {
+      const legal = firstLegalUci(fen);
+      if (fen === fens[8]) {
+        const bestPunish = firstLegalUci(fen, 'd2d3');
+        return {
+          bestMove: bestPunish,
+          lines: [{ multipv: 1, depth: 10, scoreCp: 240, mate: null, pv: [bestPunish], winProbStm: 80 }],
+        };
+      }
+      return {
+        bestMove: legal,
+        lines: [{ multipv: 1, depth: 10, scoreCp: 0, mate: null, pv: [legal], winProbStm: 50 }],
+      };
+    };
+
+    const moments = await mineGamesDeepAutopsy([buildGame()], undefined, 'fast');
+    expect(moments.some((m) => m.lens === 'MISSED_PUNISHMENT')).toBe(true);
+    expect(moments.some((m) => m.lens === 'ROLE_REVERSAL')).toBe(false);
+  });
+
+  it('supports custom [FEN "..."] setup PGNs without crashing', async () => {
+    const fenPgn = `[FEN "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4"]
+[SetUp "1"]
+
+4. d3 d6 5. O-O O-O 6. c3 a6 7. Bb3 Ba7 1-0`;
+    analyzeImpl = (fen) => {
+      const legal = firstLegalUci(fen);
+      return {
+        bestMove: legal,
+        lines: [{ multipv: 1, depth: 10, scoreCp: 20, mate: null, pv: [legal], winProbStm: 52 }],
+      };
+    };
+
+    const moments = await mineGamesDeepAutopsy([buildGame(fenPgn, 'w')], undefined, 'fast');
+    expect(moments.length).toBeGreaterThanOrEqual(1);
+    expect(mockGameUpdates).toEqual([{ id: 'test-game-1', patch: { analyzed: true } }]);
   });
 });

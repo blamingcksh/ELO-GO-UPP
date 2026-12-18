@@ -48,6 +48,7 @@ export async function judgeStandardPuzzleMove(params: {
   pvStep: number;
   pliesProved: number;
   targetUserPlies: number;
+  toleranceWinPct?: number;
   analyzer?: EngineAnalyzer;
 }): Promise<StandardJudgeResult> {
   const {
@@ -60,6 +61,7 @@ export async function judgeStandardPuzzleMove(params: {
     pvStep,
     pliesProved,
     targetUserPlies,
+    toleranceWinPct = 4.5,
     analyzer = stockfish,
   } = params;
 
@@ -79,15 +81,19 @@ export async function judgeStandardPuzzleMove(params: {
   let deviatedBranch = false;
 
   if (!accepted && expectedUci) {
-    const bestEval = await analyzer.analyze(fen, { depth: 9, multiPv: 1, movetime: 90 });
-    const playedEval = await analyzer.analyze(fenAfterUser, { depth: 9, multiPv: 1, movetime: 90 });
-    if (bestEval.lines[0] && playedEval.lines[0]) {
-      const wBest = winProbForColor(bestEval.lines[0], sideToPlay, sideToPlay);
-      const wPlayed = winProbForColor(playedEval.lines[0], chess.turn() as Color, sideToPlay);
-      if (wBest - wPlayed <= 4.5) {
-        accepted = true;
-        deviatedBranch = true;
+    try {
+      const bestEval = await analyzer.analyze(fen, { depth: 9, multiPv: 1, movetime: 90 });
+      const playedEval = await analyzer.analyze(fenAfterUser, { depth: 9, multiPv: 1, movetime: 90 });
+      if (bestEval.lines[0] && playedEval.lines[0]) {
+        const wBest = winProbForColor(bestEval.lines[0], sideToPlay, sideToPlay);
+        const wPlayed = winProbForColor(playedEval.lines[0], chess.turn() as Color, sideToPlay);
+        if (wBest - wPlayed <= toleranceWinPct) {
+          accepted = true;
+          deviatedBranch = true;
+        }
       }
+    } catch {
+      // Fall back strictly to expected PV check if engine analysis fails
     }
   }
 
@@ -174,6 +180,8 @@ export type SteelmanJudgeResult =
       oppMove?: Move;
       oppLastMove?: [Key, Key];
       oppInCheck?: boolean;
+      nextOnOriginalPv: boolean;
+      userMovesSurvived: number;
     }
   | {
       outcome: 'continue';
@@ -185,6 +193,8 @@ export type SteelmanJudgeResult =
       oppLastMove: [Key, Key];
       oppInCheck: boolean;
       nextSteelmanPlies: number;
+      nextOnOriginalPv: boolean;
+      userMovesSurvived: number;
     };
 
 export async function judgeSteelmanMove(params: {
@@ -195,6 +205,7 @@ export async function judgeSteelmanMove(params: {
   sideToPlay: Color;
   bestPvUci: string[];
   steelmanPliesDone: number;
+  onOriginalPv?: boolean;
   analyzer?: EngineAnalyzer;
 }): Promise<SteelmanJudgeResult> {
   const {
@@ -205,6 +216,7 @@ export async function judgeSteelmanMove(params: {
     sideToPlay,
     bestPvUci,
     steelmanPliesDone,
+    onOriginalPv = true,
     analyzer = stockfish,
   } = params;
 
@@ -229,7 +241,9 @@ export async function judgeSteelmanMove(params: {
     ? winProbForColor(afterRes.lines[0], chess.turn() as Color, sideToPlay)
     : 50;
 
-  if (winBefore - winAfter > 13 && uci !== bestPvUci[steelmanPliesDone]) {
+  const matchedOriginalPv = onOriginalPv && uci === bestPvUci[steelmanPliesDone];
+
+  if (winBefore - winAfter > 13 && !matchedOriginalPv) {
     return {
       outcome: 'wrong',
       moveSan: mv.san,
@@ -240,6 +254,7 @@ export async function judgeSteelmanMove(params: {
   const lastMove: [Key, Key] = [from as Key, to as Key];
   const inCheck = chess.inCheck();
   const nextPlies = steelmanPliesDone + 1;
+  const userMovesSurvived = Math.floor(steelmanPliesDone / 2) + 1;
 
   if (chess.isGameOver() || nextPlies >= 5) {
     return {
@@ -248,12 +263,15 @@ export async function judgeSteelmanMove(params: {
       nextFen: fenAfterUser,
       lastMove,
       inCheck,
+      nextOnOriginalPv: matchedOriginalPv,
+      userMovesSurvived,
     };
   }
 
   const replyUci = afterRes.bestMove;
   const replyMv = replyUci ? applyUciMove(chess, replyUci) : null;
   if (replyUci && replyMv) {
+    const nextOnOriginalPv = matchedOriginalPv && replyUci === bestPvUci[steelmanPliesDone + 1];
     return {
       outcome: 'continue',
       move: mv,
@@ -264,6 +282,8 @@ export async function judgeSteelmanMove(params: {
       oppLastMove: [replyUci.slice(0, 2) as Key, replyUci.slice(2, 4) as Key],
       oppInCheck: chess.inCheck(),
       nextSteelmanPlies: nextPlies + 1,
+      nextOnOriginalPv,
+      userMovesSurvived,
     };
   }
 
@@ -273,6 +293,8 @@ export async function judgeSteelmanMove(params: {
     nextFen: fenAfterUser,
     lastMove,
     inCheck,
+    nextOnOriginalPv: matchedOriginalPv,
+    userMovesSurvived,
   };
 }
 

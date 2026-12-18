@@ -47,13 +47,13 @@ export const DEFAULT_FAILURE_HISTOGRAM: Record<FailureMode, number> = {
 export const DEFAULT_SKILL_PROFILE: SkillProfileRecord = {
   id: 'primary',
   dna: {
-    blunderRadar: 820,
-    plyDepth: 850,
-    quietAttack: 780,
-    baitResistance: 800,
-    steelmanSurvival: 790,
-    isomorphicTransfer: 810,
-    prophylaxis: 770,
+    blunderRadar: 1000,
+    plyDepth: 1000,
+    quietAttack: 1000,
+    baitResistance: 1000,
+    steelmanSurvival: 1000,
+    isomorphicTransfer: 1000,
+    prophylaxis: 1000,
   },
   failureHistogram: { ...DEFAULT_FAILURE_HISTOGRAM },
   // Brutal from Day 1 — no handholding
@@ -63,6 +63,7 @@ export const DEFAULT_SKILL_PROFILE: SkillProfileRecord = {
     radarSeconds: 6,
     baitSeconds: 10,
     autopsySeconds: 35,
+    repeatSeconds: 25,
     miningMode: 'fast',
     blindLensMode: true,
     thinkLockSeconds: 0,
@@ -79,7 +80,8 @@ export async function ensureSkillProfile(): Promise<SkillProfileRecord> {
     if (
       existing.calibration.miningMode === undefined ||
       existing.calibration.blindLensMode === undefined ||
-      existing.calibration.thinkLockSeconds === undefined
+      existing.calibration.thinkLockSeconds === undefined ||
+      existing.calibration.repeatSeconds === undefined
     ) {
       const patched: SkillProfileRecord = {
         ...existing,
@@ -160,6 +162,15 @@ export async function incrementSessionsCompleted(): Promise<SkillProfileRecord> 
   };
   await db.skillProfile.put(updated);
   return updated;
+}
+
+export async function deleteGameAndMoments(gameId: string): Promise<void> {
+  await db.transaction('rw', [db.games, db.moments], async () => {
+    await Promise.all([
+      db.games.delete(gameId),
+      db.moments.where('gameId').equals(gameId).delete(),
+    ]);
+  });
 }
 
 export async function clearAllUserData(): Promise<void> {
