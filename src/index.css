@@ -2,18 +2,21 @@
 @import "chessground/assets/chessground.base.css";
 @import "chessground/assets/chessground.cburnett.css";
 
+@theme {
+  --color-vienna-bg: #120e0b;
+  --color-vienna-panel: #1b1511;
+  --color-vienna-elevated: #241c16;
+  --color-vienna-brass: #c8a15a;
+  --color-vienna-ivory: #eae0ce;
+  --color-vienna-tobacco: #9e8f7b;
+  --color-vienna-oxblood: #a6342f;
+  --color-vienna-baize: #4c8662;
+}
+
 @layer base {
   :root {
     color-scheme: dark;
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
-    --vienna-bg: #120e0b;
-    --vienna-panel: #1b1511;
-    --vienna-elevated: #241c16;
-    --vienna-brass: #c8a15a;
-    --vienna-ivory: #eae0ce;
-    --vienna-tobacco: #9e8f7b;
-    --vienna-oxblood: #a6342f;
-    --vienna-baize: #4c8662;
   }
 
   body {

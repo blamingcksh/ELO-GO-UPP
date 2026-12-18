@@ -94,10 +94,18 @@ if (!fs.existsSync(poolPath)) {
   poolCount = puzzles.length;
   console.log(`Verifying ${poolCount} lazy-loaded Lichess isomorphic puzzles...`);
   for (const row of puzzles) {
-    const [id, fen, pvStr] = row;
+    const [id, fen, pvStr, , , , preFp] = row;
     const pv = String(pvStr).split(' ').filter(Boolean);
     if (!fen || pv.length === 0) {
       console.error(`[POOL FAIL] ${id} missing FEN or PV`);
+      errors++;
+      continue;
+    }
+    if (
+      preFp !== undefined &&
+      (!preFp || !Array.isArray(preFp.r) || !Array.isArray(preFp.p) || !Array.isArray(preFp.g))
+    ) {
+      console.error(`[POOL FAIL] ${id} malformed precomputed fingerprint`);
       errors++;
       continue;
     }

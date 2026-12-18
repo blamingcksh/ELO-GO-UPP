@@ -4,10 +4,12 @@ import {
   Crosshair,
   Home,
   Layers,
+  SlidersHorizontal,
   Sparkles,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { SettingsModal } from './components/SettingsModal';
 import { UpdatePrompt } from './components/UpdatePrompt';
 import { DEFAULT_SKILL_PROFILE, db, ensureSkillProfile } from './db/database';
 import { seedCoreCorpus } from './engine/importer';
@@ -41,6 +43,7 @@ export function App() {
   const [novelties, setNovelties] = useState<NoveltyRecord[]>([]);
   const [booted, setBooted] = useState(false);
   const [soundOn, setSoundOn] = useState(() => sfx.isEnabled());
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [pendingLeak, setPendingLeak] = useState<OpeningLeakNode | null>(null);
 
@@ -66,7 +69,7 @@ export function App() {
     const unsubSfx = sfx.onEnabledChange(setSoundOn);
     const unsub = stockfish.onStateChange((st, msg) => {
       setEngineState(st);
-      if (msg) setEngineError(msg);
+      setEngineError(st === 'error' ? msg : undefined);
     });
 
     (async () => {
@@ -114,6 +117,19 @@ export function App() {
         : engineState === 'error'
           ? 'bg-[#a6342f]'
           : 'bg-[#8f7e6a] animate-pulse';
+
+  const engineLabel =
+    engineState === 'analyzing'
+      ? 'Calculating'
+      : engineState === 'error'
+        ? 'Engine Error'
+        : engineState;
+
+  const retryEngine = () => {
+    if (engineState !== 'error') return;
+    sfx.play('toggle');
+    stockfish.init().catch(() => undefined);
+  };
 
   return (
     <div className="vienna-grain min-h-screen text-[#eae0ce] lg:flex">
@@ -169,30 +185,95 @@ export function App() {
           </nav>
         </div>
 
-        <div className="flex items-center justify-between border-t border-[#c8a15a]/12 px-3 pt-4 text-xs text-[#8a7a67]">
-          <div
-            title={engineError || `Stockfish 18 WASM: ${engineState}`}
-            className="flex items-center gap-2.5"
-          >
-            <span className={`h-2 w-2 rounded-full ${dotColor}`} />
-            <span className="capitalize">
-              {engineState === 'analyzing' ? 'Calculating' : engineState}
-            </span>
-          </div>
+        <div className="flex items-center justify-between border-t border-[#c8a15a]/12 px-2 pt-4 text-xs text-[#8a7a67]">
           <button
             type="button"
-            onClick={() => sfx.toggleEnabled()}
-            title={soundOn ? 'Mute sound & haptics' : 'Enable sound & haptics'}
-            aria-label={soundOn ? 'Mute sound' : 'Unmute sound'}
-            className="rounded-sm p-1 text-[#8a7a67] transition hover:text-[#dfbe7a] cursor-pointer"
+            onClick={retryEngine}
+            disabled={engineState !== 'error'}
+            title={engineError ? `${engineError} (click to retry)` : `Stockfish 18 WASM: ${engineState}`}
+            className={`flex items-center gap-2 ${
+              engineState === 'error' ? 'text-[#e58982] hover:underline cursor-pointer' : 'cursor-default'
+            }`}
           >
-            {soundOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5 opacity-55" />}
+            <span className={`h-2 w-2 rounded-full ${dotColor}`} />
+            <span className="capitalize">{engineLabel}</span>
           </button>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                sfx.play('toggle');
+                setSettingsOpen(true);
+              }}
+              title="Settings"
+              aria-label="Open settings"
+              className="rounded-sm p-1 text-[#8a7a67] transition hover:text-[#dfbe7a] cursor-pointer"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => sfx.toggleEnabled()}
+              title={soundOn ? 'Mute sound & haptics' : 'Enable sound & haptics'}
+              aria-label={soundOn ? 'Mute sound' : 'Unmute sound'}
+              className="rounded-sm p-1 text-[#8a7a67] transition hover:text-[#dfbe7a] cursor-pointer"
+            >
+              {soundOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5 opacity-55" />}
+            </button>
+          </div>
         </div>
       </aside>
 
+      {/* Mobile Compact Header */}
+      <header className="safe-top sticky top-0 z-30 flex items-center justify-between border-b border-[#c8a15a]/15 bg-[#16110d]/95 px-4 pb-2.5 backdrop-blur-md lg:hidden">
+        <div className="flex items-center gap-2">
+          <img
+            src={`${import.meta.env.BASE_URL}icon-192.png`}
+            alt="ELO GO UPP"
+            className="h-6 w-6 rounded-sm border border-[#c8a15a]/35 object-cover"
+          />
+          <span className="font-serif text-base font-semibold tracking-wide text-[#f4ead8]">
+            ELO GO UPP
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={retryEngine}
+            disabled={engineState !== 'error'}
+            title={engineError ? `${engineError} (tap to retry)` : `Stockfish 18: ${engineState}`}
+            className="flex items-center gap-1.5 text-[11px] text-[#8a7a67]"
+          >
+            <span className={`h-2 w-2 rounded-full ${dotColor}`} />
+            <span className={`capitalize ${engineState === 'error' ? 'text-[#e58982]' : ''}`}>
+              {engineLabel}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              sfx.play('toggle');
+              setSettingsOpen(true);
+            }}
+            aria-label="Open settings"
+            className="rounded-sm p-1 text-[#8a7a67] hover:text-[#dfbe7a] cursor-pointer"
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => sfx.toggleEnabled()}
+            aria-label={soundOn ? 'Mute sound' : 'Unmute sound'}
+            className="rounded-sm p-1 text-[#8a7a67] hover:text-[#dfbe7a] cursor-pointer"
+          >
+            {soundOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4 opacity-55" />}
+          </button>
+        </div>
+      </header>
+
       {/* Main Salon Table */}
-      <main className="safe-top mx-auto w-full max-w-5xl flex-1 px-4 pb-28 md:px-8 lg:pb-8">
+      <main className="mx-auto w-full max-w-5xl flex-1 px-4 pt-4 pb-28 md:px-8 lg:pt-8 lg:pb-8">
         {!booted ? (
           <div className="flex h-[70vh] items-center justify-center">
             <div className="h-2 w-2 rounded-full bg-[#c8a15a] animate-ping" />
@@ -204,6 +285,7 @@ export function App() {
                 profile={profile}
                 games={games}
                 moments={moments}
+                noveltiesCount={novelties.length}
                 pendingMomentsCount={pendingMomentsCount}
                 dueFsrsCount={dueFsrsCount}
                 structures={structures}
@@ -218,9 +300,11 @@ export function App() {
             {tab === 'autopsy' && (
               <AutopsyArena
                 moments={moments}
+                games={games}
                 profile={profile}
                 onRefreshData={refreshData}
                 onGoToCommandDeck={() => setTab('deck')}
+                onGoToRepeat={() => setTab('fsrs')}
               />
             )}
             {tab === 'fsrs' && (
@@ -280,6 +364,14 @@ export function App() {
           );
         })}
       </nav>
+
+      <SettingsModal
+        open={settingsOpen}
+        profile={profile}
+        onClose={() => setSettingsOpen(false)}
+        onRefreshData={refreshData}
+      />
+
       {/* New Build Refresh Popup */}
       <UpdatePrompt />
     </div>

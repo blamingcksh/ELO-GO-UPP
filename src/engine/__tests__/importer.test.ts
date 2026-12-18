@@ -152,7 +152,9 @@ describe('importer: importFromLichess', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const res = await importFromLichess('myuser', { limit: 5, timeControlFilter: 'rapid_plus' });
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('perfType=rapid,classical');
+    const calledUrl = String(fetchMock.mock.calls[0]?.[0]);
+    expect(calledUrl).toContain('perfType=rapid,classical');
+    expect(calledUrl).toContain('clocks=true');
     expect(res.toMine).toHaveLength(1);
     expect(res.toMine[0].id).toBe('lichess-rapid1');
     expect(res.toMine[0].timeControl).toBe('rapid');
@@ -301,5 +303,39 @@ describe('database: parseAndValidateBackup', () => {
     expect(() => parseAndValidateBackup(JSON.stringify({ app: 'OTHER' }))).toThrow(
       /Not a valid ELO GO UPP backup/i
     );
+
+    const badCardDue = JSON.stringify({
+      app: 'ELO-GO-UPP',
+      schemaVersion: 1,
+      data: {
+        games: [],
+        moments: [],
+        fsrsCards: [
+          {
+            id: 'fsrs-bad',
+            originFen: '8/8/8/8/8/8/8/4K2k w - - 0 1',
+            card: { due: 'not-a-date' },
+          },
+        ],
+        skillProfile: [],
+        structureDepth: [],
+        novelties: [],
+      },
+    });
+    expect(() => parseAndValidateBackup(badCardDue)).toThrow(/Invalid FSRS card due date/i);
+
+    const missingFenMoment = JSON.stringify({
+      app: 'ELO-GO-UPP',
+      schemaVersion: 1,
+      data: {
+        games: [],
+        moments: [{ id: 'm-bad' }],
+        fsrsCards: [],
+        skillProfile: [],
+        structureDepth: [],
+        novelties: [],
+      },
+    });
+    expect(() => parseAndValidateBackup(missingFenMoment)).toThrow(/Invalid moment entry/i);
   });
 });

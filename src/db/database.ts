@@ -151,6 +151,44 @@ export async function updateCalibration(
   return updated;
 }
 
+export async function incrementSessionsCompleted(): Promise<SkillProfileRecord> {
+  const profile = await ensureSkillProfile();
+  const updated: SkillProfileRecord = {
+    ...profile,
+    sessionsCompleted: (profile.sessionsCompleted ?? 0) + 1,
+    lastUpdated: Date.now(),
+  };
+  await db.skillProfile.put(updated);
+  return updated;
+}
+
+export async function clearAllUserData(): Promise<void> {
+  await db.transaction(
+    'rw',
+    [
+      db.games,
+      db.moments,
+      db.fsrsCards,
+      db.corpus,
+      db.skillProfile,
+      db.structureDepth,
+      db.novelties,
+    ],
+    async () => {
+      await Promise.all([
+        db.games.clear(),
+        db.moments.clear(),
+        db.fsrsCards.clear(),
+        db.skillProfile.clear(),
+        db.structureDepth.clear(),
+        db.novelties.clear(),
+        db.corpus.filter((c) => c.source === 'user_mined').delete(),
+      ]);
+      await db.skillProfile.put({ ...DEFAULT_SKILL_PROFILE, lastUpdated: Date.now() });
+    }
+  );
+}
+
 export interface CrucibleBackupV1 {
   app: 'ELO-GO-UPP';
   schemaVersion: 1;
@@ -230,15 +268,41 @@ export function parseAndValidateBackup(rawJson: string): CrucibleBackupV1 {
     throw new Error('Backup file is missing required tables.');
   }
 
+  for (let i = 0; i < d.games.length; i++) {
+    const g = d.games[i] as Partial<GameRecord> | null;
+    if (!g || typeof g.id !== 'string' || typeof g.pgn !== 'string') {
+      throw new Error(`Invalid game entry at index ${i}.`);
+    }
+  }
+  for (let i = 0; i < d.moments.length; i++) {
+    const m = d.moments[i] as Partial<MomentRecord> | null;
+    if (!m || typeof m.id !== 'string' || typeof m.fen !== 'string') {
+      throw new Error(`Invalid moment entry at index ${i}.`);
+    }
+  }
+
   // Rehydrate ts-fsrs Date fields lost during JSON serialization
-  const hydratedCards: FsrsCardRecord[] = d.fsrsCards.map((rec) => ({
-    ...rec,
-    card: {
-      ...rec.card,
-      due: new Date(rec.card.due),
-      last_review: rec.card.last_review ? new Date(rec.card.last_review) : undefined,
-    },
-  }));
+  const hydratedCards: FsrsCardRecord[] = d.fsrsCards.map((rec, idx) => {
+    if (!rec || typeof rec.id !== 'string' || typeof rec.originFen !== 'string' || !rec.card) {
+      throw new Error(`Invalid FSRS card entry at index ${idx}.`);
+    }
+    const dueDate = new Date(rec.card.due);
+    if (Number.isNaN(dueDate.getTime())) {
+      throw new Error(`Invalid FSRS card due date at index ${idx}.`);
+    }
+    const lastReview = rec.card.last_review ? new Date(rec.card.last_review) : undefined;
+    if (lastReview && Number.isNaN(lastReview.getTime())) {
+      throw new Error(`Invalid FSRS card last_review date at index ${idx}.`);
+    }
+    return {
+      ...rec,
+      card: {
+        ...rec.card,
+        due: dueDate,
+        last_review: lastReview,
+      },
+    };
+  });
 
   return {
     app: 'ELO-GO-UPP',
@@ -280,6 +344,7 @@ export async function importDatabaseBackup(rawJson: string): Promise<RestoreSumm
         db.skillProfile.clear(),
         db.structureDepth.clear(),
         db.novelties.clear(),
+        db.corpus.filter((c) => c.source === 'user_mined').delete(),
       ]);
 
       if (games.length > 0) await db.games.bulkPut(games);

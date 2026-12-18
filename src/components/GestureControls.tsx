@@ -191,12 +191,19 @@ interface SwipeNextPillProps {
   disabled?: boolean;
 }
 
+function isTouchPrimaryDevice(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(pointer: coarse)').matches;
+}
+
 export const SwipeNextPill: React.FC<SwipeNextPillProps> = ({
-  label = 'Swipe left for next',
+  label,
   onNext,
   disabled = false,
 }) => {
   const swipedRef = useRef(false);
+  const touchPrimary = isTouchPrimaryDevice();
+  const displayLabel = label ?? (touchPrimary ? 'Swipe left for next' : 'Next');
 
   const triggerNext = () => {
     if (disabled) return;
@@ -236,13 +243,14 @@ export const SwipeNextPill: React.FC<SwipeNextPillProps> = ({
           triggerNext();
         }
       }}
-      className={`swipe-surface flex h-10 w-full items-center justify-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#1e1712] text-xs tracking-wide text-[#d4c4ac] transition hover:border-[#c8a15a]/50 hover:text-[#f5ecdc] focus:border-[#c8a15a]/60 focus:outline-none ${
+      className={`swipe-surface flex h-10 w-full items-center justify-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#1e1712] text-xs font-medium tracking-wide text-[#d4c4ac] transition hover:border-[#c8a15a]/50 hover:text-[#f5ecdc] focus:border-[#c8a15a]/60 focus:outline-none ${
         disabled ? 'opacity-35 pointer-events-none' : 'cursor-pointer active:cursor-grabbing'
       }`}
       style={{ transform: dragX < 0 ? `translateX(${dragX * 0.35}px)` : undefined }}
     >
-      <ChevronLeft className="h-3.5 w-3.5 text-[#c8a15a]" />
-      <span>{label}</span>
+      {touchPrimary && <ChevronLeft className="h-3.5 w-3.5 text-[#c8a15a]" />}
+      <span>{displayLabel}</span>
+      {!touchPrimary && <ChevronRight className="h-3.5 w-3.5 text-[#c8a15a]" />}
     </div>
   );
 };

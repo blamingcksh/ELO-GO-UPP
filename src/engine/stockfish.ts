@@ -19,6 +19,21 @@ export interface AnalysisResult {
 export type EngineState = 'idle' | 'booting' | 'ready' | 'analyzing' | 'error';
 
 /**
+ * Builds the UCI `go` command honoring both depth and movetime budgets when set.
+ */
+export function buildGoCommand(opts: { depth?: number; movetime?: number }): string {
+  const hasDepth = typeof opts.depth === 'number' && opts.depth > 0;
+  const hasMovetime = typeof opts.movetime === 'number' && opts.movetime > 0;
+  if (hasDepth && hasMovetime) {
+    return `go depth ${opts.depth} movetime ${opts.movetime}`;
+  }
+  if (hasMovetime) {
+    return `go movetime ${opts.movetime}`;
+  }
+  return `go depth ${hasDepth ? opts.depth : 12}`;
+}
+
+/**
  * Standard Lichess logistic Win% curve from centipawns (STM POV).
  */
 export function cpToWinProb(cp: number): number {
@@ -203,14 +218,42 @@ class StockfishEngine {
     return run;
   }
 
+  private resetWorker(errorMsg?: string): void {
+    if (this.worker) {
+      try {
+        this.worker.terminate();
+      } catch {
+        // ignore termination errors
+      }
+    }
+    this.worker = null;
+    this.initPromise = null;
+    this.activeHandler = null;
+    if (errorMsg) {
+      this.setState('error', errorMsg);
+    } else {
+      this.setState('idle');
+    }
+  }
+
   async setChess960(enabled: boolean): Promise<void> {
     await this.init();
     return this.enqueue(
       () =>
         new Promise<void>((resolve) => {
           if (!this.worker) return resolve();
+          let settled = false;
+          const timer = window.setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              this.activeHandler = null;
+              resolve();
+            }
+          }, 5000);
           this.activeHandler = (line) => {
-            if (line === 'readyok') {
+            if (line === 'readyok' && !settled) {
+              settled = true;
+              window.clearTimeout(timer);
               this.activeHandler = null;
               resolve();
             }
@@ -223,16 +266,24 @@ class StockfishEngine {
 
   async analyze(
     fen: string,
-    opts: { depth?: number; multiPv?: number; movetime?: number; is960?: boolean } = {}
+    opts: { depth?: number; multiPv?: number; movetime?: number; is960?: boolean; signal?: AbortSignal } = {}
   ): Promise<AnalysisResult> {
+    if (opts.signal?.aborted) {
+      throw new DOMException('Analysis aborted', 'AbortError');
+    }
     await this.init();
     const depth = opts.depth ?? 12;
     const multiPv = opts.multiPv ?? 1;
     const movetime = opts.movetime;
+    const signal = opts.signal;
 
     return this.enqueue(
       () =>
         new Promise<AnalysisResult>((resolve, reject) => {
+          if (signal?.aborted) {
+            reject(new DOMException('Analysis aborted', 'AbortError'));
+            return;
+          }
           const worker = this.worker;
           if (!worker) {
             reject(new Error('Stockfish worker unavailable'));
@@ -242,12 +293,61 @@ class StockfishEngine {
           this.setState('analyzing');
           const linesByPv = new Map<number, EngineLine>();
           let settled = false;
+          let aborted = false;
 
+          const cleanup = () => {
+            window.clearTimeout(safetyTimer);
+            window.clearTimeout(hardTimer);
+            if (abortFallbackTimer !== null) window.clearTimeout(abortFallbackTimer);
+            if (signal && onAbort) {
+              signal.removeEventListener('abort', onAbort);
+            }
+          };
+
+          let abortFallbackTimer: number | null = null;
+
+          const onAbort = () => {
+            if (settled || aborted) return;
+            aborted = true;
+            try {
+              worker.postMessage('stop');
+            } catch {
+              // ignore
+            }
+            abortFallbackTimer = window.setTimeout(() => {
+              if (!settled) {
+                settled = true;
+                cleanup();
+                this.resetWorker();
+                reject(new DOMException('Analysis aborted', 'AbortError'));
+              }
+            }, 600);
+          };
+
+          if (signal) {
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+
+          const safetyMs = (movetime ?? 8000) + 4000;
           const safetyTimer = window.setTimeout(() => {
             if (!settled) {
-              worker.postMessage('stop');
+              try {
+                worker.postMessage('stop');
+              } catch {
+                // ignore
+              }
             }
-          }, (movetime ?? 8000) + 4000);
+          }, safetyMs);
+
+          const hardTimer = window.setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              cleanup();
+              const errMsg = 'Stockfish worker stopped responding';
+              this.resetWorker(errMsg);
+              reject(new Error(errMsg));
+            }
+          }, safetyMs + 3000);
 
           this.activeHandler = (raw) => {
             if (raw.startsWith('info ')) {
@@ -259,10 +359,15 @@ class StockfishEngine {
                 }
               }
             } else if (raw.startsWith('bestmove ')) {
+              if (settled) return;
               settled = true;
-              window.clearTimeout(safetyTimer);
+              cleanup();
               this.activeHandler = null;
               this.setState('ready');
+              if (aborted || signal?.aborted) {
+                reject(new DOMException('Analysis aborted', 'AbortError'));
+                return;
+              }
               const parts = raw.trim().split(/\s+/);
               const bestMove = parts[1] && parts[1] !== '(none)' ? parts[1] : '';
               const lines = Array.from(linesByPv.values()).sort((a, b) => a.multipv - b.multipv);
@@ -275,11 +380,7 @@ class StockfishEngine {
           }
           worker.postMessage(`setoption name MultiPV value ${multiPv}`);
           worker.postMessage(`position fen ${fen}`);
-          if (movetime) {
-            worker.postMessage(`go movetime ${movetime}`);
-          } else {
-            worker.postMessage(`go depth ${depth}`);
-          }
+          worker.postMessage(buildGoCommand({ depth, movetime }));
         })
     );
   }

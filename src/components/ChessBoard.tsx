@@ -20,6 +20,21 @@ export interface ChessBoardProps {
   sizeClass?: string;
 }
 
+const EMPTY_SHAPES: DrawShape[] = [];
+const EMPTY_SQUARES: string[] = [];
+
+const PROMO_PIECES: Array<{
+  type: 'q' | 'r' | 'b' | 'n';
+  label: string;
+  whiteGlyph: string;
+  blackGlyph: string;
+}> = [
+  { type: 'q', label: 'Queen', whiteGlyph: '♕', blackGlyph: '♛' },
+  { type: 'r', label: 'Rook', whiteGlyph: '♖', blackGlyph: '♜' },
+  { type: 'b', label: 'Bishop', whiteGlyph: '♗', blackGlyph: '♝' },
+  { type: 'n', label: 'Knight', whiteGlyph: '♘', blackGlyph: '♞' },
+];
+
 function computeDests(fen: string): Map<Key, Key[]> {
   const dests = new Map<Key, Key[]>();
   try {
@@ -43,8 +58,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   mode = 'play',
   interactiveColor,
   lastMove,
-  shapes = [],
-  highlightedSquares = [],
+  shapes = EMPTY_SHAPES,
+  highlightedSquares = EMPTY_SQUARES,
   fogMode = 'none',
   onMove,
   onSquareClick,
@@ -56,16 +71,26 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   const [pendingPromo, setPendingPromo] = useState<{ from: string; to: string; color: Color } | null>(null);
 
-  // Keep latest callbacks in refs so chessground listeners never go stale
+  // Keep latest callbacks & values in refs so chessground listeners and memoized effects never go stale
   const onMoveRef = useRef(onMove);
   const onSquareClickRef = useRef(onSquareClick);
   const modeRef = useRef(mode);
   const fenRef = useRef(fen);
+  const lastMoveRef = useRef(lastMove);
+  const shapesRef = useRef(shapes);
+  const highlightedRef = useRef(highlightedSquares);
 
   onMoveRef.current = onMove;
   onSquareClickRef.current = onSquareClick;
   modeRef.current = mode;
   fenRef.current = fen;
+  lastMoveRef.current = lastMove;
+  shapesRef.current = shapes;
+  highlightedRef.current = highlightedSquares;
+
+  const lastMoveKey = lastMove ? `${lastMove[0]}-${lastMove[1]}` : '';
+  const shapesKey = shapes.map((s) => `${s.orig}>${s.dest ?? ''}:${s.brush ?? ''}`).join('|');
+  const highlightKey = highlightedSquares.join(',');
 
   useEffect(() => {
     if (!boardRef.current) return;
@@ -100,12 +125,29 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     setPendingPromo(null);
   }, [fen, mode]);
 
+  const cancelPromotion = () => {
+    setPendingPromo(null);
+    apiRef.current?.set({ fen: fenRef.current, lastMove: lastMoveRef.current });
+  };
+
+  useEffect(() => {
+    if (!pendingPromo) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        cancelPromotion();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingPromo]);
+
   useEffect(() => {
     const api = apiRef.current;
     if (!api) return;
 
     let turn: 'white' | 'black' = 'white';
-    let inCheck: boolean = false;
+    let inCheck = false;
     try {
       const c = new Chess(fen);
       turn = c.turn() === 'w' ? 'white' : 'black';
@@ -125,11 +167,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
               ? 'black'
               : turn;
 
-    const highlightShapes: DrawShape[] = highlightedSquares.map((sq) => ({
-      orig: sq as Key,
-      brush: 'green',
-    }));
-
     if (mode !== 'play') {
       api.cancelMove();
       api.selectSquare(null);
@@ -140,7 +177,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       orientation: orientation === 'w' ? 'white' : 'black',
       turnColor: turn,
       check: inCheck,
-      lastMove,
+      lastMove: lastMoveRef.current,
       viewOnly: false,
       draggable: {
         enabled: mode === 'play',
@@ -177,13 +214,18 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
           }
         },
       },
-      drawable: {
-        enabled: false,
-        visible: true,
-        autoShapes: [...shapes, ...highlightShapes],
-      },
     });
-  }, [fen, orientation, mode, interactiveColor, lastMove, shapes, highlightedSquares]);
+  }, [fen, orientation, mode, interactiveColor, lastMoveKey]);
+
+  useEffect(() => {
+    const api = apiRef.current;
+    if (!api) return;
+    const highlightShapes: DrawShape[] = highlightedRef.current.map((sq) => ({
+      orig: sq as Key,
+      brush: 'green',
+    }));
+    api.setAutoShapes([...shapesRef.current, ...highlightShapes]);
+  }, [shapesKey, highlightKey]);
 
   const fogClass =
     fogMode === 'blind' ? 'fog-blind' : fogMode === 'ghost' ? 'fog-ghost' : '';
@@ -208,22 +250,40 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       )}
 
       {pendingPromo && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#120e0b]/80 backdrop-blur-xs">
-          <div className="flex gap-2 rounded border border-[#c8a15a]/35 bg-[#1b1511] p-3 shadow-2xl">
-            {(['q', 'r', 'b', 'n'] as const).map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => {
-                  const { from, to } = pendingPromo;
-                  setPendingPromo(null);
-                  onMove?.(from, to, p);
-                }}
-                className="flex h-12 w-12 items-center justify-center rounded-sm border border-[#c8a15a]/20 bg-[#241c16] font-serif text-xl font-bold uppercase text-[#eae0ce] transition hover:border-[#c8a15a] hover:bg-[#c8a15a]/15 hover:text-[#dfbe7a] cursor-pointer"
-              >
-                {p}
-              </button>
-            ))}
+        <div
+          role="dialog"
+          aria-label="Choose promotion piece"
+          className="absolute inset-0 z-30 flex items-center justify-center bg-[#120e0b]/80 backdrop-blur-xs"
+        >
+          <div className="flex flex-col items-center gap-3 rounded-sm border border-[#c8a15a]/35 bg-[#1b1511] p-4 shadow-2xl">
+            <div className="text-[11px] font-medium tracking-wide text-[#9e8f7b]">
+              Promote pawn to
+            </div>
+            <div className="flex gap-2">
+              {PROMO_PIECES.map((p) => (
+                <button
+                  key={p.type}
+                  type="button"
+                  aria-label={`Promote to ${p.label}`}
+                  title={p.label}
+                  onClick={() => {
+                    const { from, to } = pendingPromo;
+                    setPendingPromo(null);
+                    onMove?.(from, to, p.type);
+                  }}
+                  className="flex h-12 w-12 items-center justify-center rounded-sm border border-[#c8a15a]/25 bg-[#241c16] text-2xl text-[#f4ead8] transition hover:border-[#c8a15a] hover:bg-[#c8a15a]/15 hover:text-[#dfbe7a] cursor-pointer"
+                >
+                  {pendingPromo.color === 'w' ? p.whiteGlyph : p.blackGlyph}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={cancelPromotion}
+              className="rounded-xs px-3 py-1 text-[11px] text-[#9e8f7b] transition hover:text-[#f4ead8] cursor-pointer"
+            >
+              Cancel
+            </button>
           </div>
         </div>
       )}

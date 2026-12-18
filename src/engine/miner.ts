@@ -43,21 +43,21 @@ export const MINING_PRESETS: Record<
 > = {
   fast: {
     label: 'Fast',
-    scanDepth: 8,
-    scanMovetime: 75,
-    refineDepth: 11,
-    refineMovetime: 130,
-    steelmanDepth: 11,
-    steelmanMovetime: 130,
+    scanDepth: 10,
+    scanMovetime: 140,
+    refineDepth: 12,
+    refineMovetime: 260,
+    steelmanDepth: 12,
+    steelmanMovetime: 240,
   },
   deep: {
     label: 'Deep',
-    scanDepth: 12,
-    scanMovetime: 220,
+    scanDepth: 13,
+    scanMovetime: 420,
     refineDepth: 16,
-    refineMovetime: 460,
+    refineMovetime: 850,
     steelmanDepth: 14,
-    steelmanMovetime: 320,
+    steelmanMovetime: 600,
   },
 };
 
@@ -109,8 +109,12 @@ function buildDiagnostic(fen: string): { prompt: string; squares: Square[] } {
 export async function mineGamesDeepAutopsy(
   games: GameRecord[],
   onProgress?: (p: MineProgress) => void,
-  mode: MiningMode = 'fast'
+  mode: MiningMode = 'fast',
+  signal?: AbortSignal
 ): Promise<MomentRecord[]> {
+  if (signal?.aborted) {
+    throw new DOMException('Scan cancelled', 'AbortError');
+  }
   await stockfish.init();
   await stockfish.setChess960(false);
   const preset = MINING_PRESETS[mode];
@@ -118,6 +122,9 @@ export async function mineGamesDeepAutopsy(
   const allExtracted: MomentRecord[] = [];
 
   for (let gIdx = 0; gIdx < games.length; gIdx++) {
+    if (signal?.aborted) {
+      throw new DOMException('Scan cancelled', 'AbortError');
+    }
     const game = games[gIdx];
     const chess = new Chess();
     chess.loadPgn(game.pgn);
@@ -141,12 +148,16 @@ export async function mineGamesDeepAutopsy(
     const evalCache = new Map<number, AnalysisResult>();
 
     const getEval = async (plyIdx: number): Promise<AnalysisResult> => {
+      if (signal?.aborted) {
+        throw new DOMException('Scan cancelled', 'AbortError');
+      }
       const cached = evalCache.get(plyIdx);
       if (cached) return cached;
       const res = await stockfish.analyze(fens[plyIdx], {
         depth: preset.scanDepth,
         multiPv: 1,
         movetime: preset.scanMovetime,
+        signal,
       });
       evalCache.set(plyIdx, res);
       return res;
@@ -176,6 +187,9 @@ export async function mineGamesDeepAutopsy(
     } | null = null;
 
     for (let ply = startPly; ply < history.length; ply++) {
+      if (signal?.aborted) {
+        throw new DOMException('Scan cancelled', 'AbortError');
+      }
       onProgress?.({
         gameIndex: gIdx + 1,
         totalGames: games.length,
@@ -208,6 +222,7 @@ export async function mineGamesDeepAutopsy(
             depth: preset.refineDepth,
             multiPv: 1,
             movetime: preset.refineMovetime,
+            signal,
           });
           const pv = deep.lines[0]?.pv.slice(0, 5) ?? afterEval.lines[0].pv.slice(0, 5);
           if (pv.length > 0) {
@@ -249,6 +264,7 @@ export async function mineGamesDeepAutopsy(
               depth: preset.refineDepth,
               multiPv: 1,
               movetime: preset.refineMovetime,
+              signal,
             });
             const pv = deep.lines[0]?.pv.slice(0, 5) ?? beforeEval.lines[0].pv.slice(0, 5);
             if (pv.length > 0 && pv[0] !== playedUci) {
@@ -349,15 +365,17 @@ export async function mineGamesDeepAutopsy(
               depth: preset.refineDepth,
               multiPv: 1,
               movetime: preset.refineMovetime,
+              signal,
             });
             const pv = deep.lines[0]?.pv.slice(0, 5) ?? afterEval.lines[0].pv.slice(0, 5);
             if (pv.length > 0 && pv[0] !== userNextUci) {
+              const userMoveNumber = Math.floor((ply + 1) / 2) + 1;
               const causal = analyzeCausalDiff(fenAfter, userNextUci, pv);
               const diag = buildDiagnostic(fenAfter);
               gameMoments.push({
                 id: `${game.id}-mp-${ply}`,
                 gameId: game.id,
-                moveNumber,
+                moveNumber: userMoveNumber,
                 fen: fenAfter,
                 lens: 'MISSED_PUNISHMENT',
                 sideToPlay: game.userColor,
@@ -388,19 +406,21 @@ export async function mineGamesDeepAutopsy(
                 depth: preset.steelmanDepth,
                 multiPv: 1,
                 movetime: preset.steelmanMovetime,
+                signal,
               });
               const pv = deep.lines[0]?.pv.slice(0, 6) ?? [];
               if (pv.length > 0) {
+                const userReplyMoveNumber = Math.floor((ply + 1) / 2) + 1;
                 const causal = analyzeCausalDiff(steelFen, null, pv);
                 const diag = buildDiagnostic(steelFen);
                 gameMoments.push({
                   id: `${game.id}-sm-${ply}`,
                   gameId: game.id,
-                  moveNumber,
+                  moveNumber: userReplyMoveNumber,
                   fen: steelFen,
                   lens: 'STEELMAN_DUEL',
                   sideToPlay: game.userColor,
-                  userPlayedUci: playedUci,
+                  userPlayedUci: '',
                   bestPvUci: pv,
                   steelmanReplyUci: beforeEval.bestMove,
                   winDropPct: Math.round(oppGift),
@@ -455,14 +475,35 @@ export async function mineGamesDeepAutopsy(
       selected.push(quietCandidate.moment);
     }
 
-    // Clear stale moments from previous scans of this game so re-scanning never duplicates them
+    // Preserve solved/attempts/failureMode from previous scan before replacing moments for this game
+    const prevById = new Map<string, MomentRecord>();
+    const prevByFallback = new Map<string, MomentRecord>();
     if (typeof db.moments.where === 'function') {
-      await db.moments.where('gameId').equals(game.id).delete();
+      const query = db.moments.where('gameId').equals(game.id);
+      if (typeof query.toArray === 'function') {
+        const prevList = await query.toArray();
+        for (const prev of prevList) {
+          prevById.set(prev.id, prev);
+          prevByFallback.set(`${prev.lens}|${prev.moveNumber}|${prev.fen}`, prev);
+        }
+      }
+      await query.delete();
     }
 
     for (const m of selected) {
-      await db.moments.put(m);
-      allExtracted.push(m);
+      const prev =
+        prevById.get(m.id) ?? prevByFallback.get(`${m.lens}|${m.moveNumber}|${m.fen}`);
+      const merged: MomentRecord = prev
+        ? {
+            ...m,
+            solved: prev.solved,
+            attempts: prev.attempts,
+            due: prev.due,
+            ...(prev.failureMode ? { failureMode: prev.failureMode } : {}),
+          }
+        : m;
+      await db.moments.put(merged);
+      allExtracted.push(merged);
     }
 
     await db.games.update(game.id, { analyzed: true });

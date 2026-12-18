@@ -200,12 +200,24 @@ export function classifyStructureLabel(fen: string): string {
     const p = chess.get(sq);
     return p?.type === 'p' && p.color === color;
   };
-  if (hasPawn('e4', 'w') && hasPawn('c5', 'b')) return 'Open/Asymmetric e4-c5 Tension';
-  if (hasPawn('d4', 'w') && hasPawn('d5', 'b') && hasPawn('c4', 'w')) return 'Queen-Side Center Clash';
-  if (hasPawn('e4', 'w') && hasPawn('e5', 'b')) return 'Classical Double-King Center';
-  if (hasPawn('d4', 'w') && hasPawn('f5', 'b')) return 'Flank Counter-Thrust';
-  if (hasPawn('e4', 'w') && hasPawn('e6', 'b')) return 'French/Locked Pawn Chain';
-  return 'Dynamic Pawn Skeleton';
+  let totalPawns = 0;
+  for (const sq of ALL_SQUARES) {
+    if (chess.get(sq)?.type === 'p') totalPawns++;
+  }
+  if (totalPawns <= 8) return 'Sparse Endgame Structure';
+  if (hasPawn('e4', 'w') && hasPawn('c5', 'b')) return 'Sicilian e4-c5 Tension';
+  if (hasPawn('e4', 'w') && hasPawn('e6', 'b')) return 'French Pawn Chain';
+  if ((hasPawn('e4', 'w') && hasPawn('c6', 'b')) || (hasPawn('d4', 'w') && hasPawn('c6', 'b') && hasPawn('d5', 'b'))) {
+    return 'Caro-Kann / Slav Solid Center';
+  }
+  if (hasPawn('d4', 'w') && hasPawn('d5', 'b') && hasPawn('c4', 'w')) return "Queen's Gambit Center";
+  if (hasPawn('d4', 'w') && hasPawn('d5', 'b') && hasPawn('c6', 'b')) return 'Slav Triangle Structure';
+  if (hasPawn('e4', 'w') && hasPawn('e5', 'b')) return 'Classical e4-e5 Center';
+  if (hasPawn('d4', 'w') && hasPawn('f5', 'b')) return 'Dutch Flank Counter';
+  if ((hasPawn('d4', 'w') || hasPawn('e4', 'w')) && hasPawn('g6', 'b')) return "King's Indian / Modern Fianchetto";
+  if (hasPawn('c4', 'w') && (hasPawn('e5', 'b') || hasPawn('c5', 'b'))) return 'English Flank Structure';
+  if (hasPawn('d4', 'w') && hasPawn('e3', 'w') && hasPawn('c3', 'w')) return 'London / Colle Pyramid';
+  return 'Asymmetric Middlegame';
 }
 
 export function computeBoardPhysics(fen: string, forColor: Color): BoardPhysics {
@@ -270,6 +282,29 @@ export function computeBoardPhysics(fen: string, forColor: Color): BoardPhysics 
     openKingFiles,
     pawnStructureHash: computePawnStructureHash(fen),
   };
+}
+
+function rayScan(
+  chess: Chess,
+  origin: Square,
+  df: number,
+  dr: number
+): Array<{ sq: Square; type: PieceSymbol; color: Color }> {
+  const f0 = FILES.indexOf(origin[0] as (typeof FILES)[number]);
+  const r0 = RANKS.indexOf(origin[1] as (typeof RANKS)[number]);
+  const hits: Array<{ sq: Square; type: PieceSymbol; color: Color }> = [];
+  for (let step = 1; step < 8; step++) {
+    const nf = f0 + df * step;
+    const nr = r0 + dr * step;
+    if (nf < 0 || nf > 7 || nr < 0 || nr > 7) break;
+    const sq = `${FILES[nf]}${RANKS[nr]}` as Square;
+    const piece = chess.get(sq);
+    if (piece) {
+      hits.push({ sq, type: piece.type, color: piece.color });
+      if (hits.length >= 2) break;
+    }
+  }
+  return hits;
 }
 
 export function classifyMotifs(fen: string, pvUci: string[]): Motif[] {
@@ -373,29 +408,53 @@ export function classifyMotifs(fen: string, pvUci: string[]): Motif[] {
     }
   }
 
-  // Pin / skewer check along sliding lines
-  const sim = new Chess(fen);
-  const pinnedBefore = ALL_SQUARES.filter((sq) => {
-    const p = sim.get(sq);
-    return p && p.color === enemy && p.type !== 'k' && p.type !== 'p';
-  });
+  // Pin / skewer check along true slider rays from the moved piece
   if (movedPiece && (movedPiece.type === 'b' || movedPiece.type === 'r' || movedPiece.type === 'q')) {
-    if (afterFirst.isCheck() && pvUci.length >= 2) {
-      // Skewer check: if enemy king moves, high value piece behind falls
-      motifs.add('skewer');
-    } else if (pinnedBefore.length > 0 && afterFirst.attackers(firstMove.to, mover).length >= 0) {
-      // Check if moved piece attacks a valuable enemy piece that shields king/queen
-      const enemyK = afterFirst.findPiece({ type: 'k', color: enemy })[0];
-      if (enemyK) {
-        const rawDf = enemyK.charCodeAt(0) - firstMove.to.charCodeAt(0);
-        const rawDr = enemyK.charCodeAt(1) - firstMove.to.charCodeAt(1);
-        const onRay =
-          (movedPiece.type === 'b' && Math.abs(rawDf) === Math.abs(rawDr)) ||
-          (movedPiece.type === 'r' && (rawDf === 0 || rawDr === 0)) ||
-          (movedPiece.type === 'q' && (rawDf === 0 || rawDr === 0 || Math.abs(rawDf) === Math.abs(rawDr)));
-        if (onRay) {
-          motifs.add('pin');
-        }
+    const diagDirs: Array<[number, number]> = [
+      [1, 1],
+      [1, -1],
+      [-1, 1],
+      [-1, -1],
+    ];
+    const orthoDirs: Array<[number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    const dirs =
+      movedPiece.type === 'b'
+        ? diagDirs
+        : movedPiece.type === 'r'
+          ? orthoDirs
+          : [...diagDirs, ...orthoDirs];
+
+    for (const [df, dr] of dirs) {
+      const hits = rayScan(afterFirst, firstMove.to, df, dr);
+      if (hits.length < 2) continue;
+      const [firstHit, secondHit] = hits;
+      if (firstHit.color !== enemy || secondHit.color !== enemy) continue;
+
+      // Pin: front piece is non-king, back piece is king or strictly higher-value major piece
+      if (
+        firstHit.type !== 'k' &&
+        (secondHit.type === 'k' ||
+          (PIECE_VALUES[secondHit.type] > PIECE_VALUES[firstHit.type] && PIECE_VALUES[secondHit.type] >= 5))
+      ) {
+        motifs.add('pin');
+      }
+
+      // Skewer: front piece is king or heavy piece (Q/R), back piece is non-king target behind it
+      const frontIsKing = firstHit.type === 'k';
+      const frontIsHeavy = PIECE_VALUES[firstHit.type] >= 5;
+      const backIsValidTarget =
+        secondHit.type !== 'k' &&
+        (PIECE_VALUES[secondHit.type] >= 3 || afterFirst.attackers(secondHit.sq, enemy).length === 0);
+      if (
+        (frontIsKing || (frontIsHeavy && PIECE_VALUES[firstHit.type] > PIECE_VALUES[secondHit.type])) &&
+        backIsValidTarget
+      ) {
+        motifs.add('skewer');
       }
     }
   }

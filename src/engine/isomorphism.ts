@@ -8,7 +8,7 @@ function squareCoords(sq: string): [number, number] {
   return [FILES.indexOf(sq[0]), parseInt(sq[1], 10) - 1];
 }
 
-function getOccupiedPieceSquares(fen: string): string[] {
+export function getOccupiedPieceSquares(fen: string): string[] {
   const placement = fen.split(' ')[0];
   if (!placement) return [];
   const rows = placement.split('/');

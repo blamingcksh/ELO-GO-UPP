@@ -1,32 +1,53 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
-import { Crosshair, Eye, EyeOff, Lightbulb, Lock, Unlock } from 'lucide-react';
+import {
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Crosshair,
+  Eye,
+  EyeOff,
+  Lightbulb,
+  Lock,
+  RotateCcw,
+  Unlock,
+} from 'lucide-react';
 import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
 import { ChessBoard } from '../components/ChessBoard';
 import { HoldButton, SwipeNextPill } from '../components/GestureControls';
 import { InteractiveLinePlayer } from '../components/InteractiveLinePlayer';
-import { db, recordFailureModeTag, updateCalibration, updateSkillDna } from '../db/database';
+import {
+  db,
+  incrementSessionsCompleted,
+  recordFailureModeTag,
+  updateCalibration,
+  updateSkillDna,
+} from '../db/database';
 import { queueMomentToFsrs } from '../engine/fsrsManager';
-import { applyUciMove, moveToUci } from '../engine/physics';
+import { judgeStandardPuzzleMove, judgeSteelmanMove } from '../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
-import { stockfish, winProbForColor } from '../engine/stockfish';
 import { useSwipe } from '../hooks/useGestures';
 import type {
   AutopsyLens,
   FailureMode,
+  GameRecord,
   MomentRecord,
   SkillProfileRecord,
 } from '../types';
 
 interface AutopsyArenaProps {
   moments: MomentRecord[];
+  games: GameRecord[];
   profile: SkillProfileRecord;
   onRefreshData: () => Promise<void>;
   onGoToCommandDeck: () => void;
+  onGoToRepeat: () => void;
 }
 
 const MAX_STRIKES = 2;
+const EMPTY_SHAPES: DrawShape[] = [];
+const EMPTY_SQUARES: string[] = [];
 
 const FAILURE_MODE_LABELS: Array<{ key: FailureMode; label: string }> = [
   { key: 'Tunnel Vision', label: 'Missed Threat' },
@@ -66,7 +87,6 @@ const LENS_PILL: Record<AutopsyLens, { label: string; tone: string; isOppMistake
 };
 
 function plainSummary(m: MomentRecord): string {
-  // Clean up any legacy jargon stored in older IndexedDB rows
   return m.causalSummary
     .replace(/Steelman mode replaced it with Stockfish's sharpest test/gi, 'What if they played')
     .replace(/Hold\/counterattack for 6 plies\.?/gi, 'Survive 3 moves.')
@@ -76,9 +96,11 @@ function plainSummary(m: MomentRecord): string {
 
 export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   moments,
+  games,
   profile,
   onRefreshData,
   onGoToCommandDeck,
+  onGoToRepeat,
 }) => {
   const pending = useMemo(() => moments.filter((m) => !m.solved), [moments]);
   const [activeMomentId, setActiveMomentId] = useState<string | null>(
@@ -96,16 +118,25 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     [moments, activeMomentId, pending]
   );
 
+  const gamesById = useMemo(() => {
+    const map = new Map<string, GameRecord>();
+    for (const g of games) map.set(g.id, g);
+    return map;
+  }, [games]);
+
+  const currentGame = current ? gamesById.get(current.gameId) : undefined;
+  const currentIdx = current ? moments.findIndex((m) => m.id === current.id) : -1;
+
   const [fen, setFen] = useState<string>(current?.fen ?? new Chess().fen());
   const [lastMove, setLastMove] = useState<[Key, Key] | undefined>(undefined);
-  const [replayShapes, setReplayShapes] = useState<DrawShape[]>([]);
+  const [replayShapes, setReplayShapes] = useState<DrawShape[]>(EMPTY_SHAPES);
   const [activePv, setActivePv] = useState<string[]>(current?.bestPvUci ?? []);
   const [pvStep, setPvStep] = useState(0);
   const [pliesProved, setPliesProved] = useState(0);
   const [steelmanPliesDone, setSteelmanPliesDone] = useState(0);
   const [diagnosticDone, setDiagnosticDone] = useState(false);
   const [diagnosticSolvedByClick, setDiagnosticSolvedByClick] = useState(false);
-  const [confirmedDiagSquares, setConfirmedDiagSquares] = useState<string[]>([]);
+  const [confirmedDiagSquares, setConfirmedDiagSquares] = useState<string[]>(EMPTY_SQUARES);
   const [diagMessage, setDiagMessage] = useState<string | null>(null);
 
   const [hintsUsed, setHintsUsed] = useState(0);
@@ -115,6 +146,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   const [solvedState, setSolvedState] = useState(false);
   const [failedOutcome, setFailedOutcome] = useState(false);
   const [selectedFailureMode, setSelectedFailureMode] = useState<FailureMode | undefined>(undefined);
+  const [justFinishedQueue, setJustFinishedQueue] = useState(false);
 
   const blindLensMode = profile.calibration.blindLensMode ?? true;
   const thinkLockSetting = profile.calibration.thinkLockSeconds ?? 0;
@@ -125,19 +157,28 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     current?.solved ? 0 : thinkLockSetting
   );
   const flaggedRef = useRef(false);
+  const replySoundTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (replySoundTimerRef.current !== null) {
+        window.clearTimeout(replySoundTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!current) return;
     setFen(current.fen);
     setLastMove(undefined);
-    setReplayShapes([]);
+    setReplayShapes(EMPTY_SHAPES);
     setActivePv(current.bestPvUci);
     setPvStep(0);
     setPliesProved(0);
     setSteelmanPliesDone(0);
     setDiagnosticDone(current.diagnosticTargetSquares.length === 0);
     setDiagnosticSolvedByClick(false);
-    setConfirmedDiagSquares([]);
+    setConfirmedDiagSquares(EMPTY_SQUARES);
     setDiagMessage(null);
     setHintsUsed(0);
     setWrongAttempts(0);
@@ -148,6 +189,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setSecondsLeft(timeLimit);
     setThinkLockLeft(current.solved ? 0 : thinkLockSetting);
     flaggedRef.current = current.solved;
+    setJustFinishedQueue(false);
   }, [current?.id, timeLimit, thinkLockSetting]);
 
   useEffect(() => {
@@ -184,6 +226,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       setFeedback({ type: 'error', text: 'Out of tries · Step through the best moves below.' });
     }
 
+    const wasLastPending = !current.solved && pending.length <= 1;
+
     await db.moments.update(current.id, {
       solved: true,
       attempts: current.attempts + wrongAttempts + 1,
@@ -207,6 +251,12 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       await updateSkillDna(dnaKey, clean ? 22 : 8, true);
       await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: clean });
     }
+
+    if (wasLastPending) {
+      await incrementSessionsCompleted();
+      setJustFinishedQueue(true);
+    }
+
     await onRefreshData();
   };
 
@@ -221,18 +271,21 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     const nextPending = pending.find((m) => m.id !== current?.id) ?? pending[0];
     if (nextPending) {
       setActiveMomentId(nextPending.id);
+    } else if (moments.length > 1 && currentIdx >= 0) {
+      setActiveMomentId(moments[(currentIdx + 1) % moments.length].id);
     }
   };
 
   const resetCurrent = () => {
     if (!current || solvedState) return;
+    sfx.play('toggle');
     setFen(current.fen);
     setActivePv(current.bestPvUci);
     setPvStep(0);
     setPliesProved(0);
     setSteelmanPliesDone(0);
     setLastMove(undefined);
-    setReplayShapes([]);
+    setReplayShapes(EMPTY_SHAPES);
     setFeedback(null);
   };
 
@@ -310,142 +363,108 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
 
   const handleUserMove = async (from: string, to: string, promotion?: string) => {
     if (solvedState || checkingEngine || secondsLeft <= 0 || thinkLockLeft > 0) return;
-    const chess = new Chess(fen);
-    const mv = chess.move(promotion ? { from, to, promotion } : { from, to });
-    if (!mv) return;
-
-    const uci = moveToUci(mv);
-    const fenAfterUser = chess.fen();
 
     if (current.lens === 'STEELMAN_DUEL') {
       setCheckingEngine(true);
       try {
-        const beforeRes = await stockfish.analyze(fen, { depth: 9, multiPv: 1, movetime: 90 });
-        const afterRes = await stockfish.analyze(fenAfterUser, { depth: 9, multiPv: 1, movetime: 90 });
-        const winBefore = beforeRes.lines[0]
-          ? winProbForColor(beforeRes.lines[0], current.sideToPlay, current.sideToPlay)
-          : 50;
-        const winAfter = afterRes.lines[0]
-          ? winProbForColor(afterRes.lines[0], chess.turn() as 'w' | 'b', current.sideToPlay)
-          : 50;
-
-        if (winBefore - winAfter > 13 && uci !== current.bestPvUci[steelmanPliesDone]) {
-          await registerStrike(mv.san, `Drops your chances by ${Math.round(winBefore - winAfter)}%.`);
+        const res = await judgeSteelmanMove({
+          fen,
+          from,
+          to,
+          promotion,
+          sideToPlay: current.sideToPlay,
+          bestPvUci: current.bestPvUci,
+          steelmanPliesDone,
+        });
+        if (res.outcome === 'illegal') return;
+        if (res.outcome === 'wrong') {
+          await registerStrike(res.moveSan, `Drops your chances by ${res.dropPct}%.`);
           return;
         }
-
-        playChessMoveSound(mv, chess.inCheck());
-        setFen(fenAfterUser);
-        setLastMove([from as Key, to as Key]);
-        const nextPlies = steelmanPliesDone + 1;
-
-        if (chess.isGameOver() || nextPlies >= 5) {
+        playChessMoveSound(res.move, res.inCheck);
+        setFen(res.nextFen);
+        setLastMove(res.oppLastMove ?? res.lastMove);
+        if (res.outcome === 'solved') {
           setFeedback({ type: 'success', text: 'Survived!' });
           await finalizeSolve(false);
           return;
         }
-
-        const replyUci = afterRes.bestMove;
-        const replyMv = replyUci ? applyUciMove(chess, replyUci) : null;
-        if (replyUci && replyMv) {
-          window.setTimeout(() => playChessMoveSound(replyMv, chess.inCheck()), 110);
-          setFen(chess.fen());
-          setLastMove([replyUci.slice(0, 2) as Key, replyUci.slice(2, 4) as Key]);
-          setSteelmanPliesDone(nextPlies + 1);
-          setFeedback({
-            type: 'info',
-            text: `Good (${mv.san}) · Move ${Math.ceil((nextPlies + 1) / 2)} of 3`,
-          });
-        } else {
-          await finalizeSolve(false);
-        }
+        if (replySoundTimerRef.current !== null) window.clearTimeout(replySoundTimerRef.current);
+        replySoundTimerRef.current = window.setTimeout(
+          () => playChessMoveSound(res.oppMove, res.oppInCheck),
+          110
+        );
+        setSteelmanPliesDone(res.nextSteelmanPlies);
+        setFeedback({
+          type: 'info',
+          text: `Good (${res.move.san}) · Move ${Math.ceil(res.nextSteelmanPlies / 2)} of 3`,
+        });
       } finally {
         setCheckingEngine(false);
       }
       return;
     }
 
-    const expectedUci = activePv[pvStep];
-    let accepted = uci === expectedUci;
-    let deviatedBranch = false;
-
-    if (!accepted && expectedUci) {
-      setCheckingEngine(true);
-      try {
-        const bestEval = await stockfish.analyze(fen, { depth: 9, multiPv: 1, movetime: 90 });
-        const playedEval = await stockfish.analyze(fenAfterUser, { depth: 9, multiPv: 1, movetime: 90 });
-        if (bestEval.lines[0] && playedEval.lines[0]) {
-          const wBest = winProbForColor(bestEval.lines[0], current.sideToPlay, current.sideToPlay);
-          const wPlayed = winProbForColor(playedEval.lines[0], chess.turn() as 'w' | 'b', current.sideToPlay);
-          if (wBest - wPlayed <= 4.5) {
-            accepted = true;
-            deviatedBranch = true;
-          }
-        }
-      } finally {
-        setCheckingEngine(false);
-      }
-    }
-
-    if (!accepted) {
-      await registerStrike(mv.san);
-      return;
-    }
-
-    playChessMoveSound(mv, chess.inCheck());
-    setFen(fenAfterUser);
-    setLastMove([from as Key, to as Key]);
-    const nextProved = pliesProved + 1;
-    setPliesProved(nextProved);
     const targetUserPlies =
       current.lens === 'QUIET_IMPROVEMENT'
         ? 1
         : Math.max(1, Math.min(3, Math.ceil(current.bestPvUci.length / 2)));
 
-    if (chess.isCheckmate() || nextProved >= targetUserPlies || (!deviatedBranch && pvStep + 1 >= activePv.length)) {
-      setFeedback({
-        type: 'success',
-        text:
-          current.lens === 'QUIET_IMPROVEMENT'
-            ? `Solid improving move (${mv.san})`
-            : `Nice (${mv.san})`,
+    setCheckingEngine(true);
+    try {
+      const res = await judgeStandardPuzzleMove({
+        fen,
+        from,
+        to,
+        promotion,
+        sideToPlay: current.sideToPlay,
+        activePv,
+        pvStep,
+        pliesProved,
+        targetUserPlies,
       });
-      await finalizeSolve(false);
-      return;
-    }
 
-    let oppUci = !deviatedBranch ? activePv[pvStep + 1] : '';
-    let nextBranchPv: string[] | null = null;
-    if (!oppUci) {
-      setCheckingEngine(true);
-      try {
-        const replyRes = await stockfish.analyze(fenAfterUser, { depth: 10, multiPv: 1, movetime: 110 });
-        oppUci = replyRes.bestMove;
-        nextBranchPv = (replyRes.lines[0]?.pv ?? []).slice(1);
-      } finally {
-        setCheckingEngine(false);
+      if (res.outcome === 'illegal') return;
+      if (res.outcome === 'wrong') {
+        await registerStrike(res.moveSan);
+        return;
       }
-    }
 
-    const oppMv = oppUci ? applyUciMove(chess, oppUci) : null;
-    if (oppUci && oppMv) {
-      window.setTimeout(() => playChessMoveSound(oppMv, chess.inCheck()), 110);
-      setFen(chess.fen());
-      setLastMove([oppUci.slice(0, 2) as Key, oppUci.slice(2, 4) as Key]);
-      if (chess.isGameOver() || (nextBranchPv !== null && nextBranchPv.length === 0)) {
-        setFeedback({ type: 'success', text: 'Solved.' });
-        await finalizeSolve(false);
-      } else {
-        if (nextBranchPv !== null) {
-          setActivePv(nextBranchPv);
-          setPvStep(0);
-        } else {
-          setPvStep(pvStep + 2);
+      playChessMoveSound(res.move, res.inCheck);
+      setFen(res.nextFen);
+      setLastMove(res.oppLastMove ?? res.lastMove);
+
+      if (res.outcome === 'solved') {
+        if (res.oppMove) {
+          if (replySoundTimerRef.current !== null) window.clearTimeout(replySoundTimerRef.current);
+          replySoundTimerRef.current = window.setTimeout(
+            () => playChessMoveSound(res.oppMove!, Boolean(res.oppInCheck)),
+            110
+          );
         }
-        setFeedback({ type: 'info', text: `${mv.san} · keep going` });
+        setPliesProved((p) => p + 1);
+        setFeedback({
+          type: 'success',
+          text:
+            current.lens === 'QUIET_IMPROVEMENT'
+              ? `Solid improving move (${res.move.san})`
+              : `Nice (${res.move.san})`,
+        });
+        await finalizeSolve(false);
+        return;
       }
-    } else {
-      await finalizeSolve(false);
+
+      if (replySoundTimerRef.current !== null) window.clearTimeout(replySoundTimerRef.current);
+      replySoundTimerRef.current = window.setTimeout(
+        () => playChessMoveSound(res.oppMove, res.oppInCheck),
+        110
+      );
+      setPliesProved(res.nextPliesProved);
+      setActivePv(res.nextActivePv);
+      setPvStep(res.nextPvStep);
+      setFeedback({ type: 'info', text: `${res.move.san} · keep going` });
+    } finally {
+      setCheckingEngine(false);
     }
   };
 
@@ -474,9 +493,15 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
               {lensPill.label}
             </span>
           )}
-          <span className="font-mono text-xs text-[#8a7a67]">
-            Move {current.moveNumber}
-          </span>
+          <span className="font-mono text-xs text-[#8a7a67]">Move {current.moveNumber}</span>
+          {currentGame && (
+            <span className="hidden sm:inline truncate max-w-[230px] text-xs text-[#756756]">
+              · {currentGame.white} vs {currentGame.black}
+              {currentGame.timeControl && currentGame.timeControl !== 'unknown'
+                ? ` (${currentGame.timeControl})`
+                : ''}
+            </span>
+          )}
           {solvedState && current.timePressureTag === 'IMPULSE' && (
             <span className="rounded-sm border border-[#c8a15a]/40 bg-[#c8a15a]/12 px-2 py-0.5 font-mono text-[10px] font-medium text-[#dfbe7a]">
               Impulse · {current.thinkSeconds ?? 0}s
@@ -489,11 +514,60 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Queue Navigator */}
+          {moments.length > 1 && (
+            <div className="inline-flex items-center gap-1 rounded-sm border border-[#c8a15a]/18 bg-[#16110d] px-1 py-0.5">
+              <button
+                type="button"
+                aria-label="Previous moment"
+                onClick={() => {
+                  sfx.play('toggle');
+                  const prevIdx = (currentIdx - 1 + moments.length) % moments.length;
+                  setActiveMomentId(moments[prevIdx].id);
+                }}
+                className="rounded-xs p-0.5 text-[#8a7a67] hover:text-[#f4ead8] cursor-pointer"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <select
+                aria-label="Select moment"
+                value={current.id}
+                onChange={(e) => {
+                  sfx.play('toggle');
+                  setActiveMomentId(e.target.value);
+                }}
+                className="bg-transparent font-mono text-[11px] text-[#d4c4ac] focus:outline-none cursor-pointer"
+              >
+                {moments.map((m, idx) => (
+                  <option key={m.id} value={m.id} className="bg-[#16110d] text-[#eae0ce]">
+                    {m.solved ? '✓' : '•'} #{idx + 1} · M{m.moveNumber}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                aria-label="Next moment"
+                onClick={() => {
+                  sfx.play('toggle');
+                  const nextIdx = (currentIdx + 1) % moments.length;
+                  setActiveMomentId(moments[nextIdx].id);
+                }}
+                className="rounded-xs p-0.5 text-[#8a7a67] hover:text-[#f4ead8] cursor-pointer"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={toggleBlindLens}
-            title={blindLensMode ? 'Blind mode: hides tactic labels until after you move' : 'Guided mode: shows tactic labels upfront'}
+            title={
+              blindLensMode
+                ? 'Blind mode: hides tactic labels until after you move'
+                : 'Guided mode: shows tactic labels upfront'
+            }
             className={`flex items-center gap-1 rounded-sm border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
               blindLensMode
                 ? 'border-[#c8a15a]/40 bg-[#c8a15a]/15 text-[#dfbe7a]'
@@ -503,6 +577,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             {blindLensMode ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
             {blindLensMode ? 'Blind' : 'Guided'}
           </button>
+
           <button
             type="button"
             onClick={toggleThinkLock}
@@ -516,6 +591,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             {thinkLockSetting > 0 ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
             {thinkLockSetting > 0 ? `Lock ${thinkLockSetting}s` : 'No Lock'}
           </button>
+
           {/* 2-Strike Tries Indicator */}
           <div className="flex items-center gap-1" title={`${triesLeft} tries left`}>
             {Array.from({ length: MAX_STRIKES }).map((_, idx) => (
@@ -528,10 +604,21 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             ))}
           </div>
           <span className="font-mono text-xs text-[#8a7a67]">{pending.length} left</span>
+
+          {!solvedState && (
+            <button
+              type="button"
+              onClick={resetCurrent}
+              title="Reset position"
+              aria-label="Reset position"
+              className="flex h-6 w-6 items-center justify-center rounded-sm border border-[#c8a15a]/20 bg-[#1b1511] text-[#9e8f7b] hover:border-[#c8a15a]/50 hover:text-[#f4ead8] cursor-pointer"
+            >
+              <RotateCcw className="h-3 w-3" />
+            </button>
+          )}
+
           <div
-            onDoubleClick={resetCurrent}
-            title="Double-tap to reset board"
-            className={`select-none rounded-sm border px-3 py-0.5 font-mono text-xs font-semibold cursor-pointer ${
+            className={`select-none rounded-sm border px-3 py-0.5 font-mono text-xs font-semibold ${
               secondsLeft <= 8
                 ? 'border-[#a6342f]/60 bg-[#a6342f]/20 text-[#e58982]'
                 : 'border-[#c8a15a]/25 bg-[#1b1511] text-[#dfbe7a]'
@@ -567,8 +654,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             }
             interactiveColor={current.sideToPlay}
             lastMove={lastMove}
-            shapes={solvedState ? replayShapes : []}
-            highlightedSquares={diagnosticSolvedByClick ? confirmedDiagSquares : []}
+            shapes={solvedState ? replayShapes : EMPTY_SHAPES}
+            highlightedSquares={diagnosticSolvedByClick ? confirmedDiagSquares : EMPTY_SQUARES}
             onSquareClick={handleDiagnosticClick}
             onMove={handleUserMove}
             sizeClass="w-full max-w-[540px]"
@@ -697,7 +784,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                   onStepChange={(step) => {
                     setFen(step.fen);
                     setLastMove(step.lastMove);
-                    setReplayShapes(step.nextArrow ? [step.nextArrow] : []);
+                    setReplayShapes(step.nextArrow ? [step.nextArrow] : EMPTY_SHAPES);
                   }}
                 />
 
@@ -728,13 +815,36 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                     ))}
                   </div>
                 </div>
+
+                {(pending.length === 0 || justFinishedQueue) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#4c8662]/40 bg-[#4c8662]/12 px-3.5 py-2.5 text-xs">
+                    <span className="flex items-center gap-1.5 font-medium text-[#88c29d]">
+                      <CheckCircle2 className="h-4 w-4" />
+                      Review queue cleared!
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={onGoToRepeat}
+                        className="rounded-xs bg-[#c8a15a] px-2.5 py-1 text-[11px] font-semibold text-[#140f0b] hover:bg-[#d9b672] cursor-pointer"
+                      >
+                        Open Repeat
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onGoToCommandDeck}
+                        className="rounded-xs border border-[#c8a15a]/25 bg-[#140f0b] px-2.5 py-1 text-[11px] text-[#d4c4ac] hover:text-[#f4ead8] cursor-pointer"
+                      >
+                        Home
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
 
-          {solvedState && pending.length > 0 && (
-            <SwipeNextPill label="Swipe left for next" onNext={handleNextMoment} />
-          )}
+          {solvedState && pending.length > 0 && <SwipeNextPill onNext={handleNextMoment} />}
         </div>
       </div>
     </div>

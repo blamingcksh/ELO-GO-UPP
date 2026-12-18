@@ -1,5 +1,6 @@
 import { Chess } from 'chess.js';
 import type { Color, GameRecord, MomentRecord } from '../types';
+import { hashString } from './hash';
 import { moveToUci } from './physics';
 
 export interface OpeningMoveStat {
@@ -39,15 +40,6 @@ export interface ClockDisciplineSummary {
   timeTroubleCount: number;
   impulsePct: number;
   recommendThinkLock: boolean;
-}
-
-function hashString(input: string): string {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16);
 }
 
 /**
@@ -132,7 +124,11 @@ export function detectOpeningLeaks(
   const momentByMoveKey = new Map<string, MomentRecord>();
 
   for (const m of moments) {
-    if (m.moveNumber > Math.ceil(maxPlies / 2) + 1 || m.lens === 'QUIET_IMPROVEMENT') {
+    if (
+      m.moveNumber > Math.ceil(maxPlies / 2) + 1 ||
+      m.lens === 'QUIET_IMPROVEMENT' ||
+      m.lens === 'STEELMAN_DUEL'
+    ) {
       continue;
     }
     if (m.lens === 'ROLE_REVERSAL') {

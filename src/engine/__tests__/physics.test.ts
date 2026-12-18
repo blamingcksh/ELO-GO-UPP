@@ -72,10 +72,26 @@ describe('physics: classifyMotifs', () => {
   });
 
   it('tags pin when a bishop aligns diagonally with the enemy king', () => {
-    // Enemy king on g8, Black knight on f7, White bishop moves c4-d5? Better: Black king e8, knight d7, White bishop moves c1->a4? No: f1->b5 aligns with e8 (dx=3, dy=3)!
     const fen = 'r1bqk2r/pppn1ppp/4pn2/8/3P4/5N2/PPP2PPP/RNBQKB1R w KQkq - 0 6';
     const motifs = classifyMotifs(fen, ['f1b5']);
     expect(motifs).toContain('pin');
+  });
+
+  it('does NOT falsely tag pin with 2 blockers or empty ray, and accurately detects true skewers', () => {
+    // Two blockers (e4 + e5 pawns in front of Ke8 -> 2 blockers, NOT pin!)
+    const twoBlockersFen = '4k3/8/8/4p3/4p3/8/8/R5K1 w - - 0 30';
+    expect(classifyMotifs(twoBlockersFen, ['a1e1'])).not.toContain('pin');
+
+    // Empty ray check (Ra1->e1 directly checking Ke8 with nothing behind) -> NOT pin and NOT skewer
+    const plainCheckFen = '4k3/8/8/8/8/8/8/R5K1 w - - 0 30';
+    const plainCheckMotifs = classifyMotifs(plainCheckFen, ['a1e1', 'e8d7']);
+    expect(plainCheckMotifs).not.toContain('pin');
+    expect(plainCheckMotifs).not.toContain('skewer');
+
+    // True skewer: White rook moves a1->e1 checking Ke7 with Black Queen behind on e8
+    const skewerFen = '4q3/4k3/8/8/8/8/8/R5K1 w - - 0 30';
+    const skewerMotifs = classifyMotifs(skewerFen, ['a1e1', 'e7d7', 'e1e8']);
+    expect(skewerMotifs).toContain('skewer');
   });
 });
 

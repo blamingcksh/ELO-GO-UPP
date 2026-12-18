@@ -26,6 +26,9 @@ vi.mock('../../db/database', () => ({
     moments: {
       where: vi.fn((field: string) => ({
         equals: (val: string) => ({
+          toArray: vi.fn(async () =>
+            field === 'gameId' ? mockMoments.filter((m) => m.gameId === val) : []
+          ),
           delete: vi.fn(async () => {
             if (field === 'gameId') {
               for (let i = mockMoments.length - 1; i >= 0; i--) {
@@ -65,6 +68,7 @@ vi.mock('../stockfish', async (importOriginal) => {
   };
 });
 
+import { detectOpeningLeaks } from '../openingLeaks';
 import { MINING_PRESETS, mineGamesDeepAutopsy } from '../miner';
 
 // Short 10-ply game (5 full moves) where we know every ply's exact FEN
@@ -193,9 +197,16 @@ describe('miner: 4-lens autopsy extraction', () => {
 
     expect(mp).toBeDefined();
     expect(mp!.sideToPlay).toBe('w');
+    expect(mp!.moveNumber).toBe(5); // White's 5. d3 is ply 8 -> moveNumber 5, not opponent's 4
     expect(sm).toBeDefined();
     expect(sm!.sideToPlay).toBe('w');
+    expect(sm!.moveNumber).toBe(5);
+    expect(sm!.userPlayedUci).toBe('');
     expect(sm!.steelmanReplyUci).toBe(steelmanAlt);
+
+    // STEELMAN_DUEL must never pollute opening leaks as a user mistake
+    const leaks = detectOpeningLeaks([buildGame()], [sm!], { color: 'w', minVisits: 1 });
+    expect(leaks.every((l) => l.mistakeCount === 0)).toBe(true);
   });
 
   it('extracts INITIATIVE_DROP when user is pressing (>=54%) and drops 7-11% win chance', async () => {
@@ -274,7 +285,7 @@ describe('miner: 4-lens autopsy extraction', () => {
     expect(moments.find((m) => m.lens === 'MISSED_PUNISHMENT')).toBeUndefined();
   });
 
-  it('replaces previous moments on re-scan without duplicating and mines 6-7 ply games', async () => {
+  it('replaces previous moments on re-scan without duplicating, preserves solved state, and honors AbortSignal', async () => {
     const scholarsPgn = '1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0';
     analyzeImpl = (fen) => {
       const legal = firstLegalUci(fen);
@@ -289,8 +300,28 @@ describe('miner: 4-lens autopsy extraction', () => {
     const firstCount = mockMoments.length;
     expect(firstCount).toBeGreaterThanOrEqual(1);
 
+    // Mark solved + tag failure mode, then re-scan
+    mockMoments[0] = {
+      ...mockMoments[0],
+      solved: true,
+      attempts: 2,
+      failureMode: 'Tunnel Vision',
+    };
+
     await mineGamesDeepAutopsy([{ ...game, analyzed: true }], undefined, 'fast');
     expect(mockMoments.length).toBe(firstCount);
+    expect(mockMoments[0].solved).toBe(true);
+    expect(mockMoments[0].attempts).toBe(2);
+    expect(mockMoments[0].failureMode).toBe('Tunnel Vision');
+
+    // Aborted signal cancels cleanly without marking game analyzed
+    mockGameUpdates.length = 0;
+    const ac = new AbortController();
+    ac.abort();
+    await expect(
+      mineGamesDeepAutopsy([buildGame(scholarsPgn, 'w')], undefined, 'fast', ac.signal)
+    ).rejects.toThrow(/cancelled/i);
+    expect(mockGameUpdates).toHaveLength(0);
   });
 
   it('attaches [%clk] metrics and extracts up to 1 QUIET_IMPROVEMENT decoy on 16-ply games', async () => {

@@ -1,5 +1,11 @@
-import { extractFingerprint } from '../engine/isomorphism';
+import { extractFingerprint, getOccupiedPieceSquares } from '../engine/isomorphism';
 import type { CorpusItem, Motif } from '../types';
+
+interface CompactPreFp {
+  r: string[];
+  p: string[];
+  g: [number, number][];
+}
 
 type CompactPuzzle = [
   id: string,
@@ -8,6 +14,7 @@ type CompactPuzzle = [
   rating: number,
   motifs: Motif[],
   title: string,
+  preFp?: CompactPreFp,
 ];
 
 interface PuzzlePoolFile {
@@ -21,8 +28,8 @@ let inflightPromise: Promise<CorpusItem[]> | null = null;
 
 /**
  * Lazily fetches and caches the 1,500-puzzle CC0 Lichess isomorphic slice from
- * `public/puzzles/isomorphic-pool.json`. Keeps initial bundle lean while giving
- * Isomorphic FSRS a deep tactical pool across all motifs and rating bands.
+ * `public/puzzles/isomorphic-pool.json`. Uses precomputed fingerprint vectors when
+ * available so loading never stalls the main thread with 1,500 Chess parses.
  */
 export async function loadLazyPuzzlePool(): Promise<CorpusItem[]> {
   if (cachedPool) return cachedPool;
@@ -44,9 +51,21 @@ export async function loadLazyPuzzlePool(): Promise<CorpusItem[]> {
 
       const items: CorpusItem[] = [];
       for (const row of json.puzzles) {
-        const [id, fen, pvStr, rating, motifs, title] = row;
+        const [id, fen, pvStr, rating, motifs, title, preFp] = row;
         const pvUci = pvStr.split(' ').filter(Boolean);
         if (!fen || pvUci.length === 0) continue;
+        const fingerprint =
+          preFp && Array.isArray(preFp.r) && Array.isArray(preFp.p) && Array.isArray(preFp.g)
+            ? {
+                motifs,
+                plyDepth: Math.max(1, preFp.r.length),
+                moveRoleSeq: preFp.r,
+                activePieces: preFp.p,
+                geometryVectors: preFp.g,
+                occupiedSquares: getOccupiedPieceSquares(fen),
+              }
+            : extractFingerprint(fen, pvUci, motifs);
+
         items.push({
           id,
           fen,
@@ -54,7 +73,7 @@ export async function loadLazyPuzzlePool(): Promise<CorpusItem[]> {
           rating,
           motifs,
           title,
-          fingerprint: extractFingerprint(fen, pvUci, motifs),
+          fingerprint,
           source: 'core',
         });
       }
@@ -68,8 +87,4 @@ export async function loadLazyPuzzlePool(): Promise<CorpusItem[]> {
   })();
 
   return inflightPromise;
-}
-
-export function getCachedPuzzlePoolCount(): number {
-  return cachedPool?.length ?? 0;
 }

@@ -8,6 +8,7 @@ import {
   matchesTimeControlFilter,
   parseTimeControlHeader,
 } from './clockParser';
+import { hashString } from './hash';
 import { computePawnStructureHash } from './physics';
 
 export interface SyncResult {
@@ -25,15 +26,6 @@ export interface SyncOptions {
 
 export async function seedCoreCorpus(): Promise<void> {
   await db.corpus.bulkPut(CORE_CORPUS);
-}
-
-function hashString(input: string): string {
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(16);
 }
 
 function extractStructureFromPgn(pgn: string): {
@@ -233,7 +225,7 @@ export async function importFromLichess(
         ? '&perfType=blitz,rapid,classical'
         : '';
 
-  const url = `https://lichess.org/api/games/user/${encodeURIComponent(cleanUser)}?max=${fetchMax}&pgnInJson=true&moves=true&opening=false${perfParam}`;
+  const url = `https://lichess.org/api/games/user/${encodeURIComponent(cleanUser)}?max=${fetchMax}&pgnInJson=true&moves=true&clocks=true&opening=false${perfParam}`;
   const res = await fetch(url, { headers: { Accept: 'application/x-ndjson' } });
   if (!res.ok) {
     throw new Error(`Lichess API error (${res.status}). Check username.`);

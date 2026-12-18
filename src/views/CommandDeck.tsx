@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Brain,
@@ -7,8 +7,10 @@ import {
   Flame,
   Layers,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   exportDatabaseBackup,
@@ -47,6 +49,7 @@ interface CommandDeckProps {
   profile: SkillProfileRecord;
   games: GameRecord[];
   moments: MomentRecord[];
+  noveltiesCount: number;
   pendingMomentsCount: number;
   dueFsrsCount: number;
   structures: StructureDepthRecord[];
@@ -86,6 +89,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
   profile,
   games,
   moments,
+  noveltiesCount,
   pendingMomentsCount,
   dueFsrsCount,
   structures,
@@ -123,6 +127,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
     null
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const handleExportBackup = async () => {
     setBackupNotice(null);
@@ -188,12 +193,37 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
     Object.entries(profile.failureHistogram) as Array<[FailureMode, number]>
   ).filter(([, count]) => count > 0);
 
-  const clockStats = summarizeClockDiscipline(moments);
-  const openingLeaks = detectOpeningLeaks(games, moments, { limit: 4 });
+  const clockStats = useMemo(() => summarizeClockDiscipline(moments), [moments]);
+  const openingLeaks = useMemo(
+    () => detectOpeningLeaks(games, moments, { limit: 4 }),
+    [games, moments]
+  );
+
+  const aggregatedStructures = useMemo(() => {
+    const byLabel = new Map<string, StructureDepthRecord>();
+    for (const s of structures) {
+      const prev = byLabel.get(s.label);
+      if (!prev) {
+        byLabel.set(s.label, { ...s });
+      } else {
+        byLabel.set(s.label, {
+          ...prev,
+          visits: prev.visits + s.visits,
+          depthLayer: Math.min(4, Math.max(prev.depthLayer, s.depthLayer)) as 1 | 2 | 3 | 4,
+        });
+      }
+    }
+    return Array.from(byLabel.values())
+      .sort((a, b) => b.visits - a.visits)
+      .slice(0, 5);
+  }, [structures]);
 
   const runMiningPipeline = async (loader: () => Promise<SyncResult>) => {
     setErrorMsg(null);
     setSyncReport(null);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
       setMining({
         gameIndex: 0,
@@ -203,6 +233,11 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
         status: 'Syncing...',
       });
       const res = await loader();
+      if (controller.signal.aborted) {
+        setSyncReport({ message: 'Scan cancelled', extractedCount: 0 });
+        await onRefreshData();
+        return;
+      }
       if (res.toMine.length === 0) {
         setSyncReport({
           message: `Up to date · ${res.skippedExisting} cached`,
@@ -215,7 +250,8 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       const extracted = await mineGamesDeepAutopsy(
         res.toMine,
         (p) => setMining(p),
-        miningMode
+        miningMode,
+        controller.signal
       );
       setSyncReport({
         message: `${extracted.length} moment${extracted.length === 1 ? '' : 's'} from ${res.toMine.length} game${res.toMine.length === 1 ? '' : 's'}`,
@@ -223,10 +259,21 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       });
       await onRefreshData();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setSyncReport({ message: 'Scan cancelled', extractedCount: 0 });
+        await onRefreshData();
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
     } finally {
+      abortRef.current = null;
       setMining(null);
     }
+  };
+
+  const cancelMining = () => {
+    sfx.play('toggle');
+    abortRef.current?.abort();
   };
 
   const remineGames = async (targetGames: GameRecord[]) => {
@@ -259,7 +306,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
     <div className="space-y-6">
       {/* Salon Masthead */}
       <div className="flex items-end justify-between border-b border-[#c8a15a]/15 pb-3.5">
-        <div className="flex items-baseline gap-3">
+        <div className="flex flex-wrap items-baseline gap-3">
           <h1 className="font-serif text-3xl font-semibold tracking-tight text-[#f4ead8]">
             Home
           </h1>
@@ -271,12 +318,37 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
         <div className="flex items-baseline gap-3">
           <span className="font-mono text-xs text-[#8a7a67]">
             {profile.totalSolved}/{profile.totalAttempted}
+            {profile.sessionsCompleted > 0 ? ` · ${profile.sessionsCompleted}s` : ''}
           </span>
-          <span className="font-serif text-2xl font-semibold text-[#dfbe7a]">
-            {avgDna}
-          </span>
+          <span className="font-serif text-2xl font-semibold text-[#dfbe7a]">{avgDna}</span>
         </div>
       </div>
+
+      {/* First-run Onboarding Banner */}
+      {games.length === 0 && !mining && (
+        <section className="salon-card rounded-sm border-[#c8a15a]/35 p-4">
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+            <div className="space-y-1">
+              <div className="font-serif text-lg font-semibold text-[#f4ead8]">
+                Start fixing your chess leaks
+              </div>
+              <p className="text-xs leading-relaxed text-[#b7a690]">
+                1. Sync Lichess, Chess.com, or PGN below (or load 3 sample games). 2. Solve your
+                blunders blind in <strong className="text-[#eae0ce]">Review</strong>. 3. Drill the
+                same tactics on fresh boards in <strong className="text-[#eae0ce]">Repeat</strong>.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => runMiningPipeline(importSampleGames)}
+              className="flex shrink-0 items-center justify-center gap-1.5 rounded-sm bg-[#c8a15a] px-4 py-2 text-xs font-semibold text-[#140f0b] transition hover:bg-[#d9b672] cursor-pointer"
+            >
+              <Flame className="h-3.5 w-3.5" />
+              Try 3 Sample Games
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Unified Sync Ledger */}
       <section className="salon-card rounded-sm p-4">
@@ -304,7 +376,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             ))}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div
               title="Fast is best for phones. Deep takes longer on desktop to find deeper 3-4 move tactics."
               className="inline-flex rounded-sm border border-[#c8a15a]/18 bg-[#120e0b]/70 p-0.5"
@@ -423,7 +495,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                     pgnColor === 'w' ? 'bg-[#f4ead8]' : 'bg-[#2a2018]'
                   }`}
                 />
-                {pgnColor === 'w' ? 'White' : 'Black'}
+                Playing as {pgnColor === 'w' ? 'White' : 'Black'}
               </button>
               <button
                 type="button"
@@ -431,7 +503,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                 onClick={handlePrimarySync}
                 className="rounded-sm bg-[#c8a15a] px-4 py-1.5 text-xs font-semibold text-[#140f0b] transition hover:bg-[#d9b672] disabled:opacity-35 cursor-pointer"
               >
-                Mine
+                Scan PGN
               </button>
             </div>
           </div>
@@ -439,9 +511,19 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
 
         {mining && (
           <div className="mt-3 space-y-1.5">
-            <div className="flex items-center justify-between font-mono text-[11px] text-[#dfbe7a]">
-              <span>{mining.status}</span>
-              <span>{Math.round((mining.ply / Math.max(1, mining.totalPlies)) * 100)}%</span>
+            <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-[#dfbe7a]">
+              <span className="truncate">{mining.status}</span>
+              <div className="flex shrink-0 items-center gap-2">
+                <span>{Math.round((mining.ply / Math.max(1, mining.totalPlies)) * 100)}%</span>
+                <button
+                  type="button"
+                  onClick={cancelMining}
+                  className="flex items-center gap-1 rounded-xs border border-[#a6342f]/40 bg-[#a6342f]/15 px-2 py-0.5 font-sans text-[10px] font-medium text-[#e58982] hover:bg-[#a6342f]/30 cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                  Cancel
+                </button>
+              </div>
             </div>
             <div className="h-[2px] w-full overflow-hidden bg-[#2b2119]">
               <div
@@ -465,7 +547,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                 onClick={() => onNavigate('autopsy')}
                 className="flex items-center gap-1 font-medium text-[#dfbe7a] hover:text-[#f4ead8] cursor-pointer"
               >
-                Enter <ArrowRight className="h-3.5 w-3.5" />
+                Open Review <ArrowRight className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
@@ -483,8 +565,11 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             <span className="text-xs tracking-wide">Review</span>
             <Crosshair className="h-4 w-4 text-[#d15b54]" />
           </div>
-          <div className="mt-4 font-serif text-4xl font-semibold text-[#f4ead8]">
+          <div className="mt-3 font-serif text-4xl font-semibold text-[#f4ead8]">
             {pendingMomentsCount}
+          </div>
+          <div className="mt-1 text-[11px] text-[#8a7a67]">
+            {pendingMomentsCount > 0 ? 'blunders waiting' : 'queue clear'}
           </div>
         </button>
 
@@ -497,8 +582,11 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             <span className="text-xs tracking-wide">Repeat</span>
             <Layers className="h-4 w-4 text-[#69a37e]" />
           </div>
-          <div className="mt-4 font-serif text-4xl font-semibold text-[#f4ead8]">
+          <div className="mt-3 font-serif text-4xl font-semibold text-[#f4ead8]">
             {dueFsrsCount}
+          </div>
+          <div className="mt-1 text-[11px] text-[#8a7a67]">
+            {dueFsrsCount > 0 ? 'due now' : 'all caught up'}
           </div>
         </button>
 
@@ -511,9 +599,10 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             <span className="text-xs tracking-wide">Gym</span>
             <Brain className="h-4 w-4 text-[#c8a15a]" />
           </div>
-          <div className="mt-4 font-serif text-4xl font-semibold text-[#f4ead8]">
-            {profile.calibration.vizPlyDepth}m
+          <div className="mt-3 font-serif text-4xl font-semibold text-[#f4ead8]">
+            {profile.calibration.vizPlyDepth}
           </div>
+          <div className="mt-1 text-[11px] text-[#8a7a67]">plies · Look Ahead</div>
         </button>
 
         <button
@@ -525,7 +614,10 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             <span className="text-xs tracking-wide">Lab</span>
             <Sparkles className="h-4 w-4 text-[#dfbe7a]" />
           </div>
-          <div className="mt-4 font-serif text-4xl font-semibold text-[#f4ead8]">960</div>
+          <div className="mt-3 font-serif text-4xl font-semibold text-[#f4ead8]">
+            {noveltiesCount}
+          </div>
+          <div className="mt-1 text-[11px] text-[#8a7a67]">saved openings</div>
         </button>
       </section>
 
@@ -658,41 +750,21 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
               </div>
             )}
 
-            {structures.length > 0 && (
+            {aggregatedStructures.length > 0 && (
               <div>
-                <div className="mb-2 text-xs text-[#9e8f7b]">Repeated Positions</div>
+                <div className="mb-2 text-xs text-[#9e8f7b]">Pawn Structures</div>
                 <div className="flex flex-wrap gap-1.5">
-                  {Array.from(
-                    structures
-                      .reduce((acc, s) => {
-                        const prev = acc.get(s.label);
-                        if (!prev) {
-                          acc.set(s.label, { ...s });
-                        } else {
-                          const totalVisits = prev.visits + s.visits;
-                          acc.set(s.label, {
-                            ...prev,
-                            visits: totalVisits,
-                            depthLayer: Math.min(4, Math.max(prev.depthLayer, s.depthLayer)) as 1 | 2 | 3 | 4,
-                          });
-                        }
-                        return acc;
-                      }, new Map<string, StructureDepthRecord>())
-                      .values()
-                  )
-                    .sort((a, b) => b.visits - a.visits)
-                    .slice(0, 5)
-                    .map((s) => (
-                      <span
-                        key={s.label}
-                        className="rounded-sm border border-[#c8a15a]/20 bg-[#140f0b]/60 px-2.5 py-0.5 text-xs text-[#d4c4ac]"
-                      >
-                        <span className="mr-1 font-mono font-semibold text-[#dfbe7a]">
-                          Lv{s.depthLayer}
-                        </span>
-                        {s.label}
+                  {aggregatedStructures.map((s) => (
+                    <span
+                      key={s.label}
+                      className="rounded-sm border border-[#c8a15a]/20 bg-[#140f0b]/60 px-2.5 py-0.5 text-xs text-[#d4c4ac]"
+                    >
+                      <span className="mr-1 font-mono font-semibold text-[#dfbe7a]">
+                        {s.visits}x
                       </span>
-                    ))}
+                      {s.label}
+                    </span>
+                  ))}
                 </div>
               </div>
             )}
@@ -702,32 +774,45 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                 <span className="font-serif text-lg font-medium text-[#f4ead8]">
                   Games ({games.length})
                 </span>
-                <span className="text-[11px] text-[#756756]">Double-tap to re-scan</span>
+                {games.length > 0 && (
+                  <span className="text-[11px] text-[#756756]">Recent synced games</span>
+                )}
               </div>
               {games.length === 0 ? (
                 <div className="py-6 text-center font-serif text-sm italic text-[#756756]">
-                  No games recorded
+                  No games recorded yet
                 </div>
               ) : (
-                <div className="max-h-40 space-y-0.5 overflow-y-auto">
-                  {games.slice(0, 8).map((g) => (
+                <div className="max-h-44 space-y-1 overflow-y-auto">
+                  {games.slice(0, 12).map((g) => (
                     <div
                       key={g.id}
-                      onDoubleClick={() => remineGames([g])}
-                      title="Double-tap to re-mine"
-                      className="flex items-center justify-between rounded-xs px-2 py-1.5 text-xs text-[#d4c4ac] transition hover:bg-[#241c16] cursor-pointer select-none"
+                      className="flex items-center justify-between gap-2 rounded-xs px-2 py-1.5 text-xs text-[#d4c4ac] transition hover:bg-[#241c16]"
                     >
-                      <span className="truncate">
-                        {g.white} — {g.black}
-                      </span>
-                      <span className="ml-2 flex shrink-0 items-center gap-2 font-mono text-[11px]">
-                        <span className="text-[#8a7a67]">{g.result}</span>
+                      <div className="flex min-w-0 items-center gap-2">
                         <span
-                          className={`h-1.5 w-1.5 rounded-full ${
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                             g.analyzed ? 'bg-[#69a37e]' : 'bg-[#c8a15a]'
                           }`}
                         />
-                      </span>
+                        <span className="truncate">
+                          {g.white} — {g.black}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
+                        <span className="text-[#8a7a67]">{g.result}</span>
+                        <button
+                          type="button"
+                          disabled={Boolean(mining)}
+                          onClick={() => remineGames([g])}
+                          title="Re-scan this game"
+                          aria-label={`Re-scan ${g.white} vs ${g.black}`}
+                          className="flex items-center gap-1 rounded-xs border border-[#c8a15a]/18 bg-[#140f0b]/70 px-1.5 py-0.5 font-sans text-[10px] text-[#b7a690] transition hover:border-[#c8a15a]/45 hover:text-[#dfbe7a] disabled:opacity-35 cursor-pointer"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          Scan
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

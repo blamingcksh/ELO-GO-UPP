@@ -9,11 +9,14 @@ import {
   mirrorFiles,
 } from '../isomorphism';
 import {
+  buildGoCommand,
   cpToWinProb,
   parseInfoLine,
   scoreCpForColor,
   winProbForColor,
 } from '../stockfish';
+import { CORE_CORPUS } from '../../data/tacticsCorpus';
+import { RAW_CORPUS_SEEDS } from '../../data/corpusSeeds';
 import { computeStrictGrade } from '../fsrsManager';
 import type { CorpusItem } from '../../types';
 
@@ -184,6 +187,21 @@ describe('stockfish: parseInfoLine & POV conversions', () => {
     expect(winProbForColor(line, 'w', 'b')).toBe(25);
     expect(scoreCpForColor(line, 'b', 'b')).toBe(200);
     expect(scoreCpForColor(line, 'b', 'w')).toBe(-200);
+  });
+
+  it('buildGoCommand honors both depth and movetime budgets cleanly', () => {
+    expect(buildGoCommand({ depth: 10, movetime: 140 })).toBe('go depth 10 movetime 140');
+    expect(buildGoCommand({ movetime: 250 })).toBe('go movetime 250');
+    expect(buildGoCommand({ depth: 14 })).toBe('go depth 14');
+    expect(buildGoCommand({})).toBe('go depth 12');
+  });
+});
+
+describe('tacticsCorpus: motif preservation', () => {
+  it('preserves curated RAW_CORPUS_SEEDS motifs on CORE_CORPUS fingerprints', () => {
+    for (let i = 0; i < RAW_CORPUS_SEEDS.length; i++) {
+      expect(CORE_CORPUS[i].fingerprint.motifs).toEqual(RAW_CORPUS_SEEDS[i].motifs);
+    }
   });
 });
 
