@@ -36,7 +36,8 @@ export const HoldButton: React.FC<HoldButtonProps> = ({
 
   useEffect(() => stop, []);
 
-  const startHold = () => {
+  const startHold = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
     if (disabled) return;
     firedRef.current = false;
     startRef.current = performance.now();

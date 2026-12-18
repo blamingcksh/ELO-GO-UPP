@@ -195,6 +195,7 @@ export type SteelmanJudgeResult =
       nextSteelmanPlies: number;
       nextOnOriginalPv: boolean;
       userMovesSurvived: number;
+      nextContinuationPv: string[];
     };
 
 export async function judgeSteelmanMove(params: {
@@ -272,6 +273,7 @@ export async function judgeSteelmanMove(params: {
   const replyMv = replyUci ? applyUciMove(chess, replyUci) : null;
   if (replyUci && replyMv) {
     const nextOnOriginalPv = matchedOriginalPv && replyUci === bestPvUci[steelmanPliesDone + 1];
+    const nextContinuationPv = (afterRes.lines[0]?.pv ?? []).slice(1);
     return {
       outcome: 'continue',
       move: mv,
@@ -284,6 +286,7 @@ export async function judgeSteelmanMove(params: {
       nextSteelmanPlies: nextPlies + 1,
       nextOnOriginalPv,
       userMovesSurvived,
+      nextContinuationPv,
     };
   }
 
@@ -463,5 +466,45 @@ export async function judgeBaitRefutationMove(params: {
     nextFen: chess.fen(),
     lastMove,
     inCheck,
+  };
+}
+
+export interface ReplayBranchPlan {
+  hasDeviation: boolean;
+  bestPvUci: string[];
+  bestInitialStep: number;
+  yourPvUci: string[];
+  yourInitialStep: number;
+}
+
+export function buildReplayBranches(params: {
+  bestPvUci: string[];
+  playedLineUci: string[];
+  continuationPvUci: string[];
+  failed: boolean;
+}): ReplayBranchPlan {
+  const { bestPvUci, playedLineUci, continuationPvUci, failed } = params;
+  const hasDeviation =
+    playedLineUci.length > 0 && playedLineUci.some((uci, idx) => uci !== bestPvUci[idx]);
+  const yourPvUci = hasDeviation ? [...playedLineUci, ...continuationPvUci] : [];
+
+  const yourInitialStep = !hasDeviation
+    ? 0
+    : failed
+      ? Math.min(playedLineUci.length, Math.max(0, yourPvUci.length))
+      : yourPvUci.length;
+
+  const bestInitialStep = failed
+    ? !hasDeviation && playedLineUci.length > 0
+      ? Math.min(playedLineUci.length, Math.max(1, bestPvUci.length))
+      : Math.min(1, bestPvUci.length)
+    : bestPvUci.length;
+
+  return {
+    hasDeviation,
+    bestPvUci,
+    bestInitialStep,
+    yourPvUci,
+    yourInitialStep,
   };
 }

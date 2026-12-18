@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildReplayBranches,
   judgeBaitRefutationMove,
   judgeStandardPuzzleMove,
   judgeSteelmanMove,
@@ -198,5 +199,90 @@ describe('puzzleJudge', () => {
       analyzer: steelmanAnalyzer,
     });
     expect(deviatedBlunder).toEqual({ outcome: 'wrong', moveSan: 'f3', dropPct: 25 });
+  });
+
+  it('builds replay branches for main line, deviated timeout, deviated solve, and Steelman continuation', async () => {
+    // 0 moves played + failed -> Engine best at step 1
+    expect(
+      buildReplayBranches({
+        bestPvUci: ['e2e4', 'e7e5', 'g1f3', 'b8c6'],
+        playedLineUci: [],
+        continuationPvUci: [],
+        failed: true,
+      })
+    ).toEqual({
+      hasDeviation: false,
+      bestPvUci: ['e2e4', 'e7e5', 'g1f3', 'b8c6'],
+      bestInitialStep: 1,
+      yourPvUci: [],
+      yourInitialStep: 0,
+    });
+
+    // Main line Move 1 played + opp reply, then timed out -> jumps right to missed ply 2
+    expect(
+      buildReplayBranches({
+        bestPvUci: ['e2e4', 'e7e5', 'g1f3', 'b8c6'],
+        playedLineUci: ['e2e4', 'e7e5'],
+        continuationPvUci: ['g1f3', 'b8c6'],
+        failed: true,
+      })
+    ).toEqual({
+      hasDeviation: false,
+      bestPvUci: ['e2e4', 'e7e5', 'g1f3', 'b8c6'],
+      bestInitialStep: 2,
+      yourPvUci: [],
+      yourInitialStep: 0,
+    });
+
+    // Deviated onto d4 d5 then timed out before c4 -> hasDeviation=true, starts at step 2 with arrow to c4
+    expect(
+      buildReplayBranches({
+        bestPvUci: ['e2e4', 'e7e5', 'g1f3'],
+        playedLineUci: ['d2d4', 'd7d5'],
+        continuationPvUci: ['c2c4', 'e7e6'],
+        failed: true,
+      })
+    ).toEqual({
+      hasDeviation: true,
+      bestPvUci: ['e2e4', 'e7e5', 'g1f3'],
+      bestInitialStep: 1,
+      yourPvUci: ['d2d4', 'd7d5', 'c2c4', 'e7e6'],
+      yourInitialStep: 2,
+    });
+
+    // Deviated and solved -> starts at end of yourPvUci
+    expect(
+      buildReplayBranches({
+        bestPvUci: ['e2e4', 'e7e5'],
+        playedLineUci: ['d2d4'],
+        continuationPvUci: [],
+        failed: false,
+      })
+    ).toEqual({
+      hasDeviation: true,
+      bestPvUci: ['e2e4', 'e7e5'],
+      bestInitialStep: 2,
+      yourPvUci: ['d2d4'],
+      yourInitialStep: 1,
+    });
+
+    // judgeSteelmanMove surfaces nextContinuationPv on continue
+    const steelAnalyzer = makeAnalyzer((fen) => {
+      if (fen === START_FEN) return { bestMove: 'e2e4', winProbStm: 55 };
+      return { bestMove: 'd7d5', winProbStm: 45, pv: ['d7d5', 'c2c4', 'd5c4'] };
+    });
+    const cont = await judgeSteelmanMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      sideToPlay: 'w',
+      bestPvUci: ['e2e4', 'e7e5'],
+      steelmanPliesDone: 0,
+      analyzer: steelAnalyzer,
+    });
+    expect(cont.outcome).toBe('continue');
+    if (cont.outcome === 'continue') {
+      expect(cont.nextContinuationPv).toEqual(['c2c4', 'd5c4']);
+    }
   });
 });

@@ -25,9 +25,14 @@ import {
   updateSkillDna,
 } from '../db/database';
 import { queueMomentToFsrs } from '../engine/fsrsManager';
-import { uciToSan } from '../engine/physics';
-import { judgeStandardPuzzleMove, judgeSteelmanMove } from '../engine/puzzleJudge';
+import { moveToUci, uciToSan } from '../engine/physics';
+import {
+  buildReplayBranches,
+  judgeStandardPuzzleMove,
+  judgeSteelmanMove,
+} from '../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
+import { stockfish } from '../engine/stockfish';
 import { useSwipe } from '../hooks/useGestures';
 import type {
   AutopsyLens,
@@ -127,25 +132,36 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   );
   const pending = useMemo(() => gameScopedMoments.filter((m) => !m.solved), [gameScopedMoments]);
   const allPendingCount = useMemo(() => moments.filter((m) => !m.solved).length, [moments]);
-  const visibleMoments = useMemo(
-    () => (statusFilter === 'pending' && pending.length > 0 ? pending : gameScopedMoments),
-    [statusFilter, pending, gameScopedMoments]
-  );
-
   const [activeMomentId, setActiveMomentId] = useState<string | null>(
     () => pending[0]?.id ?? gameScopedMoments[0]?.id ?? null
   );
 
+  // Only reassign activeMomentId when the pinned moment leaves gameScopedMoments (e.g. game deleted/filter changed),
+  // NOT when it becomes solved — so the user can inspect the solution & replay before advancing.
   useEffect(() => {
-    if (!activeMomentId || !visibleMoments.some((m) => m.id === activeMomentId)) {
-      setActiveMomentId(pending[0]?.id ?? visibleMoments[0]?.id ?? null);
+    if (!activeMomentId || !gameScopedMoments.some((m) => m.id === activeMomentId)) {
+      setActiveMomentId(pending[0]?.id ?? gameScopedMoments[0]?.id ?? null);
     }
-  }, [activeMomentId, visibleMoments, pending]);
+  }, [activeMomentId, gameScopedMoments, pending]);
 
   const current = useMemo(
-    () => visibleMoments.find((m) => m.id === activeMomentId) ?? pending[0] ?? visibleMoments[0] ?? null,
-    [visibleMoments, activeMomentId, pending]
+    () =>
+      gameScopedMoments.find((m) => m.id === activeMomentId) ??
+      pending[0] ??
+      gameScopedMoments[0] ??
+      null,
+    [gameScopedMoments, activeMomentId, pending]
   );
+
+  const visibleMoments = useMemo(() => {
+    if (statusFilter === 'pending' && pending.length > 0) {
+      if (current && current.solved && !pending.some((m) => m.id === current.id)) {
+        return [current, ...pending];
+      }
+      return pending;
+    }
+    return gameScopedMoments;
+  }, [statusFilter, pending, gameScopedMoments, current]);
 
   const gamesById = useMemo(() => {
     const map = new Map<string, GameRecord>();
@@ -164,6 +180,9 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   const [pliesProved, setPliesProved] = useState(0);
   const [steelmanPliesDone, setSteelmanPliesDone] = useState(0);
   const [steelmanOnPv, setSteelmanOnPv] = useState(true);
+  const [playedLineUci, setPlayedLineUci] = useState<string[]>([]);
+  const [branchContinuationPv, setBranchContinuationPv] = useState<string[]>([]);
+  const [replayBranch, setReplayBranch] = useState<'yours' | 'best'>('best');
   const [snapVersion, setSnapVersion] = useState(0);
   const [isLocalRetry, setIsLocalRetry] = useState(false);
   const [diagnosticDone, setDiagnosticDone] = useState(false);
@@ -195,6 +214,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   );
   const flaggedRef = useRef(false);
   const replySoundTimerRef = useRef<number | null>(null);
+  const playedLineRef = useRef<string[]>([]);
+  const branchContinuationRef = useRef<string[]>([]);
 
   useEffect(() => {
     return () => {
@@ -214,6 +235,11 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setPliesProved(0);
     setSteelmanPliesDone(0);
     setSteelmanOnPv(true);
+    setPlayedLineUci([]);
+    setBranchContinuationPv([]);
+    playedLineRef.current = [];
+    branchContinuationRef.current = [];
+    setReplayBranch('best');
     setIsLocalRetry(false);
     setDiagnosticDone(current.diagnosticTargetSquares.length === 0);
     setDiagnosticSolvedByClick(false);
@@ -255,6 +281,38 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   const finalizeSolve = async (failed = false, reason?: 'time' | 'strikes' | 'reveal') => {
     if (!current || flaggedRef.current) return;
     flaggedRef.current = true;
+
+    const currentPlayed = playedLineRef.current;
+    const hasBranchDeviation =
+      currentPlayed.length > 0 &&
+      currentPlayed.some((uci, idx) => uci !== current.bestPvUci[idx]);
+
+    if (
+      failed &&
+      hasBranchDeviation &&
+      branchContinuationRef.current.length === 0
+    ) {
+      try {
+        const c = new Chess(fen);
+        if (!c.isGameOver()) {
+          const contRes = await stockfish.analyze(fen, { depth: 10, multiPv: 1, movetime: 120 });
+          const contPv = contRes.lines[0]?.pv.slice(0, 4) ?? [];
+          branchContinuationRef.current = contPv;
+          setBranchContinuationPv(contPv);
+        }
+      } catch {
+        // fallback cleanly to played prefix without extra continuation
+      }
+    }
+
+    const plan = buildReplayBranches({
+      bestPvUci: current.bestPvUci,
+      playedLineUci: currentPlayed,
+      continuationPvUci: branchContinuationRef.current,
+      failed,
+    });
+    setReplayBranch(plan.hasDeviation ? 'yours' : 'best');
+
     setSolvedState(true);
     setFailedOutcome(failed);
 
@@ -333,6 +391,11 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setPliesProved(0);
     setSteelmanPliesDone(0);
     setSteelmanOnPv(true);
+    setPlayedLineUci([]);
+    setBranchContinuationPv([]);
+    playedLineRef.current = [];
+    branchContinuationRef.current = [];
+    setReplayBranch('best');
     setLastMove(getInitialLastMove(current));
     setReplayShapes(EMPTY_SHAPES);
     setFeedback(null);
@@ -352,6 +415,11 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setPliesProved(0);
     setSteelmanPliesDone(0);
     setSteelmanOnPv(true);
+    setPlayedLineUci([]);
+    setBranchContinuationPv([]);
+    playedLineRef.current = [];
+    branchContinuationRef.current = [];
+    setReplayBranch('best');
     setLastMove(getInitialLastMove(current));
     setReplayShapes(EMPTY_SHAPES);
     setDiagnosticDone(current.diagnosticTargetSquares.length === 0);
@@ -466,7 +534,15 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         playChessMoveSound(res.move, res.inCheck);
         setFen(res.nextFen);
         setLastMove(res.oppLastMove ?? res.lastMove);
+        const stepMoves = [moveToUci(res.move)];
+        if (res.oppMove) stepMoves.push(moveToUci(res.oppMove));
+        const nextPlayed = [...playedLineRef.current, ...stepMoves];
+        playedLineRef.current = nextPlayed;
+        setPlayedLineUci(nextPlayed);
+
         if (res.outcome === 'solved') {
+          branchContinuationRef.current = [];
+          setBranchContinuationPv([]);
           setFeedback({ type: 'success', text: 'Survived!' });
           await finalizeSolve(false);
           return;
@@ -476,6 +552,9 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           () => playChessMoveSound(res.oppMove, res.oppInCheck),
           110
         );
+        const steelCont = res.nextContinuationPv.slice(0, 4);
+        branchContinuationRef.current = steelCont;
+        setBranchContinuationPv(steelCont);
         setSteelmanPliesDone(res.nextSteelmanPlies);
         setSteelmanOnPv(res.nextOnOriginalPv);
         setFeedback({
@@ -521,6 +600,11 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       playChessMoveSound(res.move, res.inCheck);
       setFen(res.nextFen);
       setLastMove(res.oppLastMove ?? res.lastMove);
+      const stepMoves = [moveToUci(res.move)];
+      if (res.oppMove) stepMoves.push(moveToUci(res.oppMove));
+      const nextPlayed = [...playedLineRef.current, ...stepMoves];
+      playedLineRef.current = nextPlayed;
+      setPlayedLineUci(nextPlayed);
 
       if (res.outcome === 'solved') {
         if (res.oppMove) {
@@ -530,6 +614,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             110
           );
         }
+        branchContinuationRef.current = [];
+        setBranchContinuationPv([]);
         setPliesProved((p) => p + 1);
         setFeedback({
           type: 'success',
@@ -547,6 +633,9 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         () => playChessMoveSound(res.oppMove, res.oppInCheck),
         110
       );
+      const stdCont = res.nextActivePv.slice(res.nextPvStep, res.nextPvStep + 4);
+      branchContinuationRef.current = stdCont;
+      setBranchContinuationPv(stdCont);
       setPliesProved(res.nextPliesProved);
       setActivePv(res.nextActivePv);
       setPvStep(res.nextPvStep);
@@ -576,6 +665,26 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     current.lens !== 'STEELMAN_DUEL' &&
     bestFirstSan &&
     current.playedMoveSan !== bestFirstSan;
+
+  const branchPlan = buildReplayBranches({
+    bestPvUci: current.bestPvUci,
+    playedLineUci,
+    continuationPvUci: branchContinuationPv,
+    failed: failedOutcome,
+  });
+
+  const showingYourBranch = branchPlan.hasDeviation && replayBranch === 'yours';
+  const activeReplayPv = showingYourBranch ? branchPlan.yourPvUci : branchPlan.bestPvUci;
+  const activeReplayInitStep = showingYourBranch
+    ? branchPlan.yourInitialStep
+    : branchPlan.bestInitialStep;
+  const activeReplayLabel = showingYourBranch
+    ? failedOutcome
+      ? 'Your line — continuation from where you paused'
+      : 'Your winning line — replay live'
+    : failedOutcome
+      ? 'Engine best — tap or use arrows'
+      : 'Engine best — replay live';
 
   return (
     <div className="space-y-4">
@@ -620,6 +729,9 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
               onClick={() => {
                 sfx.play('toggle');
                 setStatusFilter('pending');
+                if (current.solved && pending.length > 0) {
+                  setActiveMomentId(pending[0].id);
+                }
               }}
               className={`rounded-xs px-2 py-0.5 transition cursor-pointer ${
                 statusFilter === 'pending' && pending.length > 0
@@ -948,11 +1060,48 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                   </button>
                 </div>
 
+                {branchPlan.hasDeviation && (
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sfx.play('toggle');
+                          setReplayBranch('yours');
+                        }}
+                        className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
+                          replayBranch === 'yours'
+                            ? 'bg-[#2a2018] text-[#dfbe7a]'
+                            : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                        }`}
+                      >
+                        Your line
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sfx.play('toggle');
+                          setReplayBranch('best');
+                        }}
+                        className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
+                          replayBranch === 'best'
+                            ? 'bg-[#2a2018] text-[#dfbe7a]'
+                            : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                        }`}
+                      >
+                        Engine best
+                      </button>
+                    </div>
+                    <span className="text-[10px] text-[#756756]">Alternate line played</span>
+                  </div>
+                )}
+
                 <InteractiveLinePlayer
+                  key={`${current.id}-${showingYourBranch ? 'yours' : 'best'}-${activeReplayPv.join(',')}`}
                   baseFen={current.fen}
-                  pvUci={current.bestPvUci}
-                  initialStep={failedOutcome ? 1 : current.bestPvUci.length}
-                  label={failedOutcome ? 'Best moves — tap or use arrows' : 'Winning line — replay live'}
+                  pvUci={activeReplayPv}
+                  initialStep={activeReplayInitStep}
+                  label={activeReplayLabel}
                   tone={failedOutcome ? 'danger' : 'good'}
                   onStepChange={(step) => {
                     setFen(step.fen);

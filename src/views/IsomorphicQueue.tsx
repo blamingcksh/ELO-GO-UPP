@@ -13,9 +13,10 @@ import {
   resolveReviewDrill,
   type ResolvedFsrsDrill,
 } from '../engine/fsrsManager';
-import { analyzeCausalDiff } from '../engine/physics';
-import { judgeStandardPuzzleMove } from '../engine/puzzleJudge';
+import { analyzeCausalDiff, moveToUci } from '../engine/physics';
+import { buildReplayBranches, judgeStandardPuzzleMove } from '../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
+import { stockfish } from '../engine/stockfish';
 import { useSwipe } from '../hooks/useGestures';
 import type { Color, FsrsCardRecord, FsrsStage } from '../types';
 
@@ -121,9 +122,14 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   const [secondsLeft, setSecondsLeft] = useState(repeatSeconds);
   const [thinkLockLeft, setThinkLockLeft] = useState(thinkLockSeconds);
   const [snapVersion, setSnapVersion] = useState(0);
+  const [playedLineUci, setPlayedLineUci] = useState<string[]>([]);
+  const [branchContinuationPv, setBranchContinuationPv] = useState<string[]>([]);
+  const [replayBranch, setReplayBranch] = useState<'yours' | 'best'>('best');
   const finishedRef = useRef(false);
   const loadedCardKeyRef = useRef<string | null>(null);
   const replySoundTimerRef = useRef<number | null>(null);
+  const playedLineRef = useRef<string[]>([]);
+  const branchContinuationRef = useRef<string[]>([]);
   const repeatSecondsRef = useRef(repeatSeconds);
   repeatSecondsRef.current = repeatSeconds;
   const thinkLockRef = useRef(thinkLockSeconds);
@@ -184,6 +190,11 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
         setFeedback(null);
         setSecondsLeft(repeatSecondsRef.current);
         setThinkLockLeft(thinkLockRef.current);
+        setPlayedLineUci([]);
+        setBranchContinuationPv([]);
+        playedLineRef.current = [];
+        branchContinuationRef.current = [];
+        setReplayBranch('best');
         finishedRef.current = false;
       })
       .catch(() => {
@@ -224,6 +235,34 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   ) => {
     if (!activeCard || !drill || finishedRef.current) return;
     finishedRef.current = true;
+
+    const currentPlayed = playedLineRef.current;
+    const hasBranchDeviation =
+      currentPlayed.length > 0 &&
+      currentPlayed.some((uci, idx) => uci !== drill.pvUci[idx]);
+
+    if (failed && hasBranchDeviation && branchContinuationRef.current.length === 0) {
+      try {
+        const c = new Chess(fen);
+        if (!c.isGameOver()) {
+          const contRes = await stockfish.analyze(fen, { depth: 10, multiPv: 1, movetime: 120 });
+          const contPv = contRes.lines[0]?.pv.slice(0, 4) ?? [];
+          branchContinuationRef.current = contPv;
+          setBranchContinuationPv(contPv);
+        }
+      } catch {
+        // fallback cleanly to played prefix
+      }
+    }
+
+    const plan = buildReplayBranches({
+      bestPvUci: drill.pvUci,
+      playedLineUci: currentPlayed,
+      continuationPvUci: branchContinuationRef.current,
+      failed,
+    });
+    setReplayBranch(plan.hasDeviation ? 'yours' : 'best');
+
     setSolved(true);
     setFailedOutcome(failed);
 
@@ -337,6 +376,11 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       setFen(res.nextFen);
       setLastMove(res.oppLastMove ?? res.lastMove);
       setFeedback(null);
+      const stepMoves = [moveToUci(res.move)];
+      if (res.oppMove) stepMoves.push(moveToUci(res.oppMove));
+      const nextPlayed = [...playedLineRef.current, ...stepMoves];
+      playedLineRef.current = nextPlayed;
+      setPlayedLineUci(nextPlayed);
 
       if (res.outcome === 'solved') {
         if (res.oppMove) {
@@ -346,6 +390,8 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
             110
           );
         }
+        branchContinuationRef.current = [];
+        setBranchContinuationPv([]);
         setPliesProved((p) => p + 1);
         setFeedback({ type: 'success', text: `Nice (${res.move.san})` });
         await finishCard(hintsUsed, false);
@@ -357,6 +403,9 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
         () => playChessMoveSound(res.oppMove, res.oppInCheck),
         110
       );
+      const stdCont = res.nextActivePv.slice(res.nextPvStep, res.nextPvStep + 4);
+      branchContinuationRef.current = stdCont;
+      setBranchContinuationPv(stdCont);
       setPliesProved(res.nextPliesProved);
       setActivePv(res.nextActivePv);
       setPvStep(res.nextPvStep);
@@ -423,6 +472,22 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
 
   const triesLeft = Math.max(0, MAX_STRIKES - wrongCount);
   const transformBadge = TRANSFORM_BADGE[drill.transformApplied];
+  const branchPlan = buildReplayBranches({
+    bestPvUci: drill.pvUci,
+    playedLineUci,
+    continuationPvUci: branchContinuationPv,
+    failed: failedOutcome,
+  });
+  const showingYourBranch = branchPlan.hasDeviation && replayBranch === 'yours';
+  const activeReplayPv = showingYourBranch ? branchPlan.yourPvUci : branchPlan.bestPvUci;
+  const activeReplayInitStep = showingYourBranch
+    ? branchPlan.yourInitialStep
+    : branchPlan.bestInitialStep;
+  const activeReplayLabel = showingYourBranch
+    ? failedOutcome
+      ? `${gradeLabel ? `${gradeLabel} · ` : ''}Your line`
+      : `${gradeLabel ? `${gradeLabel} · ` : ''}Your winning line`
+    : gradeLabel ?? 'Best moves — step live';
 
   return (
     <div className="space-y-4">
@@ -546,11 +611,48 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
 
             {solved && (
               <div className="space-y-3">
+                {branchPlan.hasDeviation && (
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sfx.play('toggle');
+                          setReplayBranch('yours');
+                        }}
+                        className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
+                          replayBranch === 'yours'
+                            ? 'bg-[#2a2018] text-[#dfbe7a]'
+                            : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                        }`}
+                      >
+                        Your line
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sfx.play('toggle');
+                          setReplayBranch('best');
+                        }}
+                        className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
+                          replayBranch === 'best'
+                            ? 'bg-[#2a2018] text-[#dfbe7a]'
+                            : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                        }`}
+                      >
+                        Engine best
+                      </button>
+                    </div>
+                    <span className="text-[10px] text-[#756756]">Alternate line played</span>
+                  </div>
+                )}
+
                 <InteractiveLinePlayer
+                  key={`${activeCard.id}-${showingYourBranch ? 'yours' : 'best'}-${activeReplayPv.join(',')}`}
                   baseFen={drill.fen}
-                  pvUci={drill.pvUci}
-                  initialStep={failedOutcome ? 1 : drill.pvUci.length}
-                  label={gradeLabel ?? 'Best moves — step live'}
+                  pvUci={activeReplayPv}
+                  initialStep={activeReplayInitStep}
+                  label={activeReplayLabel}
                   tone={failedOutcome ? 'danger' : 'good'}
                   onStepChange={(step) => {
                     setFen(step.fen);
