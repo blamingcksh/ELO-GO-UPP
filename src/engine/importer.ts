@@ -2,7 +2,12 @@ import { Chess } from 'chess.js';
 import { db } from '../db/database';
 import { CORE_CORPUS } from '../data/tacticsCorpus';
 import { SAMPLE_GAMES } from '../data/sampleGames';
-import type { Color, GameRecord } from '../types';
+import type { Color, GameRecord, TimeControlClass, TimeControlFilter } from '../types';
+import {
+  classifyTimeControl,
+  matchesTimeControlFilter,
+  parseTimeControlHeader,
+} from './clockParser';
 import { computePawnStructureHash } from './physics';
 
 export interface SyncResult {
@@ -15,6 +20,7 @@ export interface SyncResult {
 export interface SyncOptions {
   limit?: number;
   onlyNew?: boolean;
+  timeControlFilter?: TimeControlFilter;
 }
 
 export async function seedCoreCorpus(): Promise<void> {
@@ -37,6 +43,8 @@ function extractStructureFromPgn(pgn: string): {
   black: string;
   result: string;
   movesKey: string;
+  timeControl: TimeControlClass;
+  rawTimeControl?: string;
 } {
   const chess = new Chess();
   chess.loadPgn(pgn);
@@ -52,6 +60,8 @@ function extractStructureFromPgn(pgn: string): {
   const cleanHeader = (val: string | undefined, fallback: string) =>
     !val || val.trim() === '' || val.trim() === '?' ? fallback : val.trim();
 
+  const tcParsed = parseTimeControlHeader(pgn);
+
   return {
     structureHash: computePawnStructureHash(sim.fen()),
     plyCount: history.length,
@@ -59,6 +69,8 @@ function extractStructureFromPgn(pgn: string): {
     black: cleanHeader(headers.Black, 'Black'),
     result: headers.Result || '*',
     movesKey: history.map((m) => m.san).join(' '),
+    timeControl: classifyTimeControl(pgn),
+    rawTimeControl: tcParsed.raw,
   };
 }
 
@@ -95,6 +107,8 @@ export async function importSampleGames(): Promise<SyncResult> {
       analyzed: false,
       structureHash: meta.structureHash,
       summary: s.description,
+      timeControl: meta.timeControl,
+      rawTimeControl: meta.rawTimeControl,
     };
     const res = await upsertIfNew(rec, false);
     if (res.skippedExisting) skippedExisting++;
@@ -118,6 +132,8 @@ export async function importSampleGames(): Promise<SyncResult> {
         analyzed: false,
         structureHash: meta.structureHash,
         summary: s.description,
+        timeControl: meta.timeControl,
+        rawTimeControl: meta.rawTimeControl,
       };
       const res = await upsertIfNew(rec, true);
       if (res.queued) toMine.push(res.queued);
@@ -178,6 +194,8 @@ export async function importFromPgnText(
       analyzed: false,
       structureHash: meta.structureHash,
       summary: `${meta.white} vs ${meta.black} (${Math.ceil(meta.plyCount / 2)} moves)`,
+      timeControl: meta.timeControl,
+      rawTimeControl: meta.rawTimeControl,
     };
 
     const res = await upsertIfNew(rec);
@@ -206,9 +224,16 @@ export async function importFromLichess(
 
   const limit = opts.limit ?? 5;
   const onlyNew = opts.onlyNew ?? false;
-  const fetchMax = Math.min(50, (onlyNew ? 25 : limit) + 8);
+  const timeControlFilter = opts.timeControlFilter ?? 'all';
+  const fetchMax = Math.min(50, (onlyNew || timeControlFilter !== 'all' ? 30 : limit) + 8);
+  const perfParam =
+    timeControlFilter === 'rapid_plus'
+      ? '&perfType=rapid,classical'
+      : timeControlFilter === 'blitz_plus'
+        ? '&perfType=blitz,rapid,classical'
+        : '';
 
-  const url = `https://lichess.org/api/games/user/${encodeURIComponent(cleanUser)}?max=${fetchMax}&pgnInJson=true&moves=true&opening=false`;
+  const url = `https://lichess.org/api/games/user/${encodeURIComponent(cleanUser)}?max=${fetchMax}&pgnInJson=true&moves=true&opening=false${perfParam}`;
   const res = await fetch(url, { headers: { Accept: 'application/x-ndjson' } });
   if (!res.ok) {
     throw new Error(`Lichess API error (${res.status}). Check username.`);
@@ -234,6 +259,7 @@ export async function importFromLichess(
     const data = JSON.parse(line) as {
       id: string;
       pgn?: string;
+      speed?: string;
       createdAt?: number;
       players?: {
         white?: { user?: { name?: string } };
@@ -257,6 +283,11 @@ export async function importFromLichess(
       continue;
     }
 
+    const tc = classifyTimeControl(data.pgn, data.speed);
+    if (!matchesTimeControlFilter(tc, timeControlFilter)) {
+      continue;
+    }
+
     validChecked++;
     const whiteName = data.players?.white?.user?.name ?? meta.white;
     const blackName = data.players?.black?.user?.name ?? meta.black;
@@ -275,11 +306,19 @@ export async function importFromLichess(
       analyzed: false,
       structureHash: meta.structureHash,
       summary: `Lichess ${whiteName} vs ${blackName} (${Math.ceil(meta.plyCount / 2)} moves)`,
+      timeControl: tc,
+      rawTimeControl: meta.rawTimeControl,
     };
 
     const up = await upsertIfNew(rec);
     if (up.skippedExisting) skippedExisting++;
     else if (up.queued) toMine.push(up.queued);
+  }
+
+  if (validChecked === 0 && skippedAborts === 0 && lines.length > 0 && timeControlFilter !== 'all') {
+    throw new Error(
+      `No recent ${timeControlFilter === 'rapid_plus' ? 'Rapid/Classical' : 'Blitz+'} games found for "${cleanUser}".`
+    );
   }
 
   return {
@@ -299,6 +338,7 @@ export async function importFromChessCom(
 
   const limit = opts.limit ?? 5;
   const onlyNew = opts.onlyNew ?? false;
+  const timeControlFilter = opts.timeControlFilter ?? 'all';
 
   const archivesRes = await fetch(
     `https://api.chess.com/pub/player/${encodeURIComponent(cleanUser)}/games/archives`
@@ -332,6 +372,7 @@ export async function importFromChessCom(
         uuid?: string;
         url?: string;
         pgn?: string;
+        time_class?: string;
         end_time?: number;
         white?: { username?: string };
         black?: { username?: string };
@@ -359,6 +400,11 @@ export async function importFromChessCom(
         continue;
       }
 
+      const tc = classifyTimeControl(g.pgn, g.time_class);
+      if (!matchesTimeControlFilter(tc, timeControlFilter)) {
+        continue;
+      }
+
       validChecked++;
       const whiteName = g.white?.username ?? meta.white;
       const blackName = g.black?.username ?? meta.black;
@@ -377,6 +423,8 @@ export async function importFromChessCom(
         analyzed: false,
         structureHash: meta.structureHash,
         summary: `Chess.com ${whiteName} vs ${blackName} (${Math.ceil(meta.plyCount / 2)} moves)`,
+        timeControl: tc,
+        rawTimeControl: meta.rawTimeControl,
       };
 
       const up = await upsertIfNew(rec);
@@ -386,6 +434,11 @@ export async function importFromChessCom(
   }
 
   if (validChecked === 0 && skippedAborts === 0) {
+    if (timeControlFilter !== 'all') {
+      throw new Error(
+        `No recent ${timeControlFilter === 'rapid_plus' ? 'Rapid/Classical' : 'Blitz+'} games found for "${cleanUser}".`
+      );
+    }
     throw new Error(`No recent PGN games found for "${cleanUser}".`);
   }
 

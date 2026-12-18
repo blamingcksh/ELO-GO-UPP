@@ -8,7 +8,8 @@ import type {
   FsrsStage,
   MomentRecord,
 } from '../types';
-import { findIsomorphicSibling, type IsomorphicMatch } from './isomorphism';
+import { extractFingerprint, findIsomorphicSibling, type IsomorphicMatch } from './isomorphism';
+import type { OpeningLeakNode } from './openingLeaks';
 
 const scheduler = fsrs({
   request_retention: 0.9,
@@ -76,6 +77,50 @@ export async function queueMomentToFsrs(
     source: 'user_mined',
   };
   await db.corpus.put(minedCorpusItem);
+
+  return record;
+}
+
+export async function queueOpeningLeakToFsrs(
+  leak: OpeningLeakNode,
+  bestPvUci: string[]
+): Promise<FsrsCardRecord> {
+  const existing = await db.fsrsCards.where('originMomentId').equals(leak.id).first();
+  if (existing) {
+    return existing;
+  }
+
+  const pv = bestPvUci.length > 0 ? bestPvUci : leak.suggestedPvUci ?? [leak.topPlayedMove.uci];
+  const fingerprint = extractFingerprint(leak.fen, pv);
+  const now = new Date();
+  const emptyCard = createEmptyCard(now);
+  const record: FsrsCardRecord = {
+    id: `fsrs-${leak.id}`,
+    originMomentId: leak.id,
+    originFen: leak.fen,
+    originPvUci: pv,
+    fingerprint,
+    card: emptyCard,
+    stage: 'ANCHOR',
+    seenCorpusIds: [],
+    due: now.getTime(),
+  };
+
+  await db.fsrsCards.put(record);
+
+  const leakTitle = leak.lineSan
+    ? `Opening Leak: ${leak.lineSan}`
+    : `Opening Leak (Move ${leak.moveNumber})`;
+  await db.corpus.put({
+    id: `mined-${leak.id}`,
+    fen: leak.fen,
+    pvUci: pv,
+    rating: 1350,
+    motifs: fingerprint.motifs,
+    title: leakTitle,
+    fingerprint,
+    source: 'user_mined',
+  });
 
   return record;
 }

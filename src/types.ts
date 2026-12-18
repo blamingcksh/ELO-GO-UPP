@@ -6,7 +6,12 @@ export type AutopsyLens =
   | 'ROLE_REVERSAL'
   | 'MISSED_PUNISHMENT'
   | 'STEELMAN_DUEL'
-  | 'INITIATIVE_DROP';
+  | 'INITIATIVE_DROP'
+  | 'QUIET_IMPROVEMENT';
+
+export type TimeControlClass = 'bullet' | 'blitz' | 'rapid' | 'classical' | 'unknown';
+export type TimeControlFilter = 'all' | 'rapid_plus' | 'blitz_plus';
+export type TimePressureTag = 'IMPULSE' | 'TIME_TROUBLE' | 'NORMAL';
 
 export type FailureMode =
   | 'Tunnel Vision'
@@ -54,6 +59,8 @@ export interface GameRecord {
   analyzed: boolean;
   structureHash: string;
   summary: string;
+  timeControl?: TimeControlClass;
+  rawTimeControl?: string;
 }
 
 export interface CausalAnalysis {
@@ -83,6 +90,10 @@ export interface MomentRecord {
   due: number;
   depthLayer: 1 | 2 | 3 | 4;
   fingerprint: TacticalFingerprint;
+  thinkSeconds?: number;
+  clockRemainingSec?: number;
+  timePressureTag?: TimePressureTag;
+  isQuietPosition?: boolean;
 }
 
 export interface FsrsCardRecord {
@@ -139,6 +150,8 @@ export interface BrutalCalibration {
   baitSeconds: number;
   autopsySeconds: number;
   miningMode?: MiningMode;
+  blindLensMode?: boolean;
+  thinkLockSeconds?: number;
 }
 
 export interface SkillProfileRecord {

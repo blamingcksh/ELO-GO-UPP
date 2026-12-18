@@ -64,6 +64,8 @@ export const DEFAULT_SKILL_PROFILE: SkillProfileRecord = {
     baitSeconds: 10,
     autopsySeconds: 35,
     miningMode: 'fast',
+    blindLensMode: true,
+    thinkLockSeconds: 0,
   },
   sessionsCompleted: 0,
   totalSolved: 0,
@@ -74,7 +76,11 @@ export const DEFAULT_SKILL_PROFILE: SkillProfileRecord = {
 export async function ensureSkillProfile(): Promise<SkillProfileRecord> {
   const existing = await db.skillProfile.get('primary');
   if (existing) {
-    if (!existing.calibration.miningMode) {
+    if (
+      existing.calibration.miningMode === undefined ||
+      existing.calibration.blindLensMode === undefined ||
+      existing.calibration.thinkLockSeconds === undefined
+    ) {
       const patched: SkillProfileRecord = {
         ...existing,
         calibration: { ...DEFAULT_SKILL_PROFILE.calibration, ...existing.calibration },

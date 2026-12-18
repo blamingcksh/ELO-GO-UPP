@@ -21,6 +21,7 @@ import type { Color, FsrsCardRecord, FsrsStage } from '../types';
 interface IsomorphicQueueProps {
   allCards: FsrsCardRecord[];
   now?: number;
+  blindLensMode?: boolean;
   onRefreshData: () => Promise<void>;
   onGoToAutopsy: () => void;
 }
@@ -38,6 +39,7 @@ const STAGE_LABEL: Record<FsrsStage, string> = {
 export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   allCards,
   now: nowProp,
+  blindLensMode = true,
   onRefreshData,
   onGoToAutopsy,
 }) => {
@@ -367,7 +369,9 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
               <div className="font-serif text-xl font-semibold text-[#f4ead8]">
                 {orientation === 'w' ? 'White to move' : 'Black to move'}
               </div>
-              <div className="mt-1 text-xs text-[#9e8f7b]">{drill.title}</div>
+              <div className="mt-1 text-xs text-[#9e8f7b]">
+                {blindLensMode && !solved ? 'Find the best move' : drill.title}
+              </div>
             </div>
 
             {feedback && (

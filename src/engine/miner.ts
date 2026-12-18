@@ -8,6 +8,7 @@ import type {
   MomentRecord,
   StructureDepthRecord,
 } from '../types';
+import { computePlyClockMetrics, type PlyClockMetric } from './clockParser';
 import { extractFingerprint } from './isomorphism';
 import {
   analyzeCausalDiff,
@@ -151,7 +152,19 @@ export async function mineGamesDeepAutopsy(
       return res;
     };
 
+    const plyClocks = computePlyClockMetrics(game.pgn);
+    const clockFieldsForPly = (targetPly: number): Partial<MomentRecord> => {
+      const m: PlyClockMetric | undefined = plyClocks[targetPly];
+      if (!m) return {};
+      return {
+        ...(m.thinkSeconds !== null ? { thinkSeconds: m.thinkSeconds } : {}),
+        ...(m.clockRemainingSec !== null ? { clockRemainingSec: m.clockRemainingSec } : {}),
+        ...(m.timePressureTag ? { timePressureTag: m.timePressureTag } : {}),
+      };
+    };
+
     const gameMoments: MomentRecord[] = [];
+    let quietCandidate: { moment: MomentRecord; balanceScore: number } | null = null;
     let biggestFallback: {
       ply: number;
       swing: number;
@@ -219,6 +232,7 @@ export async function mineGamesDeepAutopsy(
               due: Date.now(),
               depthLayer: depthRec.depthLayer,
               fingerprint: extractFingerprint(fenAfter, pv),
+              ...clockFieldsForPly(ply),
             });
           }
         } else {
@@ -259,7 +273,51 @@ export async function mineGamesDeepAutopsy(
                 due: Date.now(),
                 depthLayer: depthRec.depthLayer,
                 fingerprint: extractFingerprint(fenBefore, pv),
+                ...clockFieldsForPly(ply),
               });
+            }
+          } else if (
+            ply >= 10 &&
+            winBeforeUser >= 38 &&
+            winBeforeUser <= 62 &&
+            Math.abs(userDelta) <= 4.5 &&
+            beforeEval.bestMove &&
+            beforeEval.lines[0].pv.length > 0
+          ) {
+            const quietChess = new Chess(fenBefore);
+            if (!quietChess.inCheck()) {
+              const bestMv = applyUciMove(quietChess, beforeEval.bestMove);
+              if (bestMv && !bestMv.captured && !bestMv.promotion && !quietChess.inCheck()) {
+                const balanceScore = Math.abs(winBeforeUser - 50) + (ply >= 12 && ply <= 36 ? 0 : 10);
+                if (!quietCandidate || balanceScore < quietCandidate.balanceScore) {
+                  const pv = beforeEval.lines[0].pv.slice(0, 3);
+                  quietCandidate = {
+                    balanceScore,
+                    moment: {
+                      id: `${game.id}-quiet-${ply}`,
+                      gameId: game.id,
+                      moveNumber,
+                      fen: fenBefore,
+                      lens: 'QUIET_IMPROVEMENT',
+                      sideToPlay: game.userColor,
+                      userPlayedUci: playedUci,
+                      bestPvUci: pv,
+                      winDropPct: 0,
+                      isQuietPosition: true,
+                      causalSummary: 'Quiet position — no tactic here. Find a solid improving move.',
+                      causalAnalysis: analyzeCausalDiff(fenBefore, null, pv),
+                      diagnosticPrompt: '',
+                      diagnosticTargetSquares: [],
+                      solved: false,
+                      attempts: 0,
+                      due: Date.now(),
+                      depthLayer: depthRec.depthLayer,
+                      fingerprint: extractFingerprint(fenBefore, pv),
+                      ...clockFieldsForPly(ply),
+                    },
+                  };
+                }
+              }
             }
           }
         }
@@ -315,6 +373,7 @@ export async function mineGamesDeepAutopsy(
                 due: Date.now(),
                 depthLayer: depthRec.depthLayer,
                 fingerprint: extractFingerprint(fenAfter, pv),
+                ...clockFieldsForPly(ply + 1),
               });
             }
           }
@@ -385,11 +444,16 @@ export async function mineGamesDeepAutopsy(
         due: Date.now(),
         depthLayer: depthRec.depthLayer,
         fingerprint: extractFingerprint(biggestFallback.fen, biggestFallback.pv),
+        ...clockFieldsForPly(biggestFallback.ply),
       });
     }
 
-    // Prioritize diverse lenses and Fractal Depth priority
-    const selected = pickDiverseTopMoments(gameMoments, 4, depthRec.depthLayer);
+    // Prioritize diverse lenses and Fractal Depth priority, plus up to 1 quiet decoy per game
+    const tacticalLimit = quietCandidate && gameMoments.length >= 1 ? 3 : 4;
+    const selected = pickDiverseTopMoments(gameMoments, tacticalLimit, depthRec.depthLayer);
+    if (quietCandidate && selected.length >= 1 && selected.length < 4) {
+      selected.push(quietCandidate.moment);
+    }
 
     // Clear stale moments from previous scans of this game so re-scanning never duplicates them
     if (typeof db.moments.where === 'function') {
@@ -408,6 +472,7 @@ export async function mineGamesDeepAutopsy(
 }
 
 function lensPriorityBoost(lens: AutopsyLens, depthLayer: 1 | 2 | 3 | 4): number {
+  if (lens === 'QUIET_IMPROVEMENT') return 0;
   if (depthLayer === 1) {
     return lens === 'ROLE_REVERSAL' ? 12 : lens === 'MISSED_PUNISHMENT' ? 8 : 0;
   }

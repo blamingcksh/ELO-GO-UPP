@@ -24,14 +24,21 @@ import {
   type SyncResult,
 } from '../engine/importer';
 import { mineGamesDeepAutopsy, type MineProgress } from '../engine/miner';
+import {
+  detectOpeningLeaks,
+  summarizeClockDiscipline,
+  type OpeningLeakNode,
+} from '../engine/openingLeaks';
 import { sfx } from '../engine/soundHaptics';
 import type {
   Color,
   FailureMode,
   GameRecord,
   MiningMode,
+  MomentRecord,
   SkillProfileRecord,
   StructureDepthRecord,
+  TimeControlFilter,
 } from '../types';
 
 export type NavTab = 'deck' | 'autopsy' | 'fsrs' | 'gym' | 'forge';
@@ -39,11 +46,13 @@ export type NavTab = 'deck' | 'autopsy' | 'fsrs' | 'gym' | 'forge';
 interface CommandDeckProps {
   profile: SkillProfileRecord;
   games: GameRecord[];
+  moments: MomentRecord[];
   pendingMomentsCount: number;
   dueFsrsCount: number;
   structures: StructureDepthRecord[];
   onRefreshData: () => Promise<void>;
   onNavigate: (tab: NavTab) => void;
+  onOpenLeakInLab: (leak: OpeningLeakNode) => void;
 }
 
 const DNA_LABELS: Array<{ key: keyof SkillProfileRecord['dna']; label: string }> = [
@@ -68,19 +77,21 @@ const FAILURE_PLAIN: Record<FailureMode, string> = {
 type SyncSource = 'lichess' | 'chesscom' | 'pgn';
 type SyncPreset = 'new_only' | '1' | '5' | '10' | '20';
 
-function presetToSyncOptions(preset: SyncPreset): SyncOptions {
-  if (preset === 'new_only') return { limit: 20, onlyNew: true };
-  return { limit: parseInt(preset, 10), onlyNew: false };
+function presetToSyncOptions(preset: SyncPreset, timeControlFilter: TimeControlFilter): SyncOptions {
+  if (preset === 'new_only') return { limit: 20, onlyNew: true, timeControlFilter };
+  return { limit: parseInt(preset, 10), onlyNew: false, timeControlFilter };
 }
 
 export const CommandDeck: React.FC<CommandDeckProps> = ({
   profile,
   games,
+  moments,
   pendingMomentsCount,
   dueFsrsCount,
   structures,
   onRefreshData,
   onNavigate,
+  onOpenLeakInLab,
 }) => {
   const [source, setSource] = useState<SyncSource>('lichess');
   const [lichessUser, setLichessUser] = useState(
@@ -90,6 +101,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
     () => localStorage.getItem('crucible_chesscom_user') ?? ''
   );
   const [syncPreset, setSyncPreset] = useState<SyncPreset>('5');
+  const [tcFilter, setTcFilter] = useState<TimeControlFilter>('all');
   const [pgnText, setPgnText] = useState('');
   const [pgnColor, setPgnColor] = useState<Color>('w');
   const miningMode: MiningMode = profile.calibration.miningMode ?? 'fast';
@@ -176,6 +188,9 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
     Object.entries(profile.failureHistogram) as Array<[FailureMode, number]>
   ).filter(([, count]) => count > 0);
 
+  const clockStats = summarizeClockDiscipline(moments);
+  const openingLeaks = detectOpeningLeaks(games, moments, { limit: 4 });
+
   const runMiningPipeline = async (loader: () => Promise<SyncResult>) => {
     setErrorMsg(null);
     setSyncReport(null);
@@ -225,7 +240,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
   };
 
   const handlePrimarySync = () => {
-    const opts = presetToSyncOptions(syncPreset);
+    const opts = presetToSyncOptions(syncPreset, tcFilter);
     if (source === 'lichess') {
       runMiningPipeline(() => importFromLichess(lichessUser, opts));
     } else if (source === 'chesscom') {
@@ -319,18 +334,30 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             </div>
 
             {source !== 'pgn' && (
-              <select
-                aria-label="Sync game count"
-                value={syncPreset}
-                onChange={(e) => setSyncPreset(e.target.value as SyncPreset)}
-                className="rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] px-2.5 py-1 font-mono text-xs text-[#dfbe7a] focus:border-[#c8a15a] focus:outline-none cursor-pointer"
-              >
-                <option value="new_only">New</option>
-                <option value="1">1</option>
-                <option value="5">5</option>
-                <option value="10">10</option>
-                <option value="20">20</option>
-              </select>
+              <>
+                <select
+                  aria-label="Time control filter"
+                  value={tcFilter}
+                  onChange={(e) => setTcFilter(e.target.value as TimeControlFilter)}
+                  className="rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] px-2 py-1 font-mono text-[11px] text-[#d4c4ac] focus:border-[#c8a15a] focus:outline-none cursor-pointer"
+                >
+                  <option value="all">All speeds</option>
+                  <option value="rapid_plus">Rapid+</option>
+                  <option value="blitz_plus">Blitz+</option>
+                </select>
+                <select
+                  aria-label="Sync game count"
+                  value={syncPreset}
+                  onChange={(e) => setSyncPreset(e.target.value as SyncPreset)}
+                  className="rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] px-2.5 py-1 font-mono text-xs text-[#dfbe7a] focus:border-[#c8a15a] focus:outline-none cursor-pointer"
+                >
+                  <option value="new_only">New</option>
+                  <option value="1">1</option>
+                  <option value="5">5</option>
+                  <option value="10">10</option>
+                  <option value="20">20</option>
+                </select>
+              </>
             )}
 
             <button
@@ -553,6 +580,79 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                       {FAILURE_PLAIN[mode] ?? mode}{' '}
                       <span className="ml-1 font-mono font-semibold">{count}</span>
                     </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {clockStats.taggedTotal > 0 && (
+              <div>
+                <div className="mb-2 flex items-center justify-between text-xs text-[#9e8f7b]">
+                  <span>Clock Discipline</span>
+                  {clockStats.recommendThinkLock && (profile.calibration.thinkLockSeconds ?? 0) === 0 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        sfx.play('toggle');
+                        await updateCalibration({ thinkLockSeconds: 5 });
+                        await onRefreshData();
+                      }}
+                      className="rounded-sm border border-[#c8a15a]/40 bg-[#c8a15a]/15 px-2 py-0.5 text-[11px] font-medium text-[#dfbe7a] transition hover:bg-[#c8a15a]/25 cursor-pointer"
+                    >
+                      Enable 5s Think Lock
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <span className="rounded-sm border border-[#c8a15a]/30 bg-[#c8a15a]/12 px-2.5 py-0.5 text-xs text-[#dfbe7a]">
+                    Impulse <span className="ml-1 font-mono font-semibold">{clockStats.impulseCount}</span>
+                  </span>
+                  <span className="rounded-sm border border-[#a6342f]/35 bg-[#a6342f]/15 px-2.5 py-0.5 text-xs text-[#e58982]">
+                    Time Trouble <span className="ml-1 font-mono font-semibold">{clockStats.timeTroubleCount}</span>
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {openingLeaks.length > 0 && (
+              <div>
+                <div className="mb-2 flex items-center justify-between text-xs text-[#9e8f7b]">
+                  <span>Opening Leaks</span>
+                  <span className="text-[11px] text-[#756756]">Recurring traps &amp; low-score lines</span>
+                </div>
+                <div className="space-y-1">
+                  {openingLeaks.map((leak) => (
+                    <div
+                      key={leak.id}
+                      className="flex items-center justify-between gap-2 rounded-xs border border-[#c8a15a]/12 bg-[#140f0b]/60 px-2.5 py-1.5 text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ring-1 ring-[#c8a15a]/40 ${
+                            leak.userColor === 'w' ? 'bg-[#f4ead8]' : 'bg-[#2a2018]'
+                          }`}
+                        />
+                        <span className="truncate font-mono text-[11px] text-[#d4c4ac]">
+                          {leak.lineSan ? `${leak.lineSan} ` : `${leak.moveNumber}. `}
+                          <span className="text-[#e58982]">{leak.topPlayedMove.san}</span>
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="font-mono text-[11px] text-[#8a7a67]">
+                          {leak.visits}x · {leak.scorePct}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sfx.play('toggle');
+                            onOpenLeakInLab(leak);
+                          }}
+                          className="rounded-xs border border-[#c8a15a]/30 bg-[#1b1511] px-2 py-0.5 text-[11px] font-medium text-[#dfbe7a] hover:border-[#c8a15a] cursor-pointer"
+                        >
+                          Inspect
+                        </button>
+                      </div>
+                    </div>
                   ))}
                 </div>
               </div>

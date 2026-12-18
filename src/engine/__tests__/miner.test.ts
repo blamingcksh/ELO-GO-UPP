@@ -292,4 +292,45 @@ describe('miner: 4-lens autopsy extraction', () => {
     await mineGamesDeepAutopsy([{ ...game, analyzed: true }], undefined, 'fast');
     expect(mockMoments.length).toBe(firstCount);
   });
+
+  it('attaches [%clk] metrics and extracts up to 1 QUIET_IMPROVEMENT decoy on 16-ply games', async () => {
+    const longPgn = `[TimeControl "600+0"]
+1. e4 { [%clk 0:10:00] } 1... e5 { [%clk 0:10:00] } 2. Nf3 { [%clk 0:09:58] } 2... Nc6 { [%clk 0:09:55] } 3. Bc4 { [%clk 0:09:54] } 3... Bc5 { [%clk 0:09:50] } 4. O-O { [%clk 0:09:52] } 4... Nf6 { [%clk 0:09:45] } 5. d3 { [%clk 0:09:50] } 5... d6 { [%clk 0:09:40] } 6. c3 { [%clk 0:09:48] } 6... a6 { [%clk 0:09:30] } 7. Bb3 { [%clk 0:09:47] } 7... Ba7 { [%clk 0:09:20] } 8. h3 { [%clk 0:09:45] } 8... h6 { [%clk 0:09:10] } 1-0`;
+    const fens = getFensForPgn(longPgn);
+
+    analyzeImpl = (fen) => {
+      const c = new Chess(fen);
+      const quietMv = c.moves({ verbose: true }).find((m) => !m.captured && !m.promotion);
+      const uci = quietMv ? `${quietMv.from}${quietMv.to}` : firstLegalUci(fen);
+      // Blunder on ply 6 (4. O-O): win drops 60 -> 25
+      if (fen === fens[6]) {
+        return {
+          bestMove: uci,
+          lines: [{ multipv: 1, depth: 10, scoreCp: 80, mate: null, pv: [uci], winProbStm: 60 }],
+        };
+      }
+      if (fen === fens[7]) {
+        return {
+          bestMove: uci,
+          lines: [{ multipv: 1, depth: 10, scoreCp: 220, mate: null, pv: [uci], winProbStm: 75 }],
+        };
+      }
+      return {
+        bestMove: uci,
+        lines: [{ multipv: 1, depth: 10, scoreCp: 0, mate: null, pv: [uci], winProbStm: 50 }],
+      };
+    };
+
+    const moments = await mineGamesDeepAutopsy([buildGame(longPgn, 'w')], undefined, 'fast');
+    const rr = moments.find((m) => m.lens === 'ROLE_REVERSAL');
+    const quiet = moments.find((m) => m.lens === 'QUIET_IMPROVEMENT');
+
+    expect(rr).toBeDefined();
+    expect(rr!.timePressureTag).toBe('IMPULSE');
+    expect(rr!.thinkSeconds).toBe(2);
+
+    expect(quiet).toBeDefined();
+    expect(quiet!.isQuietPosition).toBe(true);
+    expect(quiet!.winDropPct).toBe(0);
+  });
 });

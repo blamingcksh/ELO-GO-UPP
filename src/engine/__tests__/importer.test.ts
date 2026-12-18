@@ -127,6 +127,36 @@ describe('importer: importFromLichess', () => {
     expect(res.toMine[0].id).toBe('lichess-good1');
     expect(res.toMine[0].userColor).toBe('b');
   });
+
+  it('filters Lichess games by timeControlFilter=rapid_plus', async () => {
+    const ndjson = [
+      JSON.stringify({
+        id: 'blitz1',
+        speed: 'blitz',
+        pgn: `[TimeControl "180+0"]\n1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 1-0`,
+        players: { white: { user: { name: 'MyUser' } }, black: { user: { name: 'Opp' } } },
+      }),
+      JSON.stringify({
+        id: 'rapid1',
+        speed: 'rapid',
+        pgn: `[TimeControl "600+0"]\n1. d4 d5 2. c4 e6 3. Nc3 Nf6 4. Bg5 Be7 0-1`,
+        players: { white: { user: { name: 'Opp' } }, black: { user: { name: 'MyUser' } } },
+      }),
+    ].join('\n');
+
+    const fetchMock = vi.fn(async (_url: string) => ({
+      ok: true,
+      status: 200,
+      text: async () => ndjson,
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await importFromLichess('myuser', { limit: 5, timeControlFilter: 'rapid_plus' });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('perfType=rapid,classical');
+    expect(res.toMine).toHaveLength(1);
+    expect(res.toMine[0].id).toBe('lichess-rapid1');
+    expect(res.toMine[0].timeControl).toBe('rapid');
+  });
 });
 
 describe('importer: importFromChessCom', () => {
@@ -171,6 +201,48 @@ describe('importer: importFromChessCom', () => {
     expect(res.toMine[0].id).toBe('chesscom-cc-123');
     expect(res.toMine[0].userColor).toBe('w');
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('filters Chess.com games by timeControlFilter=rapid_plus', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.endsWith('/games/archives')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ archives: ['https://api.chess.com/pub/player/alice/games/2026/12'] }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            games: [
+              {
+                uuid: 'cc-bullet',
+                time_class: 'bullet',
+                pgn: `[TimeControl "60+0"]\n${VALID_PGN_1}`,
+                white: { username: 'Alice' },
+                black: { username: 'Bob' },
+              },
+              {
+                uuid: 'cc-rapid',
+                time_class: 'rapid',
+                pgn: `[TimeControl "600+0"]\n${VALID_PGN_2}`,
+                white: { username: 'Charlie' },
+                black: { username: 'Alice' },
+              },
+            ],
+          }),
+        };
+      })
+    );
+
+    const res = await importFromChessCom('alice', { limit: 5, timeControlFilter: 'rapid_plus' });
+    expect(res.toMine).toHaveLength(1);
+    expect(res.toMine[0].id).toBe('chesscom-cc-rapid');
+    expect(res.toMine[0].timeControl).toBe('rapid');
   });
 });
 

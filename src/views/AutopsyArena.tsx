@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
-import { Crosshair, Lightbulb } from 'lucide-react';
+import { Crosshair, Eye, EyeOff, Lightbulb, Lock, Unlock } from 'lucide-react';
 import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
 import { ChessBoard } from '../components/ChessBoard';
 import { HoldButton, SwipeNextPill } from '../components/GestureControls';
 import { InteractiveLinePlayer } from '../components/InteractiveLinePlayer';
-import { db, recordFailureModeTag, updateSkillDna } from '../db/database';
+import { db, recordFailureModeTag, updateCalibration, updateSkillDna } from '../db/database';
 import { queueMomentToFsrs } from '../engine/fsrsManager';
 import { applyUciMove, moveToUci } from '../engine/physics';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
@@ -56,6 +56,11 @@ const LENS_PILL: Record<AutopsyLens, { label: string; tone: string; isOppMistake
   INITIATIVE_DROP: {
     label: 'Keep Attacking',
     tone: 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]',
+    isOppMistake: false,
+  },
+  QUIET_IMPROVEMENT: {
+    label: 'Quiet Position',
+    tone: 'border-[#5c9470]/45 bg-[#5c9470]/15 text-[#88c29d]',
     isOppMistake: false,
   },
 };
@@ -111,8 +116,14 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   const [failedOutcome, setFailedOutcome] = useState(false);
   const [selectedFailureMode, setSelectedFailureMode] = useState<FailureMode | undefined>(undefined);
 
+  const blindLensMode = profile.calibration.blindLensMode ?? true;
+  const thinkLockSetting = profile.calibration.thinkLockSeconds ?? 0;
+
   const timeLimit = profile.calibration.autopsySeconds;
   const [secondsLeft, setSecondsLeft] = useState(timeLimit);
+  const [thinkLockLeft, setThinkLockLeft] = useState(() =>
+    current?.solved ? 0 : thinkLockSetting
+  );
   const flaggedRef = useRef(false);
 
   useEffect(() => {
@@ -135,11 +146,20 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setFailedOutcome(false);
     setSelectedFailureMode(current.failureMode);
     setSecondsLeft(timeLimit);
+    setThinkLockLeft(current.solved ? 0 : thinkLockSetting);
     flaggedRef.current = current.solved;
-  }, [current?.id, timeLimit]);
+  }, [current?.id, timeLimit, thinkLockSetting]);
 
   useEffect(() => {
-    if (!current || solvedState) return;
+    if (!current || solvedState || thinkLockLeft <= 0) return;
+    const id = window.setInterval(() => {
+      setThinkLockLeft((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [current?.id, solvedState, thinkLockLeft > 0]);
+
+  useEffect(() => {
+    if (!current || solvedState || thinkLockLeft > 0) return;
     const id = window.setInterval(() => {
       setSecondsLeft((prev) => {
         if (prev <= 1) return 0;
@@ -149,7 +169,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [current?.id, solvedState]);
+  }, [current?.id, solvedState, thinkLockLeft > 0]);
 
   const finalizeSolve = async (failed = false, reason?: 'time' | 'strikes' | 'reveal') => {
     if (!current || flaggedRef.current) return;
@@ -174,7 +194,9 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         ? 'steelmanSurvival'
         : current.lens === 'INITIATIVE_DROP'
           ? 'quietAttack'
-          : 'plyDepth';
+          : current.lens === 'QUIET_IMPROVEMENT'
+            ? 'prophylaxis'
+            : 'plyDepth';
 
     if (failed) {
       await updateSkillDna(dnaKey, -14, false);
@@ -237,9 +259,25 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
 
   const lensPill = LENS_PILL[current.lens];
   const triesLeft = Math.max(0, MAX_STRIKES - wrongAttempts);
+  const hideLensContext = blindLensMode && !solvedState;
+  const effectiveDiagDone = diagnosticDone || blindLensMode;
+
+  const toggleBlindLens = async () => {
+    sfx.play('toggle');
+    await updateCalibration({ blindLensMode: !blindLensMode });
+    await onRefreshData();
+  };
+
+  const toggleThinkLock = async () => {
+    sfx.play('toggle');
+    const nextSec = thinkLockSetting > 0 ? 0 : 5;
+    await updateCalibration({ thinkLockSeconds: nextSec });
+    if (nextSec === 0) setThinkLockLeft(0);
+    await onRefreshData();
+  };
 
   const handleDiagnosticClick = (sq: string) => {
-    if (diagnosticDone || solvedState) return;
+    if (effectiveDiagDone || solvedState || thinkLockLeft > 0) return;
     if (current.diagnosticTargetSquares.includes(sq)) {
       sfx.play('toggle');
       setDiagnosticSolvedByClick(true);
@@ -271,7 +309,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   };
 
   const handleUserMove = async (from: string, to: string, promotion?: string) => {
-    if (solvedState || checkingEngine || secondsLeft <= 0) return;
+    if (solvedState || checkingEngine || secondsLeft <= 0 || thinkLockLeft > 0) return;
     const chess = new Chess(fen);
     const mv = chess.move(promotion ? { from, to, promotion } : { from, to });
     if (!mv) return;
@@ -359,10 +397,19 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setLastMove([from as Key, to as Key]);
     const nextProved = pliesProved + 1;
     setPliesProved(nextProved);
-    const targetUserPlies = Math.max(1, Math.min(3, Math.ceil(current.bestPvUci.length / 2)));
+    const targetUserPlies =
+      current.lens === 'QUIET_IMPROVEMENT'
+        ? 1
+        : Math.max(1, Math.min(3, Math.ceil(current.bestPvUci.length / 2)));
 
     if (chess.isCheckmate() || nextProved >= targetUserPlies || (!deviatedBranch && pvStep + 1 >= activePv.length)) {
-      setFeedback({ type: 'success', text: `Nice (${mv.san})` });
+      setFeedback({
+        type: 'success',
+        text:
+          current.lens === 'QUIET_IMPROVEMENT'
+            ? `Solid improving move (${mv.san})`
+            : `Nice (${mv.san})`,
+      });
       await finalizeSolve(false);
       return;
     }
@@ -416,17 +463,59 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   return (
     <div className="space-y-4">
       {/* Salon Top Strip */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <span className={`rounded-sm border px-2.5 py-0.5 text-xs font-medium tracking-wide ${lensPill.tone}`}>
-            {lensPill.label}
-          </span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {hideLensContext ? (
+            <span className="rounded-sm border border-[#c8a15a]/25 bg-[#1b1511] px-2.5 py-0.5 text-xs font-medium tracking-wide text-[#b7a690]">
+              Unlabeled
+            </span>
+          ) : (
+            <span className={`rounded-sm border px-2.5 py-0.5 text-xs font-medium tracking-wide ${lensPill.tone}`}>
+              {lensPill.label}
+            </span>
+          )}
           <span className="font-mono text-xs text-[#8a7a67]">
             Move {current.moveNumber}
           </span>
+          {solvedState && current.timePressureTag === 'IMPULSE' && (
+            <span className="rounded-sm border border-[#c8a15a]/40 bg-[#c8a15a]/12 px-2 py-0.5 font-mono text-[10px] font-medium text-[#dfbe7a]">
+              Impulse · {current.thinkSeconds ?? 0}s
+            </span>
+          )}
+          {solvedState && current.timePressureTag === 'TIME_TROUBLE' && (
+            <span className="rounded-sm border border-[#a6342f]/40 bg-[#a6342f]/15 px-2 py-0.5 font-mono text-[10px] font-medium text-[#e58982]">
+              Time trouble · {Math.round(current.clockRemainingSec ?? 0)}s left
+            </span>
+          )}
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleBlindLens}
+            title={blindLensMode ? 'Blind mode: hides tactic labels until after you move' : 'Guided mode: shows tactic labels upfront'}
+            className={`flex items-center gap-1 rounded-sm border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+              blindLensMode
+                ? 'border-[#c8a15a]/40 bg-[#c8a15a]/15 text-[#dfbe7a]'
+                : 'border-[#c8a15a]/18 bg-[#1b1511] text-[#8a7a67] hover:text-[#dfd2bc]'
+            }`}
+          >
+            {blindLensMode ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+            {blindLensMode ? 'Blind' : 'Guided'}
+          </button>
+          <button
+            type="button"
+            onClick={toggleThinkLock}
+            title="Pause board for 5s before moving to stop impulse blunders"
+            className={`flex items-center gap-1 rounded-sm border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+              thinkLockSetting > 0
+                ? 'border-[#c8a15a]/40 bg-[#c8a15a]/15 text-[#dfbe7a]'
+                : 'border-[#c8a15a]/18 bg-[#1b1511] text-[#8a7a67] hover:text-[#dfd2bc]'
+            }`}
+          >
+            {thinkLockSetting > 0 ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+            {thinkLockSetting > 0 ? `Lock ${thinkLockSetting}s` : 'No Lock'}
+          </button>
           {/* 2-Strike Tries Indicator */}
           <div className="flex items-center gap-1" title={`${triesLeft} tries left`}>
             {Array.from({ length: MAX_STRIKES }).map((_, idx) => (
@@ -469,7 +558,13 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           <ChessBoard
             fen={fen}
             orientation={current.sideToPlay}
-            mode={!diagnosticDone && !solvedState ? 'selectSquare' : solvedState ? 'viewOnly' : 'play'}
+            mode={
+              solvedState || thinkLockLeft > 0
+                ? 'viewOnly'
+                : !effectiveDiagDone
+                  ? 'selectSquare'
+                  : 'play'
+            }
             interactiveColor={current.sideToPlay}
             lastMove={lastMove}
             shapes={solvedState ? replayShapes : []}
@@ -494,21 +589,36 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                 <div className="font-serif text-xl font-semibold text-[#f4ead8]">
                   {current.sideToPlay === 'w' ? 'White to move' : 'Black to move'}
                 </div>
-                <div className="mt-1 text-xs text-[#9e8f7b]">{plainSummary(current)}</div>
+                <div className="mt-1 text-xs text-[#9e8f7b]">
+                  {hideLensContext
+                    ? 'Find the best move — strike, defend, or improve.'
+                    : plainSummary(current)}
+                </div>
               </div>
-              <span
-                title="How much this mistake changed the chance to win"
-                className={`shrink-0 font-mono text-xs font-semibold ${
-                  lensPill.isOppMistake ? 'text-[#dfbe7a]' : 'text-[#e58982]'
-                }`}
-              >
-                {lensPill.isOppMistake
-                  ? `+${current.winDropPct}% swing`
-                  : `-${current.winDropPct}% win`}
-              </span>
+              {!hideLensContext && current.lens !== 'QUIET_IMPROVEMENT' && (
+                <span
+                  title="How much this mistake changed the chance to win"
+                  className={`shrink-0 font-mono text-xs font-semibold ${
+                    lensPill.isOppMistake ? 'text-[#dfbe7a]' : 'text-[#e58982]'
+                  }`}
+                >
+                  {lensPill.isOppMistake
+                    ? `+${current.winDropPct}% swing`
+                    : `-${current.winDropPct}% win`}
+                </span>
+              )}
             </div>
 
-            {!diagnosticDone && !solvedState && (
+            {!solvedState && thinkLockLeft > 0 && (
+              <div className="flex items-center justify-between gap-2 rounded-sm border border-[#c8a15a]/35 bg-[#c8a15a]/12 px-3.5 py-2.5 text-xs text-[#ebd5a7]">
+                <span>
+                  Think Lock ({thinkLockLeft}s) · Scan checks, captures &amp; threats before moving
+                </span>
+                <span className="font-mono font-semibold text-[#dfbe7a]">{thinkLockLeft}s</span>
+              </div>
+            )}
+
+            {!effectiveDiagDone && !solvedState && thinkLockLeft <= 0 && (
               <div className="flex items-center justify-between gap-3 rounded-sm border border-[#c8a15a]/30 bg-[#c8a15a]/10 px-3.5 py-2.5 text-xs text-[#ebd5a7]">
                 <span>{diagMessage ?? current.diagnosticPrompt}</span>
                 <button

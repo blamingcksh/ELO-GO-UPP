@@ -11,6 +11,7 @@ import {
 import { UpdatePrompt } from './components/UpdatePrompt';
 import { DEFAULT_SKILL_PROFILE, db, ensureSkillProfile } from './db/database';
 import { seedCoreCorpus } from './engine/importer';
+import type { OpeningLeakNode } from './engine/openingLeaks';
 import { sfx } from './engine/soundHaptics';
 import { stockfish, type EngineState } from './engine/stockfish';
 import type {
@@ -41,6 +42,7 @@ export function App() {
   const [booted, setBooted] = useState(false);
   const [soundOn, setSoundOn] = useState(() => sfx.isEnabled());
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [pendingLeak, setPendingLeak] = useState<OpeningLeakNode | null>(null);
 
   const refreshData = useCallback(async () => {
     const [p, g, m, f, s, n] = await Promise.all([
@@ -201,11 +203,16 @@ export function App() {
               <CommandDeck
                 profile={profile}
                 games={games}
+                moments={moments}
                 pendingMomentsCount={pendingMomentsCount}
                 dueFsrsCount={dueFsrsCount}
                 structures={structures}
                 onRefreshData={refreshData}
                 onNavigate={setTab}
+                onOpenLeakInLab={(leak) => {
+                  setPendingLeak(leak);
+                  setTab('forge');
+                }}
               />
             )}
             {tab === 'autopsy' && (
@@ -220,6 +227,7 @@ export function App() {
               <IsomorphicQueue
                 allCards={fsrsCards}
                 now={nowTick}
+                blindLensMode={profile.calibration.blindLensMode ?? true}
                 onRefreshData={refreshData}
                 onGoToAutopsy={() => setTab('autopsy')}
               />
@@ -228,7 +236,14 @@ export function App() {
               <CognitiveGym profile={profile} onRefreshData={refreshData} />
             )}
             {tab === 'forge' && (
-              <NoveltyForge novelties={novelties} onRefreshData={refreshData} />
+              <NoveltyForge
+                novelties={novelties}
+                games={games}
+                moments={moments}
+                pendingLeak={pendingLeak}
+                onClearPendingLeak={() => setPendingLeak(null)}
+                onRefreshData={refreshData}
+              />
             )}
           </>
         )}

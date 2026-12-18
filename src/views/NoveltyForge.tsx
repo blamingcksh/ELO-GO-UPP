@@ -1,17 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import { Chess } from 'chess.js';
-import { Bookmark, Dices, RotateCcw, Swords } from 'lucide-react';
+import { Bookmark, Dices, Layers, RotateCcw, Swords } from 'lucide-react';
 import type { Key } from 'chessground/types';
 import { ChessBoard } from '../components/ChessBoard';
 import { InteractiveLinePlayer, type ReplayStep } from '../components/InteractiveLinePlayer';
 import { db, updateSkillDna } from '../db/database';
-import { applyUciMove, computeBoardPhysics, moveToUci } from '../engine/physics';
+import { queueOpeningLeakToFsrs } from '../engine/fsrsManager';
+import { detectOpeningLeaks, type OpeningLeakNode } from '../engine/openingLeaks';
+import { applyUciMove, computeBoardPhysics, moveToUci, pvUciToSan } from '../engine/physics';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { scoreCpForColor, stockfish } from '../engine/stockfish';
-import type { Color, NoveltyRecord, NoveltyTelemetry } from '../types';
+import type { Color, GameRecord, MomentRecord, NoveltyRecord, NoveltyTelemetry } from '../types';
 
 interface NoveltyForgeProps {
   novelties: NoveltyRecord[];
+  games: GameRecord[];
+  moments: MomentRecord[];
+  pendingLeak?: OpeningLeakNode | null;
+  onClearPendingLeak?: () => void;
   onRefreshData: () => Promise<void>;
 }
 
@@ -47,7 +53,14 @@ function generateChess960Fen(): string {
   return `${blackRow}/pppppppp/8/8/8/8/PPPPPPPP/${whiteRow} w - - 0 1`;
 }
 
-export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefreshData }) => {
+export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
+  novelties,
+  games,
+  moments,
+  pendingLeak,
+  onClearPendingLeak,
+  onRefreshData,
+}) => {
   const [is960, setIs960] = useState(false);
   const [startFen, setStartFen] = useState<string>(new Chess().fen());
   const [fen, setFen] = useState<string>(startFen);
@@ -71,6 +84,9 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
   const [analyzing, setAnalyzing] = useState(false);
   const [weaponName, setWeaponName] = useState('');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [activeLeak, setActiveLeak] = useState<OpeningLeakNode | null>(null);
+  const [leakFixPv, setLeakFixPv] = useState<string[]>([]);
+  const [leakQueuedMsg, setLeakQueuedMsg] = useState<string | null>(null);
 
   useEffect(() => {
     stockfish.setChess960(is960).catch(() => undefined);
@@ -104,10 +120,50 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
         centerControl: physUser.centerControl,
         kingRingRisk: physUser.hangingSquares.length * 25,
       });
+      return top?.pv.slice(0, 5) ?? [];
     } finally {
       setAnalyzing(false);
     }
   };
+
+  const loadOpeningLeak = async (leak: OpeningLeakNode) => {
+    const sim = new Chess();
+    const sans: string[] = [];
+    for (const u of leak.movesUci) {
+      const mv = applyUciMove(sim, u);
+      if (mv) sans.push(mv.san);
+    }
+    const finalUci = leak.movesUci[leak.movesUci.length - 1];
+    setIs960(false);
+    setSparMode(false);
+    setUserColor(leak.userColor);
+    setStartFen(new Chess().fen());
+    setFen(sim.fen());
+    setMovesUci(leak.movesUci);
+    setMovesSan(sans);
+    setLastMove(
+      finalUci && finalUci.length >= 4
+        ? [finalUci.slice(0, 2) as Key, finalUci.slice(2, 4) as Key]
+        : undefined
+    );
+    setPreviewStep(null);
+    setPreviewResetKey((k) => k + 1);
+    setSavedNotice(null);
+    setActiveLeak(leak);
+    setLeakQueuedMsg(null);
+    setLeakFixPv(leak.suggestedPvUci ?? []);
+
+    const topPv = await evaluateCurrentPosition(sim.fen(), leak.userColor);
+    if (topPv.length > 0) {
+      setLeakFixPv(topPv);
+    }
+  };
+
+  useEffect(() => {
+    if (!pendingLeak) return;
+    loadOpeningLeak(pendingLeak);
+    onClearPendingLeak?.();
+  }, [pendingLeak?.id]);
 
   useEffect(() => {
     if (!sparMode || userColor !== 'b' || movesUci.length > 0 || analyzing) return;
@@ -155,6 +211,8 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
     setLastMove([from as Key, to as Key]);
     setPreviewStep(null);
     setSavedNotice(null);
+    setActiveLeak(null);
+    setLeakQueuedMsg(null);
 
     if (sparMode && !chess.isGameOver() && chess.turn() !== userColor) {
       setAnalyzing(true);
@@ -199,6 +257,9 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
       kingRingRisk: 0,
     });
     setSavedNotice(null);
+    setActiveLeak(null);
+    setLeakFixPv([]);
+    setLeakQueuedMsg(null);
   };
 
   const handleSaveArsenal = async () => {
@@ -235,6 +296,8 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
 
   const verdictLabel =
     verdict === 'SOUND' ? 'Good' : verdict === 'SHARP_GAMBIT' ? 'Risky' : 'Losing';
+
+  const colorLeaks = detectOpeningLeaks(games, moments, { color: userColor, limit: 5 });
 
   return (
     <div className="space-y-4">
@@ -384,6 +447,40 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
             </div>
           </div>
 
+          {activeLeak && (
+            <div className="space-y-2 rounded-sm border border-[#c8a15a]/30 bg-[#140f0b]/75 p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-[#dfbe7a]">
+                  Opening Leak · {activeLeak.visits}x · {activeLeak.scorePct}% score
+                </span>
+                <button
+                  type="button"
+                  disabled={analyzing || Boolean(leakQueuedMsg) || (leakFixPv.length === 0 && !activeLeak.suggestedPvUci)}
+                  onClick={async () => {
+                    const pv = leakFixPv.length > 0 ? leakFixPv : activeLeak.suggestedPvUci ?? [];
+                    await queueOpeningLeakToFsrs(activeLeak, pv);
+                    sfx.play('solve');
+                    setLeakQueuedMsg('Queued to Repeat');
+                    await onRefreshData();
+                  }}
+                  className="flex items-center gap-1 rounded-xs bg-[#c8a15a] px-2.5 py-1 text-[11px] font-semibold text-[#140f0b] hover:bg-[#d9b672] disabled:opacity-40 cursor-pointer"
+                >
+                  <Layers className="h-3 w-3" />
+                  {leakQueuedMsg ?? 'Drill in Repeat'}
+                </button>
+              </div>
+              <div className="text-[#9e8f7b]">
+                You played <span className="font-mono text-[#e58982]">{activeLeak.topPlayedMove.san}</span>
+                {leakFixPv.length > 0 && (
+                  <>
+                    {' · '}Best line:{' '}
+                    <span className="font-mono text-[#88c29d]">{pvUciToSan(activeLeak.fen, leakFixPv)}</span>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
           {refutationPv.length > 0 && (
             <InteractiveLinePlayer
               key={previewResetKey}
@@ -414,6 +511,39 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
               <Bookmark className="h-4 w-4" />
             </button>
           </div>
+
+          {colorLeaks.length > 0 && (
+            <div className="space-y-1.5 border-t border-[#c8a15a]/12 pt-3">
+              <div className="text-[11px] font-medium text-[#8a7a67]">
+                Opening Leaks ({userColor === 'w' ? 'White' : 'Black'})
+              </div>
+              <div className="max-h-36 space-y-1 overflow-y-auto">
+                {colorLeaks.map((leak) => (
+                  <button
+                    key={leak.id}
+                    type="button"
+                    onClick={() => {
+                      sfx.play('toggle');
+                      loadOpeningLeak(leak);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-xs px-2.5 py-2 text-left text-xs transition cursor-pointer ${
+                      activeLeak?.id === leak.id
+                        ? 'bg-[#2a2018] text-[#f4ead8]'
+                        : 'text-[#d4c4ac] hover:bg-[#241c16]'
+                    }`}
+                  >
+                    <span className="truncate font-mono text-[11px]">
+                      {leak.lineSan ? `${leak.lineSan} ` : `${leak.moveNumber}. `}
+                      <span className="text-[#e58982]">{leak.topPlayedMove.san}</span>
+                    </span>
+                    <span className="ml-2 shrink-0 font-mono text-[11px] text-[#dfbe7a]">
+                      {leak.visits}x · {leak.scorePct}%
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {novelties.length > 0 && (
             <div className="space-y-1.5 border-t border-[#c8a15a]/12 pt-3">
@@ -451,6 +581,8 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({ novelties, onRefresh
                       setPreviewStep(null);
                       setPreviewResetKey((k) => k + 1);
                       setSavedNotice(null);
+                      setActiveLeak(null);
+                      setLeakQueuedMsg(null);
                     }}
                     className="flex w-full items-center justify-between rounded-xs px-2.5 py-2 text-left text-xs text-[#d4c4ac] transition hover:bg-[#241c16] cursor-pointer"
                   >
