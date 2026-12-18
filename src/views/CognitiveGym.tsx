@@ -3,6 +3,7 @@ import { Eye, EyeOff } from 'lucide-react';
 import { loadLazyPuzzlePool } from '../data/puzzlePool';
 import { CORE_CORPUS } from '../data/tacticsCorpus';
 import { updateCalibration } from '../db/database';
+import { extractUserGameBaits } from '../engine/baitGenerator';
 import { sfx } from '../engine/soundHaptics';
 import { extractUserGameGymPositions, type GymPoolSource } from '../engine/userGymPool';
 import type { CorpusItem, GameRecord, MomentRecord, SkillProfileRecord } from '../types';
@@ -29,8 +30,10 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
   const [pool, setPool] = useState<CorpusItem[]>(CORE_CORPUS);
   const [poolSource, setPoolSource] = useState<GymPoolSource>('mix');
   const userPool = useMemo(() => extractUserGameGymPositions(games, moments), [games, moments]);
+  const userBaits = useMemo(() => extractUserGameBaits(games, moments), [games, moments]);
+  const hasUserContent = userPool.length > 0 || userBaits.length > 0;
   const effectiveSource: GymPoolSource =
-    userPool.length === 0 && poolSource === 'my_games' ? 'library' : poolSource;
+    !hasUserContent && poolSource === 'my_games' ? 'library' : poolSource;
 
   useEffect(() => {
     let cancelled = false;
@@ -98,7 +101,7 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {mode !== 'bait' && userPool.length > 0 && (
+          {hasUserContent && (
             <div
               role="group"
               aria-label="Gym board source"
@@ -114,7 +117,7 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
                   {
                     id: 'my_games',
                     label: 'My Games',
-                    title: `Only positions from your uploaded games (${userPool.length} ready)`,
+                    title: `Only positions from your uploaded games (${userPool.length + userBaits.length} ready)`,
                   },
                   {
                     id: 'library',
@@ -211,7 +214,16 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
           onRefreshData={onRefreshData}
         />
       )}
-      {mode === 'bait' && <BaitDrill profile={profile} onRefreshData={onRefreshData} />}
+      {mode === 'bait' && (
+        <BaitDrill
+          libraryPool={pool}
+          userPool={userPool}
+          userBaits={userBaits}
+          poolSource={effectiveSource}
+          profile={profile}
+          onRefreshData={onRefreshData}
+        />
+      )}
     </div>
   );
 };

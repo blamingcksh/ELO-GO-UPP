@@ -8,6 +8,10 @@ import { InteractiveLinePlayer } from '../../components/InteractiveLinePlayer';
 import { BAIT_DRILLS } from '../../data/tacticsCorpus';
 import { updateSkillDna } from '../../db/database';
 import {
+  generateBaitChallenge,
+  type DynamicBaitChallenge,
+} from '../../engine/baitGenerator';
+import {
   formatMove,
   formatUciMove,
   localizeChessText,
@@ -16,42 +20,21 @@ import {
 import { applyUciMove, oppositeColor } from '../../engine/physics';
 import { judgeBaitRefutationMove } from '../../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../../engine/soundHaptics';
+import type { GymPoolSource } from '../../engine/userGymPool';
 import { useSwipe } from '../../hooks/useGestures';
-import type { BaitDrillItem, Color, SkillProfileRecord } from '../../types';
+import type { Color, CorpusItem, SkillProfileRecord } from '../../types';
 
 interface BaitDrillProps {
+  libraryPool: CorpusItem[];
+  userPool: CorpusItem[];
+  userBaits: DynamicBaitChallenge[];
+  poolSource: GymPoolSource;
   profile: SkillProfileRecord;
   onRefreshData: () => Promise<void>;
 }
 
 const EMPTY_SHAPES: DrawShape[] = [];
 
-function shuffleArray<T>(arr: T[]): T[] {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
-
-export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) => {
-  const notationStyle = useNotationStyle();
-  const [shuffledBaits, setShuffledBaits] = useState<BaitDrillItem[]>(() =>
-    shuffleArray(BAIT_DRILLS)
-  );
-  const [baitIdx, setBaitIdx] = useState(0);
-  const bait: BaitDrillItem = shuffledBaits[baitIdx % shuffledBaits.length];
-
-  const [baitPhase, setBaitPhase] = useState<'VERDICT' | 'PROVE_REFUTE' | 'DONE'>('VERDICT');
-  const [baitFen, setBaitFen] = useState(bait.fen);
-  const [baitLastMove, setBaitLastMove] = useState<[Key, Key] | undefined>(undefined);
-  const [baitReplayShapes, setBaitReplayShapes] = useState<DrawShape[]>(EMPTY_SHAPES);
-  const [expectedPv, setExpectedPv] = useState<string[]>(bait.refutationPvUci);
-  const [baitRefuteStep, setBaitRefuteStep] = useState(0);
-  const [baitWrongCount, setBaitWrongCount] = useState(0);
-  const [checkingEngine, setCheckingEngine] = useState(false);
-  const [snapVersion, setSnapVersion] = useState(0);
 type BaitStatusState =
   | null
   | { kind: 'timeout' }
@@ -62,10 +45,31 @@ type BaitStatusState =
   | { kind: 'wrong_move'; move: Move }
   | { kind: 'refuted' }
   | { kind: 'continue'; move: Move; inCheck: boolean };
+
+export const BaitDrill: React.FC<BaitDrillProps> = ({
+  libraryPool,
+  userPool,
+  userBaits,
+  poolSource,
+  profile,
+  onRefreshData,
+}) => {
+  const notationStyle = useNotationStyle();
+  const [bait, setBait] = useState<DynamicBaitChallenge | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [roundCount, setRoundCount] = useState(1);
+
+  const [baitPhase, setBaitPhase] = useState<'VERDICT' | 'PROVE_REFUTE' | 'DONE'>('VERDICT');
+  const [baitFen, setBaitFen] = useState<string>(new Chess().fen());
+  const [baitLastMove, setBaitLastMove] = useState<[Key, Key] | undefined>(undefined);
+  const [baitReplayShapes, setBaitReplayShapes] = useState<DrawShape[]>(EMPTY_SHAPES);
+  const [expectedPv, setExpectedPv] = useState<string[]>([]);
+  const [baitRefuteStep, setBaitRefuteStep] = useState(0);
+  const [baitWrongCount, setBaitWrongCount] = useState(0);
+  const [checkingEngine, setCheckingEngine] = useState(false);
+  const [snapVersion, setSnapVersion] = useState(0);
   const [baitStreak, setBaitStreak] = useState(0);
-  const [boardOrientation, setBoardOrientation] = useState<Color>(
-    () => new Chess(bait.fen).turn() as Color
-  );
+  const [boardOrientation, setBoardOrientation] = useState<Color>('w');
   const [baitTimeLeft, setBaitTimeLeft] = useState(profile.calibration.baitSeconds);
   const [baitStatusState, setBaitStatusState] = useState<BaitStatusState>(null);
 
@@ -73,6 +77,9 @@ type BaitStatusState =
   const verdictLockedRef = useRef(false);
   const lastTickRef = useRef<number | null>(null);
   const replySoundTimerRef = useRef<number | null>(null);
+  const seenIdsRef = useRef<Set<string>>(new Set());
+  const roundIdxRef = useRef(0);
+  const loadedSourceRef = useRef<GymPoolSource>(poolSource);
 
   useEffect(() => {
     return () => {
@@ -82,18 +89,67 @@ type BaitStatusState =
     };
   }, []);
 
-  // Pure countdown interval — paused while checking engine
+  const loadNextBait = async (sourceOverride: GymPoolSource = poolSource) => {
+    loadedSourceRef.current = sourceOverride;
+    setLoading(true);
+    finishedRef.current = false;
+    verdictLockedRef.current = false;
+    lastTickRef.current = null;
+    setCheckingEngine(false);
+    setBaitPhase('VERDICT');
+    setBaitLastMove(undefined);
+    setBaitReplayShapes(EMPTY_SHAPES);
+    setBaitRefuteStep(0);
+    setBaitWrongCount(0);
+    setBaitStatusState(null);
+    setBaitTimeLeft(profile.calibration.baitSeconds);
+
+    try {
+      const idx = roundIdxRef.current++;
+      const next = await generateBaitChallenge({
+        libraryPool,
+        userPool,
+        userBaits,
+        curatedBaits: BAIT_DRILLS,
+        source: sourceOverride,
+        roundIdx: idx,
+        seenIds: seenIdsRef.current,
+      });
+      setBait(next);
+      setBaitFen(next.fen);
+      setBoardOrientation(new Chess(next.fen).turn() as Color);
+      setExpectedPv(next.refutationPvUci);
+      setRoundCount(idx + 1);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    if (baitPhase === 'DONE' || checkingEngine) return;
+    if (!bait && !loading) {
+      loadNextBait(poolSource);
+    }
+  }, [libraryPool.length, userPool.length, userBaits.length]);
+
+  useEffect(() => {
+    if (loadedSourceRef.current === poolSource) return;
+    seenIdsRef.current.clear();
+    roundIdxRef.current = 0;
+    loadNextBait(poolSource);
+  }, [poolSource]);
+
+  // Pure countdown interval — paused while loading or checking engine
+  useEffect(() => {
+    if (!bait || loading || baitPhase === 'DONE' || checkingEngine) return;
     const id = window.setInterval(() => {
       setBaitTimeLeft((t) => (t <= 1 ? 0 : t - 1));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [baitPhase, bait.id, checkingEngine]);
+  }, [bait?.id, loading, baitPhase, checkingEngine]);
 
   // Audio ticks & timeout handling outside state updaters (StrictMode safe)
   useEffect(() => {
-    if (baitPhase === 'DONE' || checkingEngine) return;
+    if (!bait || loading || baitPhase === 'DONE' || checkingEngine) return;
 
     if (baitTimeLeft > 0 && baitTimeLeft <= 3 && lastTickRef.current !== baitTimeLeft) {
       lastTickRef.current = baitTimeLeft;
@@ -112,36 +168,12 @@ type BaitStatusState =
         await onRefreshData();
       })();
     }
-  }, [baitTimeLeft, baitPhase, bait.id, bait.explanation, checkingEngine]);
-
-  const selectBaitDrill = (nextIdx: number) => {
-    let deck = shuffledBaits;
-    let idx = nextIdx;
-    if (nextIdx >= deck.length) {
-      deck = shuffleArray(BAIT_DRILLS);
-      setShuffledBaits(deck);
-      idx = 0;
-    }
-    const next = deck[idx];
-    finishedRef.current = false;
-    verdictLockedRef.current = false;
-    lastTickRef.current = null;
-    setBaitIdx(idx);
-    setBaitPhase('VERDICT');
-    setBaitFen(next.fen);
-    setBoardOrientation(new Chess(next.fen).turn() as Color);
-    setBaitLastMove(undefined);
-    setBaitReplayShapes(EMPTY_SHAPES);
-    setExpectedPv(next.refutationPvUci);
-    setBaitRefuteStep(0);
-    setBaitWrongCount(0);
-    setCheckingEngine(false);
-    setBaitTimeLeft(profile.calibration.baitSeconds);
-    setBaitStatusState(null);
-  };
+  }, [baitTimeLeft, loading, baitPhase, bait?.id, checkingEngine]);
 
   const handleBaitVerdict = async (claimSound: boolean) => {
-    if (baitPhase !== 'VERDICT' || finishedRef.current || verdictLockedRef.current) return;
+    if (!bait || loading || baitPhase !== 'VERDICT' || finishedRef.current || verdictLockedRef.current) {
+      return;
+    }
     verdictLockedRef.current = true;
     const turn = new Chess(bait.fen).turn() as Color;
     if (claimSound === bait.isSound) {
@@ -183,7 +215,7 @@ type BaitStatusState =
   };
 
   const handleBaitRefuteMove = async (from: string, to: string, promotion?: string) => {
-    if (baitPhase !== 'PROVE_REFUTE' || checkingEngine || finishedRef.current) {
+    if (!bait || baitPhase !== 'PROVE_REFUTE' || checkingEngine || finishedRef.current) {
       setSnapVersion((v) => v + 1);
       return;
     }
@@ -262,52 +294,75 @@ type BaitStatusState =
 
   const baitSwipe = useSwipe({
     onSwipeLeft: () => {
+      if (loading) return;
       if (baitPhase === 'VERDICT') handleBaitVerdict(false);
-      else if (baitPhase === 'DONE') selectBaitDrill(baitIdx + 1);
+      else if (baitPhase === 'DONE') loadNextBait();
     },
     onSwipeRight: () => {
+      if (loading) return;
       if (baitPhase === 'VERDICT') handleBaitVerdict(true);
     },
-    disabled: baitPhase === 'PROVE_REFUTE',
+    disabled: baitPhase === 'PROVE_REFUTE' || loading,
   });
 
   const baitArrow = useMemo<DrawShape[]>(
-    () => [
-      {
-        orig: bait.temptingUci.slice(0, 2) as DrawShape['orig'],
-        dest: bait.temptingUci.slice(2, 4) as DrawShape['dest'],
-        brush: 'yellow',
-      },
-    ],
-    [bait.temptingUci]
+    () =>
+      bait
+        ? [
+            {
+              orig: bait.temptingUci.slice(0, 2) as DrawShape['orig'],
+              dest: bait.temptingUci.slice(2, 4) as DrawShape['dest'],
+              brush: 'yellow',
+            },
+          ]
+        : EMPTY_SHAPES,
+    [bait?.temptingUci]
   );
 
-  const baitTurn = useMemo(() => new Chess(bait.fen).turn() as Color, [bait.fen]);
+  const baitTurn = useMemo(
+    () => (bait ? (new Chess(bait.fen).turn() as Color) : 'w'),
+    [bait?.fen]
+  );
   const temptingMoveLabel = useMemo(
-    () => formatUciMove(bait.fen, bait.temptingUci, notationStyle),
-    [bait.fen, bait.temptingUci, notationStyle]
+    () => (bait ? formatUciMove(bait.fen, bait.temptingUci, notationStyle) : ''),
+    [bait?.fen, bait?.temptingUci, notationStyle]
   );
   const replayPv = useMemo(
-    () => (bait.isSound ? bait.refutationPvUci : [bait.temptingUci, ...bait.refutationPvUci]),
-    [bait.isSound, bait.temptingUci, bait.refutationPvUci]
+    () =>
+      !bait
+        ? []
+        : bait.isSound
+          ? bait.refutationPvUci
+          : [bait.temptingUci, ...bait.refutationPvUci],
+    [bait?.isSound, bait?.temptingUci, bait?.refutationPvUci]
   );
   const localizePv = useMemo(
     () =>
-      bait.isSound
-        ? bait.refutationPvUci.length > 0
-          ? bait.refutationPvUci
-          : [bait.temptingUci]
-        : [bait.temptingUci, ...bait.refutationPvUci],
-    [bait.isSound, bait.temptingUci, bait.refutationPvUci]
+      !bait
+        ? []
+        : bait.isSound
+          ? bait.refutationPvUci.length > 0
+            ? bait.refutationPvUci
+            : [bait.temptingUci]
+          : [bait.temptingUci, ...bait.refutationPvUci],
+    [bait?.isSound, bait?.temptingUci, bait?.refutationPvUci]
   );
   const displayTitle = useMemo(
-    () => localizeChessText(bait.title, bait.fen, localizePv, notationStyle),
-    [bait.title, bait.fen, localizePv, notationStyle]
+    () => (bait ? localizeChessText(bait.title, bait.fen, localizePv, notationStyle) : ''),
+    [bait?.title, bait?.fen, localizePv, notationStyle]
   );
   const displayExplanation = useMemo(
-    () => localizeChessText(bait.explanation, bait.fen, localizePv, notationStyle),
-    [bait.explanation, bait.fen, localizePv, notationStyle]
+    () => (bait ? localizeChessText(bait.explanation, bait.fen, localizePv, notationStyle) : ''),
+    [bait?.explanation, bait?.fen, localizePv, notationStyle]
   );
+
+  if (!bait) {
+    return (
+      <div className="flex h-64 items-center justify-center">
+        <div className="h-2 w-2 rounded-full bg-[#c8a15a] animate-ping" />
+      </div>
+    );
+  }
 
   const baitStatus = !baitStatusState
     ? null
@@ -365,7 +420,19 @@ type BaitStatusState =
         <div className="space-y-4">
           <div className="flex items-baseline justify-between gap-2 border-b border-[#c8a15a]/12 pb-3">
             <div>
-              <span className="font-serif text-xl font-semibold text-[#f4ead8]">{displayTitle}</span>
+              <div className="flex flex-wrap items-baseline gap-2">
+                <span className="font-serif text-xl font-semibold text-[#f4ead8]">
+                  {baitPhase === 'VERDICT' ? bait.neutralPrompt : displayTitle}
+                </span>
+                {bait.sourceMeta && (
+                  <span
+                    title={`From your game vs ${bait.sourceMeta.opponent}`}
+                    className="inline-flex items-center rounded-xs border border-[#c8a15a]/30 bg-[#c8a15a]/10 px-2 py-0.5 text-[10px] font-medium text-[#dfbe7a]"
+                  >
+                    Your game · Move {bait.sourceMeta.moveNumber}
+                  </span>
+                )}
+              </div>
               <div className="mt-1 flex items-center gap-2 text-xs text-[#9e8f7b]">
                 <span>
                   {baitTurn === 'w' ? 'White' : 'Black'} plays{' '}
@@ -380,7 +447,7 @@ type BaitStatusState =
                 </span>
               )}
               <span className="font-mono text-[11px] text-[#756756]">
-                {baitIdx + 1}/{shuffledBaits.length}
+                #{roundCount}
               </span>
               <span className="rounded-sm border border-[#c8a15a]/35 bg-[#c8a15a]/12 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#dfbe7a]">
                 {baitTimeLeft}s
@@ -390,6 +457,7 @@ type BaitStatusState =
 
           {baitPhase === 'VERDICT' && (
             <SwipeVerdictRail
+              disabled={loading}
               onSound={() => handleBaitVerdict(true)}
               onRefute={() => handleBaitVerdict(false)}
             />
@@ -425,7 +493,11 @@ type BaitStatusState =
         </div>
 
         {baitPhase === 'DONE' && (
-          <SwipeNextPill onNext={() => selectBaitDrill(baitIdx + 1)} />
+          <SwipeNextPill
+            label={loading ? 'Generating...' : undefined}
+            disabled={loading}
+            onNext={() => loadNextBait()}
+          />
         )}
       </div>
     </div>
