@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Chess, type Square } from 'chess.js';
+import { Chess, type Move, type Square } from 'chess.js';
 import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
 import { ChessBoard } from '../../components/ChessBoard';
 import { SwipeNextPill } from '../../components/GestureControls';
 import { InteractiveLinePlayer } from '../../components/InteractiveLinePlayer';
 import { updateCalibration, updateSkillDna } from '../../db/database';
+import { formatMove, useNotationStyle } from '../../engine/notation';
 import { applyUciMove, computeBoardPhysics, moveToUci } from '../../engine/physics';
 import { sfx } from '../../engine/soundHaptics';
 import { stockfish } from '../../engine/stockfish';
@@ -21,7 +22,13 @@ interface VizDrillProps {
 interface VizChallenge {
   startFen: string;
   orientation: Color;
-  moveLabels: Array<{ prefix: string; san: string }>;
+  moveLabels: Array<{
+    prefix: string;
+    san: string;
+    move: Move;
+    inCheck: boolean;
+    isCheckmate: boolean;
+  }>;
   pvUci: string[];
   targetSquares: Square[];
   prompt: string;
@@ -64,7 +71,7 @@ async function buildVizChallenge(
   ]);
 
   const sim = new Chess(chosen.fen);
-  const moveLabels: Array<{ prefix: string; san: string }> = [];
+  const moveLabels: VizChallenge['moveLabels'] = [];
   const pvUci: string[] = [];
 
   // Track exact location of pieces that actually moved so prompts test real calculation
@@ -108,6 +115,9 @@ async function buildVizChallenge(
     moveLabels.push({
       prefix: mv.color === 'w' ? `${moveNum}.` : i === 0 ? `${moveNum}...` : '',
       san: mv.san,
+      move: mv,
+      inCheck: sim.inCheck(),
+      isCheckmate: sim.isCheckmate(),
     });
     pvUci.push(moveToUci(mv));
     lastMovedTo = mv.to;
@@ -194,6 +204,7 @@ async function buildVizChallenge(
 }
 
 export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData }) => {
+  const notationStyle = useNotationStyle();
   const [viz, setViz] = useState<VizChallenge | null>(null);
   const [vizLoading, setVizLoading] = useState(false);
   const [vizRevealed, setVizRevealed] = useState(false);
@@ -263,7 +274,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData
       sfx.play('wrong');
       setWrongSquare(sq);
       setVizStreak(0);
-      setVizStatus(`Drift · tapped ${sq}, expected ${viz.targetSquares.join(', ')}`);
+      setVizStatus(`Missed · tapped ${sq}, right square was ${viz.targetSquares.join(', ')}`);
       if (profile.calibration.vizPlyDepth > 3) {
         const lowered = profile.calibration.vizPlyDepth - 1;
         loadedDepthRef.current = lowered;
@@ -331,10 +342,14 @@ export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData
               {viz.moveLabels.map((m, idx) => (
                 <span
                   key={idx}
-                  className="salon-inset rounded-sm px-3 py-1.5 font-mono text-sm font-medium text-[#f4ead8]"
+                  className="salon-inset whitespace-nowrap rounded-sm px-3 py-1.5 font-mono text-sm font-medium text-[#f4ead8]"
                 >
                   {m.prefix && <span className="mr-1.5 text-[#8a7a67]">{m.prefix}</span>}
-                  {m.san}
+                  {formatMove(m.move, {
+                    style: notationStyle,
+                    inCheck: m.inCheck,
+                    isCheckmate: m.isCheckmate,
+                  })}
                 </span>
               ))}
             </div>

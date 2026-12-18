@@ -5,6 +5,7 @@ import {
   clearAllUserData,
   updateCalibration,
 } from '../db/database';
+import { notation, useNotationStyle } from '../engine/notation';
 import { sfx } from '../engine/soundHaptics';
 import type { BrutalCalibration, MiningMode, SkillProfileRecord } from '../types';
 
@@ -24,6 +25,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [confirmReset, setConfirmReset] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const notationStyle = useNotationStyle();
 
   useEffect(() => {
     if (!open) {
@@ -127,7 +129,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="mt-4 space-y-5 text-xs">
           {/* Review Settings */}
           <div className="space-y-3">
-            <div className="font-medium tracking-wide text-[#c8a15a]">Review &amp; Scanner</div>
+            <div className="font-medium tracking-wide text-[#c8a15a]">Review &amp; Display</div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[#eae0ce]">Move notation</div>
+                <div className="text-[11px] text-[#8a7a67]">
+                  Piece icon + path (♞&#xFE0E; g1 → f3) or classic (Nf3)
+                </div>
+              </div>
+              <div className="inline-flex shrink-0 rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (notationStyle !== 'visual') {
+                      sfx.play('toggle');
+                      notation.setStyle('visual');
+                    }
+                  }}
+                  className={`rounded-xs px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                    notationStyle === 'visual'
+                      ? 'bg-[#2a2018] text-[#dfbe7a]'
+                      : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                  }`}
+                >
+                  Visual
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (notationStyle !== 'san') {
+                      sfx.play('toggle');
+                      notation.setStyle('san');
+                    }
+                  }}
+                  className={`rounded-xs px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                    notationStyle === 'san'
+                      ? 'bg-[#2a2018] text-[#dfbe7a]'
+                      : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                  }`}
+                >
+                  Classic (SAN)
+                </button>
+              </div>
+            </div>
 
             <div className="flex items-center justify-between gap-3">
               <div>
@@ -151,7 +196,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="text-[#eae0ce]">Repeat timer</div>
-                <div className="text-[11px] text-[#8a7a67]">Seconds per spaced-repetition drill</div>
+                <div className="text-[11px] text-[#8a7a67]">Seconds per repeat puzzle</div>
               </div>
               <div className="flex items-center gap-2">
                 <input
@@ -239,7 +284,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="text-[#eae0ce]">Look Ahead depth</div>
-                <div className="text-[11px] text-[#8a7a67]">Plies to visualize mentally</div>
+                <div className="text-[11px] text-[#8a7a67]">Steps to picture ahead</div>
               </div>
               <div className="flex items-center gap-2">
                 <input
@@ -308,7 +353,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="text-[#eae0ce]">Trap or Real timer</div>
-                <div className="text-[11px] text-[#8a7a67]">Seconds per verdict or refutation</div>
+                <div className="text-[11px] text-[#8a7a67]">Seconds to judge or punish a trap</div>
               </div>
               <div className="flex items-center gap-2">
                 <input

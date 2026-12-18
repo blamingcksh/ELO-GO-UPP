@@ -105,7 +105,11 @@ describe('puzzleJudge', () => {
       analyzer,
     });
 
-    expect(res).toEqual({ outcome: 'wrong', moveSan: 'g4' });
+    expect(res).toMatchObject({
+      outcome: 'wrong',
+      moveSan: 'g4',
+      move: expect.objectContaining({ from: 'g2', to: 'g4', san: 'g4' }),
+    });
   });
 
   it('validates Steelman survival tolerance and rejects >13% drops', async () => {
@@ -123,7 +127,12 @@ describe('puzzleJudge', () => {
       steelmanPliesDone: 0,
       analyzer,
     });
-    expect(wrong).toEqual({ outcome: 'wrong', moveSan: 'f3', dropPct: 20 });
+    expect(wrong).toMatchObject({
+      outcome: 'wrong',
+      moveSan: 'f3',
+      dropPct: 20,
+      move: expect.objectContaining({ from: 'f2', to: 'f3', san: 'f3' }),
+    });
   });
 
   it('accepts engine-verified alternate Bait refutations', async () => {
@@ -198,7 +207,12 @@ describe('puzzleJudge', () => {
       onOriginalPv: false,
       analyzer: steelmanAnalyzer,
     });
-    expect(deviatedBlunder).toEqual({ outcome: 'wrong', moveSan: 'f3', dropPct: 25 });
+    expect(deviatedBlunder).toMatchObject({
+      outcome: 'wrong',
+      moveSan: 'f3',
+      dropPct: 25,
+      move: expect.objectContaining({ from: 'f2', to: 'f3', san: 'f3' }),
+    });
   });
 
   it('builds replay branches for main line, deviated timeout, deviated solve, and Steelman continuation', async () => {

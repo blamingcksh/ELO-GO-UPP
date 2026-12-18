@@ -27,6 +27,7 @@ import {
   type SyncResult,
 } from '../engine/importer';
 import { mineGamesDeepAutopsy, type MineProgress } from '../engine/miner';
+import { formatOpeningLeakLine, useNotationStyle } from '../engine/notation';
 import {
   detectOpeningLeaks,
   summarizeClockDiscipline,
@@ -100,6 +101,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
   onOpenLeakInLab,
   onOpenGameInReview,
 }) => {
+  const notationStyle = useNotationStyle();
   const [source, setSource] = useState<SyncSource>('lichess');
   const [lichessUser, setLichessUser] = useState(
     () => localStorage.getItem('crucible_lichess_user') ?? ''
@@ -620,7 +622,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
           <div className="mt-3 font-serif text-4xl font-semibold text-[#f4ead8]">
             {profile.calibration.vizPlyDepth}
           </div>
-          <div className="mt-1 text-[11px] text-[#8a7a67]">plies · Look Ahead</div>
+          <div className="mt-1 text-[11px] text-[#8a7a67]">steps · Look Ahead</div>
         </button>
 
         <button
@@ -731,22 +733,26 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                   <span className="text-[11px] text-[#756756]">Recurring traps &amp; low-score lines</span>
                 </div>
                 <div className="space-y-1">
-                  {openingLeaks.map((leak) => (
-                    <div
-                      key={leak.id}
-                      className="flex items-center justify-between gap-2 rounded-xs border border-[#c8a15a]/12 bg-[#140f0b]/60 px-2.5 py-1.5 text-xs"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className={`h-2 w-2 shrink-0 rounded-full ring-1 ring-[#c8a15a]/40 ${
-                            leak.userColor === 'w' ? 'bg-[#f4ead8]' : 'bg-[#2a2018]'
-                          }`}
-                        />
-                        <span className="truncate font-mono text-[11px] text-[#d4c4ac]">
-                          {leak.lineSan ? `${leak.lineSan} ` : `${leak.moveNumber}. `}
-                          <span className="text-[#e58982]">{leak.topPlayedMove.san}</span>
-                        </span>
-                      </div>
+                  {openingLeaks.map((leak) => {
+                    const formattedLeak = formatOpeningLeakLine(leak, notationStyle);
+                    return (
+                      <div
+                        key={leak.id}
+                        className="flex items-center justify-between gap-2 rounded-xs border border-[#c8a15a]/12 bg-[#140f0b]/60 px-2.5 py-1.5 text-xs"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-full ring-1 ring-[#c8a15a]/40 ${
+                              leak.userColor === 'w' ? 'bg-[#f4ead8]' : 'bg-[#2a2018]'
+                            }`}
+                          />
+                          <span className="flex min-w-0 items-center gap-1 font-mono text-[11px] text-[#d4c4ac]">
+                            <span className="truncate">{formattedLeak.prefixText}</span>
+                            <span className="shrink-0 text-[#e58982]">
+                              {formattedLeak.playedMoveText}
+                            </span>
+                          </span>
+                        </div>
                       <div className="flex shrink-0 items-center gap-2">
                         <span className="font-mono text-[11px] text-[#8a7a67]">
                           {leak.visits}x · {leak.scorePct}%
@@ -763,7 +769,8 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                         </button>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}

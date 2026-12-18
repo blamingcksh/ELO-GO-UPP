@@ -19,6 +19,13 @@ import { ChessBoard } from '../components/ChessBoard';
 import { InteractiveLinePlayer, type ReplayStep } from '../components/InteractiveLinePlayer';
 import { db, updateSkillDna } from '../db/database';
 import { queueOpeningLeakToFsrs } from '../engine/fsrsManager';
+import {
+  formatMoveSequence,
+  formatOpeningLeakLine,
+  formatPvLine,
+  formatUciMove,
+  useNotationStyle,
+} from '../engine/notation';
 import { detectOpeningLeaks, type OpeningLeakNode } from '../engine/openingLeaks';
 import {
   applyUciMove,
@@ -26,7 +33,6 @@ import {
   createChessFromPgnStart,
   moveToUci,
   oppositeColor,
-  pvUciToSan,
 } from '../engine/physics';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { scoreCpForColor, stockfish, type EngineLine } from '../engine/stockfish';
@@ -83,11 +89,11 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   onClearPendingLeak,
   onRefreshData,
 }) => {
+  const notationStyle = useNotationStyle();
   const [is960, setIs960] = useState(false);
   const [startFen, setStartFen] = useState<string>(new Chess().fen());
   const [fen, setFen] = useState<string>(startFen);
   const [movesUci, setMovesUci] = useState<string[]>([]);
-  const [movesSan, setMovesSan] = useState<string[]>([]);
   const [lastMove, setLastMove] = useState<[Key, Key] | undefined>(undefined);
   const [sparMode, setSparMode] = useState(false);
   const [userColor, setUserColor] = useState<Color>('w');
@@ -193,10 +199,8 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   const loadOpeningLeak = async (leak: OpeningLeakNode) => {
     const freshStart = new Chess().fen();
     const sim = new Chess(freshStart);
-    const sans: string[] = [];
     for (const u of leak.movesUci) {
-      const mv = applyUciMove(sim, u);
-      if (mv) sans.push(mv.san);
+      applyUciMove(sim, u);
     }
     const finalUci = leak.movesUci[leak.movesUci.length - 1];
     setIs960(false);
@@ -206,7 +210,6 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     setStartFen(freshStart);
     setFen(sim.fen());
     setMovesUci(leak.movesUci);
-    setMovesSan(sans);
     setLastMove(
       finalUci && finalUci.length >= 4
         ? [finalUci.slice(0, 2) as Key, finalUci.slice(2, 4) as Key]
@@ -247,7 +250,6 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           playChessMoveSound(replyMv, chess.inCheck());
           setFen(chess.fen());
           setMovesUci([reply]);
-          setMovesSan([replyMv.san]);
           setLastMove([reply.slice(0, 2) as Key, reply.slice(2, 4) as Key]);
           await evaluateCurrentPosition(chess.fen(), 'b', startFen, is960);
         }
@@ -281,11 +283,9 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     const uci = moveToUci(mv);
     const nextFen = chess.fen();
     const nextUcis = [...movesUci, uci];
-    const nextSans = [...movesSan, mv.san];
 
     setFen(nextFen);
     setMovesUci(nextUcis);
-    setMovesSan(nextSans);
     setLastMove([from as Key, to as Key]);
     setPreviewStep(null);
     setSavedNotice(null);
@@ -301,7 +301,6 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           window.setTimeout(() => playChessMoveSound(replyMv, chess.inCheck()), 90);
           setFen(chess.fen());
           setMovesUci([...nextUcis, reply]);
-          setMovesSan([...nextSans, replyMv.san]);
           setLastMove([reply.slice(0, 2) as Key, reply.slice(2, 4) as Key]);
           await evaluateCurrentPosition(chess.fen(), userColor);
           return;
@@ -319,15 +318,12 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     sfx.play('toggle');
     const nextUcis = movesUci.slice(0, plyCount);
     const sim = new Chess(startFen);
-    const nextSans: string[] = [];
     for (const u of nextUcis) {
-      const mv = applyUciMove(sim, u);
-      if (mv) nextSans.push(mv.san);
+      applyUciMove(sim, u);
     }
     const lastUci = nextUcis[nextUcis.length - 1];
     setFen(sim.fen());
     setMovesUci(nextUcis);
-    setMovesSan(nextSans);
     setLastMove(
       lastUci && lastUci.length >= 4
         ? [lastUci.slice(0, 2) as Key, lastUci.slice(2, 4) as Key]
@@ -371,7 +367,6 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     setStartFen(freshFen);
     setFen(freshFen);
     setMovesUci([]);
-    setMovesSan([]);
     setLastMove(undefined);
     setTopLines([]);
     setRefutationPv([]);
@@ -407,7 +402,6 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
         setStartFen(c.fen());
         setFen(c.fen());
         setMovesUci([]);
-        setMovesSan([]);
         setLastMove(undefined);
         setPreviewStep(null);
         setShowImportBox(false);
@@ -425,11 +419,9 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
       const baseSim = createChessFromPgnStart(raw);
       const baseFen = baseSim.fen();
       const ucis: string[] = [];
-      const sans: string[] = [];
       for (const mv of history) {
         baseSim.move(mv);
         ucis.push(moveToUci(mv));
-        sans.push(mv.san);
       }
       const lastUci = ucis[ucis.length - 1];
       evalSeqRef.current++;
@@ -439,7 +431,6 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
       setStartFen(baseFen);
       setFen(baseSim.fen());
       setMovesUci(ucis);
-      setMovesSan(sans);
       setLastMove(
         lastUci && lastUci.length >= 4
           ? [lastUci.slice(0, 2) as Key, lastUci.slice(2, 4) as Key]
@@ -460,9 +451,10 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     const alreadySaved = novelties.some(
       (n) => n.startFen === startFen && n.movesUci.join(' ') === movesKey
     );
+    const defaultName = `${is960 ? 'Freestyle ' : ''}${formatPvLine(startFen, movesUci, notationStyle, { maxMoves: 3 })}`;
     const rec: NoveltyRecord = {
       id: `nov-${Date.now()}`,
-      name: weaponName.trim() || `${is960 ? 'Freestyle ' : ''}${movesSan.slice(0, 4).join(' ')}`,
+      name: weaponName.trim() || defaultName,
       startFen,
       movesUci,
       is960,
@@ -505,6 +497,10 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     [games, moments, userColor]
   );
 
+  const displayMoves = useMemo(
+    () => formatMoveSequence(startFen, movesUci, notationStyle),
+    [startFen, movesUci, notationStyle]
+  );
   const currentTurn = useMemo(() => new Chess(fen).turn() as Color, [fen]);
   const previewShapes = useMemo<DrawShape[]>(
     () => (previewStep?.nextArrow ? [previewStep.nextArrow] : EMPTY_SHAPES),
@@ -705,7 +701,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           />
           {is960 && (
             <div className="mt-1.5 text-[11px] text-[#8a7a67]">
-              Freestyle back-rank · castling off
+              Freestyle setup · castling off
             </div>
           )}
           {previewStep && (
@@ -726,21 +722,19 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
               </button>
             </div>
           )}
-          {movesSan.length > 0 && (
+          {displayMoves.length > 0 && (
             <div className="mt-2.5 flex w-full max-w-[540px] flex-wrap gap-1 font-mono text-xs text-[#9e8f7b]">
-              {movesSan.map((san, idx) => (
+              {displayMoves.map((mv, idx) => (
                 <button
-                  key={idx}
+                  key={mv.ply}
                   type="button"
                   disabled={analyzing}
                   onClick={() => jumpToPly(idx + 1)}
-                  title={`Jump to ply ${idx + 1}`}
-                  className="rounded-xs px-1 py-0.5 hover:bg-[#241c16] hover:text-[#f4ead8] cursor-pointer"
+                  title={`Jump to step ${idx + 1}`}
+                  className="whitespace-nowrap rounded-xs px-1.5 py-0.5 hover:bg-[#241c16] hover:text-[#f4ead8] cursor-pointer"
                 >
-                  {idx % 2 === 0 && (
-                    <span className="mr-1 text-[#756756]">{Math.floor(idx / 2) + 1}.</span>
-                  )}
-                  {san}
+                  {mv.prefix && <span className="mr-1 text-[#756756]">{mv.prefix}</span>}
+                  {mv.label}
                 </button>
               ))}
             </div>
@@ -757,13 +751,13 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
 
           <div className="grid grid-cols-2 gap-2.5">
             <div className="salon-inset rounded-sm p-3">
-              <div className="text-[11px] text-[#8a7a67]">Tempo</div>
+              <div className="text-[11px] text-[#8a7a67]">Speed</div>
               <div className="mt-0.5 font-mono text-lg font-semibold text-[#f4ead8]">
                 {movesUci.length === 0 ? '—' : `${telemetry.tempoEfficiency}%`}
               </div>
             </div>
             <div className="salon-inset rounded-sm p-3">
-              <div className="text-[11px] text-[#8a7a67]">Mobility</div>
+              <div className="text-[11px] text-[#8a7a67]">Activity</div>
               <div className="mt-0.5 font-mono text-lg font-semibold text-[#88c29d]">
                 {telemetry.mobilityDelta >= 0 ? `+${telemetry.mobilityDelta}` : telemetry.mobilityDelta}
               </div>
@@ -775,7 +769,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
               </div>
             </div>
             <div className="salon-inset rounded-sm p-3">
-              <div className="text-[11px] text-[#8a7a67]">Danger</div>
+              <div className="text-[11px] text-[#8a7a67]">King Danger</div>
               <div className="mt-0.5 font-mono text-lg font-semibold text-[#e58982]">
                 {telemetry.kingRingRisk}%
               </div>
@@ -784,7 +778,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
 
           {topLines.length > 0 && (
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-[#8a7a67]">Top Engine Lines</div>
+              <div className="text-[11px] font-medium text-[#8a7a67]">Best Engine Moves</div>
               <div className="space-y-1">
                 {topLines.slice(0, 3).map((line) => {
                   const firstUci = line.pv[0];
@@ -798,7 +792,9 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                           {formatLineEval(line)}
                         </span>
                         <span className="truncate font-mono text-[11px] text-[#d4c4ac]">
-                          {pvUciToSan(fen, line.pv.slice(0, 5))}
+                          {formatPvLine(fen, line.pv, notationStyle, {
+                            maxMoves: notationStyle === 'visual' ? 4 : 5,
+                          })}
                         </span>
                       </div>
                       {firstUci && firstUci.length >= 4 && (
@@ -858,12 +854,16 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
               </div>
               <div className="text-[#9e8f7b]">
                 You played{' '}
-                <span className="font-mono text-[#e58982]">{activeLeak.topPlayedMove.san}</span>
+                <span className="font-mono text-[#e58982]">
+                  {formatUciMove(activeLeak.fen, activeLeak.topPlayedMove.uci, notationStyle)}
+                </span>
                 {leakFixPv.length > 0 && (
                   <>
                     {' · '}Best line:{' '}
                     <span className="font-mono text-[#88c29d]">
-                      {pvUciToSan(activeLeak.fen, leakFixPv)}
+                      {formatPvLine(activeLeak.fen, leakFixPv, notationStyle, {
+                        maxMoves: notationStyle === 'visual' ? 4 : 5,
+                      })}
                     </span>
                   </>
                 )}
@@ -918,7 +918,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
               type="button"
               disabled={movesUci.length === 0}
               onClick={handleSaveArsenal}
-              title="Save to Arsenal"
+              title="Save Opening"
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm bg-[#c8a15a] text-[#140f0b] transition hover:bg-[#d9b672] disabled:opacity-30 cursor-pointer"
             >
               <Bookmark className="h-4 w-4" />
@@ -931,29 +931,34 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                 Opening Leaks ({userColor === 'w' ? 'White' : 'Black'})
               </div>
               <div className="max-h-36 space-y-1 overflow-y-auto">
-                {colorLeaks.map((leak) => (
-                  <button
-                    key={leak.id}
-                    type="button"
-                    onClick={() => {
-                      sfx.play('toggle');
-                      loadOpeningLeak(leak);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-xs px-2.5 py-2 text-left text-xs transition cursor-pointer ${
-                      activeLeak?.id === leak.id
-                        ? 'bg-[#2a2018] text-[#f4ead8]'
-                        : 'text-[#d4c4ac] hover:bg-[#241c16]'
-                    }`}
-                  >
-                    <span className="truncate font-mono text-[11px]">
-                      {leak.lineSan ? `${leak.lineSan} ` : `${leak.moveNumber}. `}
-                      <span className="text-[#e58982]">{leak.topPlayedMove.san}</span>
-                    </span>
-                    <span className="ml-2 shrink-0 font-mono text-[11px] text-[#dfbe7a]">
-                      {leak.visits}x · {leak.scorePct}%
-                    </span>
-                  </button>
-                ))}
+                {colorLeaks.map((leak) => {
+                  const formattedLeak = formatOpeningLeakLine(leak, notationStyle);
+                  return (
+                    <button
+                      key={leak.id}
+                      type="button"
+                      onClick={() => {
+                        sfx.play('toggle');
+                        loadOpeningLeak(leak);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-xs px-2.5 py-2 text-left text-xs transition cursor-pointer ${
+                        activeLeak?.id === leak.id
+                          ? 'bg-[#2a2018] text-[#f4ead8]'
+                          : 'text-[#d4c4ac] hover:bg-[#241c16]'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1 font-mono text-[11px]">
+                        <span className="truncate">{formattedLeak.prefixText}</span>
+                        <span className="shrink-0 text-[#e58982]">
+                          {formattedLeak.playedMoveText}
+                        </span>
+                      </span>
+                      <span className="ml-2 shrink-0 font-mono text-[11px] text-[#dfbe7a]">
+                        {leak.visits}x · {leak.scorePct}%
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -961,7 +966,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           {novelties.length > 0 && (
             <div className="space-y-1.5 border-t border-[#c8a15a]/12 pt-3">
               <div className="text-[11px] font-medium text-[#8a7a67]">
-                Arsenal ({novelties.length})
+                Saved Openings ({novelties.length})
               </div>
               <div className="max-h-40 space-y-1 overflow-y-auto">
                 {novelties.map((n) => (
@@ -974,10 +979,8 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                       onClick={() => {
                         evalSeqRef.current++;
                         const sim = new Chess(n.startFen);
-                        const loadedSan: string[] = [];
                         for (const u of n.movesUci) {
-                          const mv = applyUciMove(sim, u);
-                          loadedSan.push(mv ? mv.san : u);
+                          applyUciMove(sim, u);
                         }
                         const finalUci = n.movesUci[n.movesUci.length - 1];
                         setAnalyzing(false);
@@ -989,7 +992,6 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                         setStartFen(n.startFen);
                         setFen(sim.fen());
                         setMovesUci(n.movesUci);
-                        setMovesSan(loadedSan);
                         setLastMove(
                           finalUci && finalUci.length >= 4
                             ? [finalUci.slice(0, 2) as Key, finalUci.slice(2, 4) as Key]

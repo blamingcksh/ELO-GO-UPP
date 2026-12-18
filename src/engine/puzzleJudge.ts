@@ -13,7 +13,7 @@ export interface EngineAnalyzer {
 
 export type StandardJudgeResult =
   | { outcome: 'illegal' }
-  | { outcome: 'wrong'; moveSan: string }
+  | { outcome: 'wrong'; moveSan: string; move: Move }
   | {
       outcome: 'solved';
       move: Move;
@@ -98,7 +98,7 @@ export async function judgeStandardPuzzleMove(params: {
   }
 
   if (!accepted) {
-    return { outcome: 'wrong', moveSan: mv.san };
+    return { outcome: 'wrong', moveSan: mv.san, move: mv };
   }
 
   const lastMove: [Key, Key] = [from as Key, to as Key];
@@ -170,7 +170,7 @@ export async function judgeStandardPuzzleMove(params: {
 
 export type SteelmanJudgeResult =
   | { outcome: 'illegal' }
-  | { outcome: 'wrong'; moveSan: string; dropPct: number }
+  | { outcome: 'wrong'; moveSan: string; move: Move; dropPct: number }
   | {
       outcome: 'solved';
       move: Move;
@@ -248,6 +248,7 @@ export async function judgeSteelmanMove(params: {
     return {
       outcome: 'wrong',
       moveSan: mv.san,
+      move: mv,
       dropPct: Math.round(winBefore - winAfter),
     };
   }
@@ -303,7 +304,7 @@ export async function judgeSteelmanMove(params: {
 
 export type BaitJudgeResult =
   | { outcome: 'illegal' }
-  | { outcome: 'wrong'; moveSan: string }
+  | { outcome: 'wrong'; moveSan: string; move: Move }
   | {
       outcome: 'solved';
       move: Move;
@@ -371,7 +372,7 @@ export async function judgeBaitRefutationMove(params: {
   }
 
   if (!accepted) {
-    return { outcome: 'wrong', moveSan: mv.san };
+    return { outcome: 'wrong', moveSan: mv.san, move: mv };
   }
 
   const lastMove: [Key, Key] = [from as Key, to as Key];

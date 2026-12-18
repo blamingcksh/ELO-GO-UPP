@@ -14,6 +14,7 @@ import { UpdatePrompt } from './components/UpdatePrompt';
 import { DEFAULT_SKILL_PROFILE, db, ensureSkillProfile } from './db/database';
 import { hashString } from './engine/hash';
 import { seedCoreCorpus } from './engine/importer';
+import { notation, useNotationStyle } from './engine/notation';
 import type { OpeningLeakNode } from './engine/openingLeaks';
 import { sfx } from './engine/soundHaptics';
 import { stockfish, type EngineState } from './engine/stockfish';
@@ -44,6 +45,7 @@ export function App() {
   const [novelties, setNovelties] = useState<NoveltyRecord[]>([]);
   const [booted, setBooted] = useState(false);
   const [soundOn, setSoundOn] = useState(() => sfx.isEnabled());
+  const notationStyle = useNotationStyle();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [pendingLeak, setPendingLeak] = useState<OpeningLeakNode | null>(null);
@@ -142,6 +144,11 @@ export function App() {
     stockfish.init().catch(() => undefined);
   };
 
+  const handleToggleNotation = () => {
+    sfx.play('toggle');
+    notation.toggleStyle();
+  };
+
   return (
     <div className="vienna-grain min-h-screen text-[#eae0ce] lg:flex">
       {/* Desktop Vienna Walnut Rail */}
@@ -196,41 +203,84 @@ export function App() {
           </nav>
         </div>
 
-        <div className="flex items-center justify-between border-t border-[#c8a15a]/12 px-2 pt-4 text-xs text-[#8a7a67]">
-          <button
-            type="button"
-            onClick={retryEngine}
-            disabled={engineState !== 'error'}
-            title={engineError ? `${engineError} (click to retry)` : `Stockfish 18 WASM: ${engineState}`}
-            className={`flex items-center gap-2 ${
-              engineState === 'error' ? 'text-[#e58982] hover:underline cursor-pointer' : 'cursor-default'
-            }`}
+        <div className="space-y-2.5 border-t border-[#c8a15a]/12 px-2 pt-3 text-xs text-[#8a7a67]">
+          <div
+            role="group"
+            aria-label="Move notation"
+            className="grid grid-cols-2 rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] p-0.5 text-[11px]"
           >
-            <span className={`h-2 w-2 rounded-full ${dotColor}`} />
-            <span className="capitalize">{engineLabel}</span>
-          </button>
-          <div className="flex items-center gap-0.5">
             <button
               type="button"
               onClick={() => {
-                sfx.play('toggle');
-                setSettingsOpen(true);
+                if (notationStyle !== 'visual') {
+                  sfx.play('toggle');
+                  notation.setStyle('visual');
+                }
               }}
-              title="Settings"
-              aria-label="Open settings"
-              className="rounded-sm p-1 text-[#8a7a67] transition hover:text-[#dfbe7a] cursor-pointer"
+              title="Visual notation (♞ g1 → f3)"
+              className={`rounded-xs px-2 py-1 font-medium transition cursor-pointer ${
+                notationStyle === 'visual'
+                  ? 'bg-[#2a2018] text-[#dfbe7a]'
+                  : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+              }`}
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
+              Visual ♞&#xFE0E;→
             </button>
             <button
               type="button"
-              onClick={() => sfx.toggleEnabled()}
-              title={soundOn ? 'Mute sound & haptics' : 'Enable sound & haptics'}
-              aria-label={soundOn ? 'Mute sound' : 'Unmute sound'}
-              className="rounded-sm p-1 text-[#8a7a67] transition hover:text-[#dfbe7a] cursor-pointer"
+              onClick={() => {
+                if (notationStyle !== 'san') {
+                  sfx.play('toggle');
+                  notation.setStyle('san');
+                }
+              }}
+              title="Classic notation (Nf3)"
+              className={`rounded-xs px-2 py-1 font-mono font-medium transition cursor-pointer ${
+                notationStyle === 'san'
+                  ? 'bg-[#2a2018] text-[#dfbe7a]'
+                  : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+              }`}
             >
-              {soundOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5 opacity-55" />}
+              SAN
             </button>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={retryEngine}
+              disabled={engineState !== 'error'}
+              title={engineError ? `${engineError} (click to retry)` : `Stockfish 18 WASM: ${engineState}`}
+              className={`flex items-center gap-2 ${
+                engineState === 'error' ? 'text-[#e58982] hover:underline cursor-pointer' : 'cursor-default'
+              }`}
+            >
+              <span className={`h-2 w-2 rounded-full ${dotColor}`} />
+              <span className="capitalize">{engineLabel}</span>
+            </button>
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  sfx.play('toggle');
+                  setSettingsOpen(true);
+                }}
+                title="Settings"
+                aria-label="Open settings"
+                className="rounded-sm p-1 text-[#8a7a67] transition hover:text-[#dfbe7a] cursor-pointer"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => sfx.toggleEnabled()}
+                title={soundOn ? 'Mute sound & haptics' : 'Enable sound & haptics'}
+                aria-label={soundOn ? 'Mute sound' : 'Unmute sound'}
+                className="rounded-sm p-1 text-[#8a7a67] transition hover:text-[#dfbe7a] cursor-pointer"
+              >
+                {soundOn ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5 opacity-55" />}
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -260,6 +310,15 @@ export function App() {
             <span className={`capitalize ${engineState === 'error' ? 'text-[#e58982]' : ''}`}>
               {engineLabel}
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleNotation}
+            title="Switch move notation (Visual / SAN)"
+            aria-label="Toggle move notation"
+            className="rounded-sm border border-[#c8a15a]/25 bg-[#1b1511] px-2 py-0.5 font-mono text-[11px] font-medium text-[#dfbe7a] transition hover:border-[#c8a15a]/55 cursor-pointer"
+          >
+            {notationStyle === 'visual' ? '♞\uFE0E→' : 'SAN'}
           </button>
           <button
             type="button"

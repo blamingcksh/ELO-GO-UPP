@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Chess } from 'chess.js';
+import { Chess, type Move } from 'chess.js';
 import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
 import { ChessBoard } from '../../components/ChessBoard';
@@ -7,7 +7,13 @@ import { SwipeNextPill, SwipeVerdictRail } from '../../components/GestureControl
 import { InteractiveLinePlayer } from '../../components/InteractiveLinePlayer';
 import { BAIT_DRILLS } from '../../data/tacticsCorpus';
 import { updateSkillDna } from '../../db/database';
-import { applyUciMove, oppositeColor, uciToSan } from '../../engine/physics';
+import {
+  formatMove,
+  formatUciMove,
+  localizeChessText,
+  useNotationStyle,
+} from '../../engine/notation';
+import { applyUciMove, oppositeColor } from '../../engine/physics';
 import { judgeBaitRefutationMove } from '../../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../../engine/soundHaptics';
 import { useSwipe } from '../../hooks/useGestures';
@@ -30,6 +36,7 @@ function shuffleArray<T>(arr: T[]): T[] {
 }
 
 export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) => {
+  const notationStyle = useNotationStyle();
   const [shuffledBaits, setShuffledBaits] = useState<BaitDrillItem[]>(() =>
     shuffleArray(BAIT_DRILLS)
   );
@@ -45,12 +52,22 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
   const [baitWrongCount, setBaitWrongCount] = useState(0);
   const [checkingEngine, setCheckingEngine] = useState(false);
   const [snapVersion, setSnapVersion] = useState(0);
+type BaitStatusState =
+  | null
+  | { kind: 'timeout' }
+  | { kind: 'right_trap' }
+  | { kind: 'real' }
+  | { kind: 'wrong_verdict' }
+  | { kind: 'out_of_tries' }
+  | { kind: 'wrong_move'; move: Move }
+  | { kind: 'refuted' }
+  | { kind: 'continue'; move: Move; inCheck: boolean };
   const [baitStreak, setBaitStreak] = useState(0);
   const [boardOrientation, setBoardOrientation] = useState<Color>(
     () => new Chess(bait.fen).turn() as Color
   );
   const [baitTimeLeft, setBaitTimeLeft] = useState(profile.calibration.baitSeconds);
-  const [baitStatus, setBaitStatus] = useState<string | null>(null);
+  const [baitStatusState, setBaitStatusState] = useState<BaitStatusState>(null);
 
   const finishedRef = useRef(false);
   const verdictLockedRef = useRef(false);
@@ -89,7 +106,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
       sfx.play('wrong');
       setBaitStreak(0);
       setBaitPhase('DONE');
-      setBaitStatus(bait.explanation);
+      setBaitStatusState({ kind: 'timeout' });
       (async () => {
         await updateSkillDna('baitResistance', -10, false, 'Hope Chess');
         await onRefreshData();
@@ -120,7 +137,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
     setBaitWrongCount(0);
     setCheckingEngine(false);
     setBaitTimeLeft(profile.calibration.baitSeconds);
-    setBaitStatus(null);
+    setBaitStatusState(null);
   };
 
   const handleBaitVerdict = async (claimSound: boolean) => {
@@ -144,13 +161,13 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
         setBaitWrongCount(0);
         setBaitTimeLeft(profile.calibration.baitSeconds);
         setBaitPhase('PROVE_REFUTE');
-        setBaitStatus('Right — it is a trap! Play the punishing move.');
+        setBaitStatusState({ kind: 'right_trap' });
       } else {
         finishedRef.current = true;
         sfx.play('solve');
         setBaitStreak((s) => s + 1);
         setBaitPhase('DONE');
-        setBaitStatus(`Real move · ${bait.explanation}`);
+        setBaitStatusState({ kind: 'real' });
         await updateSkillDna('baitResistance', 18, true);
         await onRefreshData();
       }
@@ -159,7 +176,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
       sfx.play('wrong');
       setBaitStreak(0);
       setBaitPhase('DONE');
-      setBaitStatus(`Wrong · ${bait.explanation}`);
+      setBaitStatusState({ kind: 'wrong_verdict' });
       await updateSkillDna('baitResistance', -12, false, 'Hope Chess');
       await onRefreshData();
     }
@@ -197,9 +214,9 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
           finishedRef.current = true;
           setBaitStreak(0);
           setBaitPhase('DONE');
-          setBaitStatus('Out of tries · Step through how to punish it below.');
+          setBaitStatusState({ kind: 'out_of_tries' });
         } else {
-          setBaitStatus(`${res.moveSan} is wrong (1 try left)`);
+          setBaitStatusState({ kind: 'wrong_move', move: res.move });
         }
         await onRefreshData();
         return;
@@ -222,7 +239,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
         setBaitFen(res.nextFen);
         setBaitLastMove(res.oppLastMove ?? res.lastMove);
         setBaitPhase('DONE');
-        setBaitStatus(`Refuted · ${bait.explanation}`);
+        setBaitStatusState({ kind: 'refuted' });
         await updateSkillDna('baitResistance', 24, true);
         await onRefreshData();
         return;
@@ -237,7 +254,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
       setBaitLastMove(res.oppLastMove);
       setExpectedPv(res.nextExpectedPv);
       setBaitRefuteStep(res.nextStep);
-      setBaitStatus(`${res.move.san} · finish line`);
+      setBaitStatusState({ kind: 'continue', move: res.move, inCheck: res.inCheck });
     } finally {
       setCheckingEngine(false);
     }
@@ -266,11 +283,56 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
   );
 
   const baitTurn = useMemo(() => new Chess(bait.fen).turn() as Color, [bait.fen]);
-  const temptingSan = useMemo(() => uciToSan(bait.fen, bait.temptingUci), [bait.fen, bait.temptingUci]);
+  const temptingMoveLabel = useMemo(
+    () => formatUciMove(bait.fen, bait.temptingUci, notationStyle),
+    [bait.fen, bait.temptingUci, notationStyle]
+  );
   const replayPv = useMemo(
     () => (bait.isSound ? bait.refutationPvUci : [bait.temptingUci, ...bait.refutationPvUci]),
     [bait.isSound, bait.temptingUci, bait.refutationPvUci]
   );
+  const localizePv = useMemo(
+    () =>
+      bait.isSound
+        ? bait.refutationPvUci.length > 0
+          ? bait.refutationPvUci
+          : [bait.temptingUci]
+        : [bait.temptingUci, ...bait.refutationPvUci],
+    [bait.isSound, bait.temptingUci, bait.refutationPvUci]
+  );
+  const displayTitle = useMemo(
+    () => localizeChessText(bait.title, bait.fen, localizePv, notationStyle),
+    [bait.title, bait.fen, localizePv, notationStyle]
+  );
+  const displayExplanation = useMemo(
+    () => localizeChessText(bait.explanation, bait.fen, localizePv, notationStyle),
+    [bait.explanation, bait.fen, localizePv, notationStyle]
+  );
+
+  const baitStatus = !baitStatusState
+    ? null
+    : baitStatusState.kind === 'timeout'
+      ? displayExplanation
+      : baitStatusState.kind === 'right_trap'
+        ? 'Right — it is a trap! Play the punishing move.'
+        : baitStatusState.kind === 'real'
+          ? `Real move · ${displayExplanation}`
+          : baitStatusState.kind === 'wrong_verdict'
+            ? `Wrong · ${displayExplanation}`
+            : baitStatusState.kind === 'out_of_tries'
+              ? 'Out of tries · Step through how to punish it below.'
+              : baitStatusState.kind === 'wrong_move'
+                ? `${formatMove(baitStatusState.move, { style: notationStyle })} is wrong (1 try left)`
+                : baitStatusState.kind === 'refuted'
+                  ? `Punished! · ${displayExplanation}`
+                  : `${formatMove(baitStatusState.move, { style: notationStyle, inCheck: baitStatusState.inCheck })} · finish line`;
+
+  const baitStatusTone =
+    baitStatusState?.kind === 'real' || baitStatusState?.kind === 'refuted'
+      ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
+      : baitStatusState?.kind === 'right_trap' || baitStatusState?.kind === 'continue'
+        ? 'border-[#c8a15a]/35 bg-[#c8a15a]/12 text-[#ebd5a7]'
+        : 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]';
 
   return (
     <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
@@ -303,11 +365,11 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
         <div className="space-y-4">
           <div className="flex items-baseline justify-between gap-2 border-b border-[#c8a15a]/12 pb-3">
             <div>
-              <span className="font-serif text-xl font-semibold text-[#f4ead8]">{bait.title}</span>
+              <span className="font-serif text-xl font-semibold text-[#f4ead8]">{displayTitle}</span>
               <div className="mt-1 flex items-center gap-2 text-xs text-[#9e8f7b]">
                 <span>
                   {baitTurn === 'w' ? 'White' : 'Black'} plays{' '}
-                  <strong className="font-mono text-[#dfbe7a]">{temptingSan}</strong> — trap or real?
+                  <strong className="font-mono text-[#dfbe7a]">{temptingMoveLabel}</strong> — trap or real?
                 </span>
               </div>
             </div>
@@ -336,20 +398,12 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({ profile, onRefreshData }) 
           {checkingEngine && (
             <div className="flex items-center gap-2 text-xs text-[#dfbe7a]">
               <span className="h-1.5 w-1.5 rounded-full bg-[#c8a15a] animate-ping" />
-              Checking refutation...
+              Checking move...
             </div>
           )}
 
           {baitStatus && (
-            <div
-              className={`rounded-sm border px-3.5 py-2.5 text-xs ${
-                baitStatus.startsWith('Real') || baitStatus.startsWith('Refuted')
-                  ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
-                  : baitStatus.startsWith('Right') || baitStatus.includes('finish')
-                    ? 'border-[#c8a15a]/35 bg-[#c8a15a]/12 text-[#ebd5a7]'
-                    : 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]'
-              }`}
-            >
+            <div className={`rounded-sm border px-3.5 py-2.5 text-xs ${baitStatusTone}`}>
               {baitStatus}
             </div>
           )}

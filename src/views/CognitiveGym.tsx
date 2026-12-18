@@ -92,19 +92,19 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
                 type="button"
                 disabled={profile.calibration.vizPlyDepth <= 3}
                 onClick={() => stepDepth(-1)}
-                aria-label="Decrease plies"
+                aria-label="Decrease steps"
                 className="px-2 py-1 font-mono text-[#b7a690] hover:text-[#dfbe7a] disabled:opacity-35 cursor-pointer"
               >
                 -
               </button>
               <span className="px-1.5 font-mono text-[11px] text-[#dfbe7a]">
-                {profile.calibration.vizPlyDepth}p
+                {profile.calibration.vizPlyDepth} steps
               </span>
               <button
                 type="button"
                 disabled={profile.calibration.vizPlyDepth >= 8}
                 onClick={() => stepDepth(1)}
-                aria-label="Increase plies"
+                aria-label="Increase steps"
                 className="px-2 py-1 font-mono text-[#b7a690] hover:text-[#dfbe7a] disabled:opacity-35 cursor-pointer"
               >
                 +

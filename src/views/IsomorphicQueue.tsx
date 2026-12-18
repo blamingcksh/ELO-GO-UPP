@@ -13,6 +13,12 @@ import {
   resolveReviewDrill,
   type ResolvedFsrsDrill,
 } from '../engine/fsrsManager';
+import {
+  formatDrillTitle,
+  formatMotifLabel,
+  formatMove,
+  useNotationStyle,
+} from '../engine/notation';
 import { analyzeCausalDiff, moveToUci } from '../engine/physics';
 import { buildReplayBranches, judgeStandardPuzzleMove } from '../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
@@ -58,6 +64,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   onRefreshData,
   onGoToAutopsy,
 }) => {
+  const notationStyle = useNotationStyle();
   const [practiceEarly, setPracticeEarly] = useState(false);
   const [earlyIdx, setEarlyIdx] = useState(0);
   const [pinnedCardId, setPinnedCardId] = useState<string | null>(null);
@@ -368,7 +375,10 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
           await finishCard(2, true, 'strikes');
           return;
         }
-        setFeedback({ type: 'error', text: `${res.moveSan} is wrong (1 try left)` });
+        setFeedback({
+          type: 'error',
+          text: `${formatMove(res.move, { style: notationStyle })} is wrong (1 try left)`,
+        });
         return;
       }
 
@@ -393,7 +403,10 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
         branchContinuationRef.current = [];
         setBranchContinuationPv([]);
         setPliesProved((p) => p + 1);
-        setFeedback({ type: 'success', text: `Nice (${res.move.san})` });
+        setFeedback({
+          type: 'success',
+          text: `Nice (${formatMove(res.move, { style: notationStyle, inCheck: res.inCheck })})`,
+        });
         await finishCard(hintsUsed, false);
         return;
       }
@@ -409,7 +422,10 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       setPliesProved(res.nextPliesProved);
       setActivePv(res.nextActivePv);
       setPvStep(res.nextPvStep);
-      setFeedback({ type: 'info', text: `${res.move.san} · keep going` });
+      setFeedback({
+        type: 'info',
+        text: `${formatMove(res.move, { style: notationStyle, inCheck: res.inCheck })} · keep going`,
+      });
     } finally {
       setCheckingEngine(false);
     }
@@ -568,7 +584,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
                   {orientation === 'w' ? 'White to move' : 'Black to move'}
                 </div>
                 <div className="mt-1 text-xs text-[#9e8f7b]">
-                  {blindLensMode && !solved ? 'Find the best move' : drill.title}
+                  {blindLensMode && !solved ? 'Find the best move' : formatDrillTitle(drill.title)}
                 </div>
               </div>
               {solved && drill.rating && (
@@ -668,7 +684,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
                           key={m}
                           className="rounded-xs border border-[#c8a15a]/20 bg-[#140f0b] px-2 py-0.5 text-[#b7a690]"
                         >
-                          {m.replace(/_/g, ' ')}
+                          {formatMotifLabel(m)}
                         </span>
                       ))}
                     </div>

@@ -25,7 +25,14 @@ import {
   updateSkillDna,
 } from '../db/database';
 import { queueMomentToFsrs } from '../engine/fsrsManager';
-import { moveToUci, uciToSan } from '../engine/physics';
+import {
+  formatMove,
+  formatPostMoveUci,
+  formatUciMove,
+  type NotationStyle,
+  useNotationStyle,
+} from '../engine/notation';
+import { moveToUci } from '../engine/physics';
 import {
   buildReplayBranches,
   judgeStandardPuzzleMove,
@@ -94,7 +101,44 @@ const LENS_PILL: Record<AutopsyLens, { label: string; tone: string; isOppMistake
   },
 };
 
-function plainSummary(m: MomentRecord): string {
+function plainSummary(m: MomentRecord, style: NotationStyle): string {
+  if (style === 'visual') {
+    if (m.lens === 'QUIET_IMPROVEMENT') {
+      return 'Quiet position — no tactic here. Find a solid improving move.';
+    }
+    if (m.lens === 'ROLE_REVERSAL') {
+      const played = formatPostMoveUci(m.fen, m.userPlayedUci, m.playedMoveSan, 'visual');
+      return `You played ${played} (mistake). Play their side and punish it.`;
+    }
+    if (m.lens === 'INITIATIVE_DROP') {
+      const played = m.userPlayedUci
+        ? formatUciMove(m.fen, m.userPlayedUci, 'visual')
+        : (m.playedMoveSan ?? 'Your move');
+      if (m.causalSummary.toLowerCase().includes('allowed a draw')) {
+        return `${played} allowed a draw from a won position. Find the winning move.`;
+      }
+      return `${played} was too slow. Find the sharper move to keep attacking.`;
+    }
+    if (m.lens === 'MISSED_PUNISHMENT') {
+      const played = m.userPlayedUci
+        ? formatUciMove(m.fen, m.userPlayedUci, 'visual')
+        : (m.playedMoveSan ?? 'your move');
+      if (m.opponentLastMoveUci) {
+        const oppSan = m.causalSummary.match(/with ([^,.]+),/)?.[1];
+        const opp = formatPostMoveUci(m.fen, m.opponentLastMoveUci, oppSan, 'visual');
+        return `They slipped with ${opp}, and you played ${played}. Find the winning move.`;
+      }
+      return `They slipped up, and you played ${played}. Find the winning move.`;
+    }
+    if (m.lens === 'STEELMAN_DUEL') {
+      const steelSan = m.causalSummary.match(/played ([^\s?]+) instead/)?.[1];
+      const steel = m.steelmanReplyUci
+        ? formatPostMoveUci(m.fen, m.steelmanReplyUci, steelSan, 'visual')
+        : (steelSan ?? 'their sharpest move');
+      return `What if they played ${steel} instead? Survive 3 moves.`;
+    }
+  }
+
   return m.causalSummary
     .replace(/Steelman mode replaced it with Stockfish's sharpest test/gi, 'What if they played')
     .replace(/Hold\/counterattack for 6 plies\.?/gi, 'Survive 3 moves.')
@@ -124,6 +168,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   onGoToCommandDeck,
   onGoToRepeat,
 }) => {
+  const notationStyle = useNotationStyle();
   const [statusFilter, setStatusFilter] = useState<'pending' | 'all'>('pending');
 
   const gameScopedMoments = useMemo(
@@ -488,7 +533,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     }
   };
 
-  const registerStrike = async (moveSan: string, detail?: string) => {
+  const registerStrike = async (moveLabel: string, detail?: string) => {
     sfx.play('wrong');
     const nextWrong = wrongAttempts + 1;
     setWrongAttempts(nextWrong);
@@ -502,7 +547,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     const clue = detail ?? current.causalAnalysis?.hint1 ?? 'Check forcing moves first.';
     setFeedback({
       type: 'error',
-      text: `${moveSan} is wrong (1 try left) · ${clue}`,
+      text: `${moveLabel} is wrong (1 try left) · ${clue}`,
     });
   };
 
@@ -528,7 +573,10 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         }
         if (res.outcome === 'wrong') {
           setSnapVersion((v) => v + 1);
-          await registerStrike(res.moveSan, `Drops your chances by ${res.dropPct}%.`);
+          await registerStrike(
+            formatMove(res.move, { style: notationStyle }),
+            `Drops your chances by ${res.dropPct}%.`
+          );
           return;
         }
         playChessMoveSound(res.move, res.inCheck);
@@ -559,7 +607,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         setSteelmanOnPv(res.nextOnOriginalPv);
         setFeedback({
           type: 'info',
-          text: `Good (${res.move.san}) · Survived ${res.userMovesSurvived} of 3`,
+          text: `Good (${formatMove(res.move, { style: notationStyle, inCheck: res.inCheck })}) · Survived ${res.userMovesSurvived} of 3`,
         });
       } finally {
         setCheckingEngine(false);
@@ -593,7 +641,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       }
       if (res.outcome === 'wrong') {
         setSnapVersion((v) => v + 1);
-        await registerStrike(res.moveSan);
+        await registerStrike(formatMove(res.move, { style: notationStyle }));
         return;
       }
 
@@ -617,12 +665,16 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         branchContinuationRef.current = [];
         setBranchContinuationPv([]);
         setPliesProved((p) => p + 1);
+        const solvedMoveLabel = formatMove(res.move, {
+          style: notationStyle,
+          inCheck: res.inCheck,
+        });
         setFeedback({
           type: 'success',
           text:
             current.lens === 'QUIET_IMPROVEMENT'
-              ? `Solid improving move (${res.move.san})`
-              : `Nice (${res.move.san})`,
+              ? `Solid improving move (${solvedMoveLabel})`
+              : `Nice (${solvedMoveLabel})`,
         });
         await finalizeSolve(false);
         return;
@@ -639,7 +691,10 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       setPliesProved(res.nextPliesProved);
       setActivePv(res.nextActivePv);
       setPvStep(res.nextPvStep);
-      setFeedback({ type: 'info', text: `${res.move.san} · keep going` });
+      setFeedback({
+        type: 'info',
+        text: `${formatMove(res.move, { style: notationStyle, inCheck: res.inCheck })} · keep going`,
+      });
     } finally {
       setCheckingEngine(false);
     }
@@ -657,14 +712,22 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   };
 
   const timerPct = Math.max(0, Math.min(100, (secondsLeft / timeLimit) * 100));
-  const bestFirstSan = current.bestPvUci[0] ? uciToSan(current.fen, current.bestPvUci[0]) : '';
+  const bestFirstLabel = current.bestPvUci[0]
+    ? formatUciMove(current.fen, current.bestPvUci[0], notationStyle)
+    : '';
+  const playedMoveLabel =
+    current.userPlayedUci &&
+    current.lens !== 'ROLE_REVERSAL' &&
+    current.lens !== 'STEELMAN_DUEL'
+      ? formatUciMove(current.fen, current.userPlayedUci, notationStyle)
+      : (current.playedMoveSan ?? '');
   const showPlayedVsBest =
     solvedState &&
-    Boolean(current.playedMoveSan) &&
+    Boolean(playedMoveLabel) &&
     current.lens !== 'ROLE_REVERSAL' &&
     current.lens !== 'STEELMAN_DUEL' &&
-    bestFirstSan &&
-    current.playedMoveSan !== bestFirstSan;
+    Boolean(bestFirstLabel) &&
+    playedMoveLabel !== bestFirstLabel;
 
   const branchPlan = buildReplayBranches({
     bestPvUci: current.bestPvUci,
@@ -941,7 +1004,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                 <div className="mt-1 text-xs text-[#9e8f7b]">
                   {hideLensContext
                     ? 'Find the best move — strike, defend, or improve.'
-                    : plainSummary(current)}
+                    : plainSummary(current, notationStyle)}
                 </div>
               </div>
               {!hideLensContext && current.lens !== 'QUIET_IMPROVEMENT' && (
@@ -1039,12 +1102,12 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   {showPlayedVsBest ? (
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="rounded-xs border border-[#a6342f]/40 bg-[#a6342f]/15 px-2 py-0.5 font-mono text-[#e58982]">
-                        Played: {current.playedMoveSan}
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="whitespace-nowrap rounded-xs border border-[#a6342f]/40 bg-[#a6342f]/15 px-2 py-0.5 font-mono text-[#e58982]">
+                        Played: {playedMoveLabel}
                       </span>
-                      <span className="rounded-xs border border-[#4c8662]/40 bg-[#4c8662]/15 px-2 py-0.5 font-mono text-[#88c29d]">
-                        Best: {bestFirstSan}
+                      <span className="whitespace-nowrap rounded-xs border border-[#4c8662]/40 bg-[#4c8662]/15 px-2 py-0.5 font-mono text-[#88c29d]">
+                        Best: {bestFirstLabel}
                       </span>
                     </div>
                   ) : (

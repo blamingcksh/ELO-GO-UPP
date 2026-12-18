@@ -3,6 +3,7 @@ import { Chess, type Move } from 'chess.js';
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react';
 import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
+import { formatMove, useNotationStyle } from '../engine/notation';
 import { applyUciMove } from '../engine/physics';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 
@@ -15,6 +16,7 @@ export interface ReplayStep {
   nextArrow?: DrawShape;
   move?: Move;
   inCheck: boolean;
+  isCheckmate?: boolean;
 }
 
 interface InteractiveLinePlayerProps {
@@ -71,6 +73,7 @@ export function buildReplaySteps(baseFen: string, pvUci: string[]): ReplayStep[]
           : undefined,
       move: mv,
       inCheck: chess.inCheck(),
+      isCheckmate: chess.isCheckmate(),
     });
   }
 
@@ -86,6 +89,7 @@ export const InteractiveLinePlayer: React.FC<InteractiveLinePlayerProps> = ({
   onStepChange,
 }) => {
   const steps = useMemo(() => buildReplaySteps(baseFen, pvUci), [baseFen, pvUci.join(',')]);
+  const notationStyle = useNotationStyle();
   const clampedInit = Math.min(Math.max(0, initialStep), Math.max(0, steps.length - 1));
   const [stepIdx, setStepIdx] = useState(clampedInit);
   const [playing, setPlaying] = useState(false);
@@ -239,14 +243,20 @@ export const InteractiveLinePlayer: React.FC<InteractiveLinePlayerProps> = ({
                 setPlaying(false);
                 jumpTo(st.index, true);
               }}
-              className={`rounded-xs border px-2 py-1 font-mono text-xs transition cursor-pointer ${
+              className={`whitespace-nowrap rounded-xs border px-2 py-1 font-mono text-xs transition cursor-pointer ${
                 active
                   ? 'border-[#c8a15a] bg-[#c8a15a]/20 text-[#f7efe0] font-semibold'
                   : 'border-[#c8a15a]/12 bg-[#16110d] text-[#b7a690] hover:border-[#c8a15a]/40 hover:text-[#f4ead8]'
               }`}
             >
               {st.movePrefix && <span className="mr-1 text-[#756756]">{st.movePrefix}</span>}
-              {st.san}
+              {st.move
+                ? formatMove(st.move, {
+                    style: notationStyle,
+                    inCheck: st.inCheck,
+                    isCheckmate: st.isCheckmate,
+                  })
+                : st.san}
             </button>
           );
         })}
