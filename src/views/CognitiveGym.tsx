@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { loadLazyPuzzlePool } from '../data/puzzlePool';
 import { CORE_CORPUS } from '../data/tacticsCorpus';
 import { updateCalibration } from '../db/database';
 import { sfx } from '../engine/soundHaptics';
-import type { CorpusItem, SkillProfileRecord } from '../types';
+import { extractUserGameGymPositions, type GymPoolSource } from '../engine/userGymPool';
+import type { CorpusItem, GameRecord, MomentRecord, SkillProfileRecord } from '../types';
 import { BaitDrill } from './gym/BaitDrill';
 import { RadarDrill } from './gym/RadarDrill';
 import { VizDrill } from './gym/VizDrill';
@@ -13,12 +14,23 @@ type GymMode = 'viz' | 'radar' | 'bait';
 
 interface CognitiveGymProps {
   profile: SkillProfileRecord;
+  games: GameRecord[];
+  moments: MomentRecord[];
   onRefreshData: () => Promise<void>;
 }
 
-export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshData }) => {
+export const CognitiveGym: React.FC<CognitiveGymProps> = ({
+  profile,
+  games,
+  moments,
+  onRefreshData,
+}) => {
   const [mode, setMode] = useState<GymMode>('viz');
   const [pool, setPool] = useState<CorpusItem[]>(CORE_CORPUS);
+  const [poolSource, setPoolSource] = useState<GymPoolSource>('mix');
+  const userPool = useMemo(() => extractUserGameGymPositions(games, moments), [games, moments]);
+  const effectiveSource: GymPoolSource =
+    userPool.length === 0 && poolSource === 'my_games' ? 'library' : poolSource;
 
   useEffect(() => {
     let cancelled = false;
@@ -85,57 +97,120 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({ profile, onRefreshDa
           ))}
         </div>
 
-        {mode === 'viz' && (
-          <div className="flex items-center gap-2">
-            <div className="inline-flex items-center rounded-sm border border-[#c8a15a]/20 bg-[#1b1511] text-xs">
-              <button
-                type="button"
-                disabled={profile.calibration.vizPlyDepth <= 3}
-                onClick={() => stepDepth(-1)}
-                aria-label="Decrease steps"
-                className="px-2 py-1 font-mono text-[#b7a690] hover:text-[#dfbe7a] disabled:opacity-35 cursor-pointer"
-              >
-                -
-              </button>
-              <span className="px-1.5 font-mono text-[11px] text-[#dfbe7a]">
-                {profile.calibration.vizPlyDepth} steps
-              </span>
-              <button
-                type="button"
-                disabled={profile.calibration.vizPlyDepth >= 8}
-                onClick={() => stepDepth(1)}
-                aria-label="Increase steps"
-                className="px-2 py-1 font-mono text-[#b7a690] hover:text-[#dfbe7a] disabled:opacity-35 cursor-pointer"
-              >
-                +
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={cycleFog}
-              title="Tap to cycle veil"
-              className="flex items-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#1b1511] px-3 py-1.5 text-xs font-medium text-[#dfbe7a] transition hover:border-[#c8a15a]/55 cursor-pointer"
+        <div className="flex flex-wrap items-center gap-2">
+          {mode !== 'bait' && userPool.length > 0 && (
+            <div
+              role="group"
+              aria-label="Gym board source"
+              className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#16110d] p-0.5 text-[11px]"
             >
-              {profile.calibration.vizFogMode === 'blind' ? (
-                <EyeOff className="h-3.5 w-3.5" />
-              ) : (
-                <Eye className="h-3.5 w-3.5" />
-              )}
-              <span>
-                {profile.calibration.vizFogMode === 'ghost'
-                  ? 'Blur'
-                  : profile.calibration.vizFogMode === 'blind'
-                    ? 'Hidden'
-                    : 'Clear'}
-              </span>
-            </button>
-          </div>
-        )}
+              {(
+                [
+                  {
+                    id: 'mix',
+                    label: 'Mix',
+                    title: 'Blend your uploaded games (~1 in 3) with the 1,552-puzzle library',
+                  },
+                  {
+                    id: 'my_games',
+                    label: 'My Games',
+                    title: `Only positions from your uploaded games (${userPool.length} ready)`,
+                  },
+                  {
+                    id: 'library',
+                    label: 'Library',
+                    title: 'Built-in 1,552-puzzle library only',
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  title={opt.title}
+                  onClick={() => {
+                    if (effectiveSource !== opt.id) sfx.play('toggle');
+                    setPoolSource(opt.id);
+                  }}
+                  className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
+                    effectiveSource === opt.id
+                      ? 'bg-[#2a2018] text-[#dfbe7a]'
+                      : 'text-[#8c7b67] hover:text-[#dfd2bc]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {mode === 'viz' && (
+            <>
+              <div className="inline-flex items-center rounded-sm border border-[#c8a15a]/20 bg-[#1b1511] text-xs">
+                <button
+                  type="button"
+                  disabled={profile.calibration.vizPlyDepth <= 3}
+                  onClick={() => stepDepth(-1)}
+                  aria-label="Decrease steps"
+                  className="px-2 py-1 font-mono text-[#b7a690] hover:text-[#dfbe7a] disabled:opacity-35 cursor-pointer"
+                >
+                  -
+                </button>
+                <span className="px-1.5 font-mono text-[11px] text-[#dfbe7a]">
+                  {profile.calibration.vizPlyDepth} steps
+                </span>
+                <button
+                  type="button"
+                  disabled={profile.calibration.vizPlyDepth >= 8}
+                  onClick={() => stepDepth(1)}
+                  aria-label="Increase steps"
+                  className="px-2 py-1 font-mono text-[#b7a690] hover:text-[#dfbe7a] disabled:opacity-35 cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={cycleFog}
+                title="Tap to cycle veil"
+                className="flex items-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#1b1511] px-3 py-1.5 text-xs font-medium text-[#dfbe7a] transition hover:border-[#c8a15a]/55 cursor-pointer"
+              >
+                {profile.calibration.vizFogMode === 'blind' ? (
+                  <EyeOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Eye className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {profile.calibration.vizFogMode === 'ghost'
+                    ? 'Blur'
+                    : profile.calibration.vizFogMode === 'blind'
+                      ? 'Hidden'
+                      : 'Clear'}
+                </span>
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
-      {mode === 'viz' && <VizDrill pool={pool} profile={profile} onRefreshData={onRefreshData} />}
-      {mode === 'radar' && <RadarDrill pool={pool} profile={profile} onRefreshData={onRefreshData} />}
+      {mode === 'viz' && (
+        <VizDrill
+          libraryPool={pool}
+          userPool={userPool}
+          poolSource={effectiveSource}
+          profile={profile}
+          onRefreshData={onRefreshData}
+        />
+      )}
+      {mode === 'radar' && (
+        <RadarDrill
+          libraryPool={pool}
+          userPool={userPool}
+          poolSource={effectiveSource}
+          profile={profile}
+          onRefreshData={onRefreshData}
+        />
+      )}
       {mode === 'bait' && <BaitDrill profile={profile} onRefreshData={onRefreshData} />}
     </div>
   );

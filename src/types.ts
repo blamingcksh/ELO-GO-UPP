@@ -121,6 +121,12 @@ export interface CorpusItem {
   title: string;
   fingerprint: TacticalFingerprint;
   source: 'core' | 'user_mined';
+  gameMeta?: {
+    gameId: string;
+    opponent: string;
+    moveNumber: number;
+    userColor: Color;
+  };
 }
 
 export interface BaitDrillItem {

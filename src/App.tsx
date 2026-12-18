@@ -396,7 +396,12 @@ export function App() {
               />
             )}
             {tab === 'gym' && (
-              <CognitiveGym profile={profile} onRefreshData={refreshData} />
+              <CognitiveGym
+                profile={profile}
+                games={games}
+                moments={moments}
+                onRefreshData={refreshData}
+              />
             )}
             {tab === 'forge' && (
               <NoveltyForge

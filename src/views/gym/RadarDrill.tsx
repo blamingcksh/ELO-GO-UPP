@@ -10,11 +10,14 @@ import { formatMove, formatUciMove, useNotationStyle } from '../../engine/notati
 import { computeBoardPhysics, moveToUci, withFlippedTurn } from '../../engine/physics';
 import { playChessMoveSound, sfx } from '../../engine/soundHaptics';
 import { scoreCpForColor, stockfish, winProbForColor } from '../../engine/stockfish';
+import { resolveGymCandidatePool, type GymPoolSource } from '../../engine/userGymPool';
 import { useSwipe } from '../../hooks/useGestures';
 import type { Color, CorpusItem, SkillProfileRecord } from '../../types';
 
 interface RadarDrillProps {
-  pool: CorpusItem[];
+  libraryPool: CorpusItem[];
+  userPool: CorpusItem[];
+  poolSource: GymPoolSource;
   profile: SkillProfileRecord;
   onRefreshData: () => Promise<void>;
 }
@@ -30,6 +33,7 @@ interface RadarChallenge {
   killerScoreCpOpp?: number;
   killerIsMate?: boolean;
   prompt: string;
+  sourceMeta?: CorpusItem['gameMeta'];
 }
 
 const EMPTY_SHAPES: DrawShape[] = [];
@@ -56,17 +60,26 @@ function countNonKingPieces(fen: string, color: Color): number {
 }
 
 async function buildRadarChallenge(
-  pool: CorpusItem[],
-  preferNullMove: boolean,
+  libraryPool: CorpusItem[],
+  userPool: CorpusItem[],
+  poolSource: GymPoolSource,
+  roundIdx: number,
   seenIds: Set<string>
 ): Promise<RadarChallenge> {
+  const preferNullMove = roundIdx % 2 === 1;
   if (preferNullMove) {
-    const rawCandidates = pool.filter((c) => {
-      if (c.pvUci.length < 2) return false;
-      const flipped = withFlippedTurn(c.fen);
-      if (!flipped) return false;
-      const oppColor = new Chess(flipped).turn() as Color;
-      return countNonKingPieces(flipped, oppColor) >= 2;
+    const rawCandidates = resolveGymCandidatePool({
+      libraryPool,
+      userPool,
+      source: poolSource,
+      roundIdx,
+      filter: (c) => {
+        if (c.pvUci.length < 2) return false;
+        const flipped = withFlippedTurn(c.fen);
+        if (!flipped) return false;
+        const oppColor = new Chess(flipped).turn() as Color;
+        return countNonKingPieces(flipped, oppColor) >= 2;
+      },
     });
     const unseen = rawCandidates.filter((c) => !seenIds.has(c.id));
     const candidates = shuffleArray(unseen.length > 0 ? unseen : rawCandidates);
@@ -94,13 +107,20 @@ async function buildRadarChallenge(
           killerScoreCpOpp,
           killerIsMate,
           prompt: `If you skip your turn, play ${oppColor === 'w' ? 'White' : 'Black'}'s strongest threat`,
+          sourceMeta: pick.gameMeta,
         };
       }
     }
   }
 
-  // Find clean non-pawn strictly undefended piece positions across shuffled pool
-  const shuffled = shuffleArray(pool);
+  // Find clean non-pawn strictly undefended piece positions across shuffled active pool
+  const activePool = resolveGymCandidatePool({
+    libraryPool,
+    userPool,
+    source: poolSource,
+    roundIdx,
+  });
+  const shuffled = shuffleArray(activePool);
   const nonPawnTargets = (fen: string): string[] => {
     const c = new Chess(fen);
     const t = c.turn() as Color;
@@ -127,7 +147,7 @@ async function buildRadarChallenge(
   }
 
   if (!chosen) {
-    seenIds.clear();
+    for (const item of activePool) seenIds.delete(item.id);
     for (const c of shuffled) {
       const targets = nonPawnTargets(c.fen);
       if (targets.length >= 1 && targets.length <= 4) {
@@ -138,7 +158,18 @@ async function buildRadarChallenge(
     }
   }
 
-  const pick = chosen ?? shuffled[0] ?? pool[0];
+  if (!chosen && activePool !== libraryPool) {
+    for (const c of shuffleArray(libraryPool)) {
+      const targets = nonPawnTargets(c.fen);
+      if (targets.length >= 1 && targets.length <= 4) {
+        chosen = c;
+        finalTargets = targets;
+        break;
+      }
+    }
+  }
+
+  const pick = chosen ?? shuffled[0] ?? libraryPool[0];
   seenIds.add(pick.id);
   const turn = new Chess(pick.fen).turn() as Color;
   if (finalTargets.length === 0) {
@@ -154,6 +185,7 @@ async function buildRadarChallenge(
       finalTargets.length === 1
         ? 'Tap the unprotected piece (not a pawn)'
         : `Tap all ${finalTargets.length} unprotected pieces (not pawns)`,
+    sourceMeta: pick.gameMeta,
   };
 }
 
@@ -166,7 +198,13 @@ type RadarOutcome =
   | { kind: 'missed_threat'; flippedFen: string; killerUci: string }
   | { kind: 'timeout_threat'; flippedFen: string; killerUci: string };
 
-export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefreshData }) => {
+export const RadarDrill: React.FC<RadarDrillProps> = ({
+  libraryPool,
+  userPool,
+  poolSource,
+  profile,
+  onRefreshData,
+}) => {
   const notationStyle = useNotationStyle();
   const [radar, setRadar] = useState<RadarChallenge | null>(null);
   const [loading, setLoading] = useState(false);
@@ -186,8 +224,13 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
   const solveStreakRef = useRef(0);
   const lastTickSecRef = useRef<number | null>(null);
   const seenIdsRef = useRef<Set<string>>(new Set());
+  const loadedSourceRef = useRef<GymPoolSource>(poolSource);
 
-  const loadNextRadar = async (nextRound: number) => {
+  const loadNextRadar = async (
+    nextRound: number,
+    sourceOverride: GymPoolSource = poolSource
+  ) => {
+    loadedSourceRef.current = sourceOverride;
     setLoading(true);
     finishedRef.current = false;
     lastTickSecRef.current = null;
@@ -199,7 +242,13 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
     setRadarShapes(EMPTY_SHAPES);
     setRadarTimeLeft(profile.calibration.radarSeconds);
     try {
-      const ch = await buildRadarChallenge(pool, nextRound % 2 === 1, seenIdsRef.current);
+      const ch = await buildRadarChallenge(
+        libraryPool,
+        userPool,
+        sourceOverride,
+        nextRound,
+        seenIdsRef.current
+      );
       setRadar(ch);
       setRadarBoardFen(
         ch.kind === 'NULL_MOVE_THREAT' ? (withFlippedTurn(ch.fen) ?? ch.fen) : ch.fen
@@ -210,10 +259,17 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
   };
 
   useEffect(() => {
-    if (!radar && !loading && pool.length > 0) {
-      loadNextRadar(0);
+    if (!radar && !loading && (libraryPool.length > 0 || userPool.length > 0)) {
+      loadNextRadar(0, poolSource);
     }
-  }, [pool.length]);
+  }, [libraryPool.length, userPool.length]);
+
+  useEffect(() => {
+    if (loadedSourceRef.current === poolSource) return;
+    seenIdsRef.current.clear();
+    setRadarRound(0);
+    loadNextRadar(0, poolSource);
+  }, [poolSource]);
 
   // Pure countdown updater — paused while checking engine
   useEffect(() => {
@@ -503,7 +559,17 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({ pool, profile, onRefresh
       >
         <div className="space-y-4">
           <div className="flex items-baseline justify-between gap-2 border-b border-[#c8a15a]/12 pb-3">
-            <span className="font-serif text-lg font-medium text-[#f4ead8]">{radar.prompt}</span>
+            <div className="flex flex-wrap items-baseline gap-2">
+              <span className="font-serif text-lg font-medium text-[#f4ead8]">{radar.prompt}</span>
+              {radar.sourceMeta && (
+                <span
+                  title={`From your game vs ${radar.sourceMeta.opponent}`}
+                  className="inline-flex items-center rounded-xs border border-[#c8a15a]/30 bg-[#c8a15a]/10 px-2 py-0.5 text-[10px] font-medium text-[#dfbe7a]"
+                >
+                  Your game · Move {radar.sourceMeta.moveNumber}
+                </span>
+              )}
+            </div>
             <span className="shrink-0 rounded-sm border border-[#a6342f]/45 bg-[#a6342f]/15 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#e58982]">
               {radarTimeLeft.toFixed(1)}s
             </span>

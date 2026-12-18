@@ -7,14 +7,18 @@ import { SwipeNextPill } from '../../components/GestureControls';
 import { InteractiveLinePlayer } from '../../components/InteractiveLinePlayer';
 import { updateCalibration, updateSkillDna } from '../../db/database';
 import { formatMove, useNotationStyle } from '../../engine/notation';
-import { applyUciMove, computeBoardPhysics, moveToUci } from '../../engine/physics';
+import { applyUciMove, moveToUci } from '../../engine/physics';
 import { sfx } from '../../engine/soundHaptics';
 import { stockfish } from '../../engine/stockfish';
+import { resolveGymCandidatePool, type GymPoolSource } from '../../engine/userGymPool';
+import { buildVizPrompt } from '../../engine/vizPrompts';
 import { useSwipe } from '../../hooks/useGestures';
 import type { Color, CorpusItem, SkillProfileRecord } from '../../types';
 
 interface VizDrillProps {
-  pool: CorpusItem[];
+  libraryPool: CorpusItem[];
+  userPool: CorpusItem[];
+  poolSource: GymPoolSource;
   profile: SkillProfileRecord;
   onRefreshData: () => Promise<void>;
 }
@@ -32,55 +36,45 @@ interface VizChallenge {
   pvUci: string[];
   targetSquares: Square[];
   prompt: string;
+  proofShapes: DrawShape[];
+  revealNote: string;
   finalFen: string;
+  sourceMeta?: CorpusItem['gameMeta'];
 }
 
 const EMPTY_SHAPES: DrawShape[] = [];
 const EMPTY_SQUARES: string[] = [];
 
-const PIECE_NAMES: Record<string, string> = {
-  p: 'Pawn',
-  n: 'Knight',
-  b: 'Bishop',
-  r: 'Rook',
-  q: 'Queen',
-  k: 'King',
-};
-
 async function buildVizChallenge(
-  pool: CorpusItem[],
+  libraryPool: CorpusItem[],
+  userPool: CorpusItem[],
+  poolSource: GymPoolSource,
   targetPlyDepth: number,
   seenIds: Set<string>,
   roundIdx: number
 ): Promise<VizChallenge> {
-  const candidates = pool.filter((c) => c.pvUci.length >= 3);
-  const basePool = candidates.length > 0 ? candidates : pool;
+  const basePool = resolveGymCandidatePool({
+    libraryPool,
+    userPool,
+    source: poolSource,
+    roundIdx,
+    filter: (c) => c.pvUci.length >= 3,
+  });
   const unseen = basePool.filter((c) => !seenIds.has(c.id));
   const activePool = unseen.length > 0 ? unseen : basePool;
-  if (unseen.length === 0) seenIds.clear();
+  if (unseen.length === 0) {
+    for (const item of basePool) seenIds.delete(item.id);
+  }
 
   const chosen = activePool[Math.floor(Math.random() * activePool.length)];
   seenIds.add(chosen.id);
 
   const chess = new Chess(chosen.fen);
   const orientation = chess.turn() as Color;
-  const beforePhys = computeBoardPhysics(chosen.fen, orientation);
-  const beforeUndef = new Set([
-    ...beforePhys.enemyUndefendedSquares,
-    ...beforePhys.undefendedSquares,
-  ]);
 
   const sim = new Chess(chosen.fen);
   const moveLabels: VizChallenge['moveLabels'] = [];
   const pvUci: string[] = [];
-
-  // Track exact location of pieces that actually moved so prompts test real calculation
-  const trackedByCurrentSq = new Map<
-    Square,
-    { originSq: Square; type: 'p' | 'n' | 'b' | 'r' | 'q' | 'k'; color: Color }
-  >();
-  let lastMovedTo: Square | null = null;
-  let lastMovedColor: Color = orientation;
 
   const steps = Math.max(3, Math.min(8, targetPlyDepth));
 
@@ -103,15 +97,6 @@ async function buildVizChallenge(
     const mv = applyUciMove(sim, uci);
     if (!mv) break;
 
-    const existing = trackedByCurrentSq.get(mv.from);
-    trackedByCurrentSq.delete(mv.from);
-    trackedByCurrentSq.delete(mv.to);
-    trackedByCurrentSq.set(mv.to, {
-      originSq: existing ? existing.originSq : mv.from,
-      type: mv.promotion ?? mv.piece,
-      color: mv.color,
-    });
-
     moveLabels.push({
       prefix: mv.color === 'w' ? `${moveNum}.` : i === 0 ? `${moveNum}...` : '',
       san: mv.san,
@@ -120,90 +105,38 @@ async function buildVizChallenge(
       isCheckmate: sim.isCheckmate(),
     });
     pvUci.push(moveToUci(mv));
-    lastMovedTo = mv.to;
-    lastMovedColor = mv.color;
   }
 
-  const phys = computeBoardPhysics(sim.fen(), orientation);
-  const allUndefended = Array.from(
-    new Set([...phys.enemyUndefendedSquares, ...phys.undefendedSquares])
-  );
-  const newlyUndefended = allUndefended.filter((sq) => !beforeUndef.has(sq));
+  const finalFen = sim.fen();
+  const q = buildVizPrompt({
+    startFen: chosen.fen,
+    finalFen,
+    orientation,
+    pvUci,
+    roundIdx,
+  });
 
-  const movedSurvivors = Array.from(trackedByCurrentSq.entries()).filter(
-    ([, info]) => info.type !== 'k'
-  );
-  const trackedPick =
-    movedSurvivors.length > 0
-      ? movedSurvivors[roundIdx % movedSurvivors.length]
-      : null;
-
-  const preferNewlyUndefended = roundIdx % 2 === 1;
-  if (preferNewlyUndefended && newlyUndefended.length > 0) {
-    return {
-      startFen: chosen.fen,
-      orientation,
-      moveLabels,
-      pvUci,
-      targetSquares: newlyUndefended,
-      prompt: 'Tap a piece left newly undefended after these moves',
-      finalFen: sim.fen(),
-    };
-  }
-
-  if (trackedPick) {
-    const [finalSq, info] = trackedPick;
-    const colorLabel = info.color === 'w' ? 'White' : 'Black';
-    const pieceLabel = PIECE_NAMES[info.type] ?? 'Piece';
-    return {
-      startFen: chosen.fen,
-      orientation,
-      moveLabels,
-      pvUci,
-      targetSquares: [finalSq],
-      prompt: `Where does the ${colorLabel} ${pieceLabel} from ${info.originSq} end up?`,
-      finalFen: sim.fen(),
-    };
-  }
-
-  if (newlyUndefended.length > 0) {
-    return {
-      startFen: chosen.fen,
-      orientation,
-      moveLabels,
-      pvUci,
-      targetSquares: newlyUndefended,
-      prompt: 'Tap a piece left newly undefended after these moves',
-      finalFen: sim.fen(),
-    };
-  }
-
-  if (lastMovedTo) {
-    const lastLabel = lastMovedColor === 'w' ? 'White' : 'Black';
-    return {
-      startFen: chosen.fen,
-      orientation,
-      moveLabels,
-      pvUci,
-      targetSquares: [lastMovedTo],
-      prompt: `Which square does ${lastLabel} land on with the final move?`,
-      finalFen: sim.fen(),
-    };
-  }
-
-  const oppKing = sim.findPiece({ type: 'k', color: orientation === 'w' ? 'b' : 'w' });
   return {
     startFen: chosen.fen,
     orientation,
     moveLabels,
     pvUci,
-    targetSquares: oppKing,
-    prompt: 'Where is their King after these moves?',
-    finalFen: sim.fen(),
+    targetSquares: q.targetSquares,
+    prompt: q.prompt,
+    proofShapes: q.proofShapes,
+    revealNote: q.revealNote,
+    finalFen,
+    sourceMeta: chosen.gameMeta,
   };
 }
 
-export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData }) => {
+export const VizDrill: React.FC<VizDrillProps> = ({
+  libraryPool,
+  userPool,
+  poolSource,
+  profile,
+  onRefreshData,
+}) => {
   const notationStyle = useNotationStyle();
   const [viz, setViz] = useState<VizChallenge | null>(null);
   const [vizLoading, setVizLoading] = useState(false);
@@ -217,9 +150,11 @@ export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData
   const seenIdsRef = useRef<Set<string>>(new Set());
   const roundRef = useRef(0);
   const loadedDepthRef = useRef(profile.calibration.vizPlyDepth);
+  const loadedSourceRef = useRef<GymPoolSource>(poolSource);
 
-  const loadNextViz = async (depth: number) => {
+  const loadNextViz = async (depth: number, sourceOverride: GymPoolSource = poolSource) => {
     loadedDepthRef.current = depth;
+    loadedSourceRef.current = sourceOverride;
     setVizLoading(true);
     setVizRevealed(false);
     setVizReplayFen(null);
@@ -228,7 +163,14 @@ export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData
     setVizStatus(null);
     setWrongSquare(null);
     try {
-      const next = await buildVizChallenge(pool, depth, seenIdsRef.current, roundRef.current++);
+      const next = await buildVizChallenge(
+        libraryPool,
+        userPool,
+        sourceOverride,
+        depth,
+        seenIdsRef.current,
+        roundRef.current++
+      );
       setViz(next);
     } finally {
       setVizLoading(false);
@@ -236,22 +178,29 @@ export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData
   };
 
   useEffect(() => {
-    if (!viz && !vizLoading && pool.length > 0) {
-      loadNextViz(profile.calibration.vizPlyDepth);
+    if (!viz && !vizLoading && (libraryPool.length > 0 || userPool.length > 0)) {
+      loadNextViz(profile.calibration.vizPlyDepth, poolSource);
     }
-  }, [pool.length]);
+  }, [libraryPool.length, userPool.length]);
 
   useEffect(() => {
     if (
       viz &&
       !vizRevealed &&
       !vizLoading &&
-      pool.length > 0 &&
+      (libraryPool.length > 0 || userPool.length > 0) &&
       loadedDepthRef.current !== profile.calibration.vizPlyDepth
     ) {
-      loadNextViz(profile.calibration.vizPlyDepth);
+      loadNextViz(profile.calibration.vizPlyDepth, poolSource);
     }
   }, [profile.calibration.vizPlyDepth]);
+
+  useEffect(() => {
+    if (loadedSourceRef.current === poolSource) return;
+    seenIdsRef.current.clear();
+    roundRef.current = 0;
+    loadNextViz(profile.calibration.vizPlyDepth, poolSource);
+  }, [poolSource]);
 
   const handleVizSquareClick = async (sq: string) => {
     if (!viz || vizRevealed) return;
@@ -262,7 +211,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData
       setWrongSquare(null);
       const nextStreak = vizStreak + 1;
       setVizStreak(nextStreak);
-      setVizStatus(`Exact · ${sq}`);
+      setVizStatus(`Exact · ${sq} — ${viz.revealNote}`);
       if (nextStreak >= 2 && profile.calibration.vizPlyDepth < 8) {
         const bumped = profile.calibration.vizPlyDepth + 1;
         loadedDepthRef.current = bumped;
@@ -274,7 +223,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData
       sfx.play('wrong');
       setWrongSquare(sq);
       setVizStreak(0);
-      setVizStatus(`Missed · tapped ${sq}, right square was ${viz.targetSquares.join(', ')}`);
+      setVizStatus(`Missed · tapped ${sq} (${viz.revealNote})`);
       if (profile.calibration.vizPlyDepth > 3) {
         const lowered = profile.calibration.vizPlyDepth - 1;
         loadedDepthRef.current = lowered;
@@ -302,6 +251,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData
   const boardShapes = vizRevealed
     ? [
         ...vizReplayShapes,
+        ...(showTargetHighlights ? viz.proofShapes : EMPTY_SHAPES),
         ...(showTargetHighlights && wrongSquare
           ? [{ orig: wrongSquare as Key, brush: 'red' as const }]
           : []),
@@ -332,9 +282,19 @@ export const VizDrill: React.FC<VizDrillProps> = ({ pool, profile, onRefreshData
         }}
       >
         <div className="space-y-4">
-          <div className="flex items-baseline justify-between border-b border-[#c8a15a]/12 pb-3">
-            <span className="font-serif text-lg font-medium text-[#f4ead8]">{viz.prompt}</span>
-            <span className="font-mono text-xs text-[#8a7a67]">{vizStreak}/2</span>
+          <div className="flex items-baseline justify-between gap-2 border-b border-[#c8a15a]/12 pb-3">
+            <div className="flex flex-wrap items-baseline gap-2">
+              <span className="font-serif text-lg font-medium text-[#f4ead8]">{viz.prompt}</span>
+              {viz.sourceMeta && (
+                <span
+                  title={`From your game vs ${viz.sourceMeta.opponent}`}
+                  className="inline-flex items-center rounded-xs border border-[#c8a15a]/30 bg-[#c8a15a]/10 px-2 py-0.5 text-[10px] font-medium text-[#dfbe7a]"
+                >
+                  Your game · Move {viz.sourceMeta.moveNumber}
+                </span>
+              )}
+            </div>
+            <span className="shrink-0 font-mono text-xs text-[#8a7a67]">{vizStreak}/2</span>
           </div>
 
           {!vizRevealed ? (
