@@ -20,7 +20,13 @@ import {
   useNotationStyle,
 } from '../engine/notation';
 import { analyzeCausalDiff, moveToUci } from '../engine/physics';
-import { buildReplayBranches, judgeStandardPuzzleMove } from '../engine/puzzleJudge';
+import {
+  buildReplayBranches,
+  formatNudgeFeedback,
+  formatRejectReasonDetail,
+  judgeStandardPuzzleMove,
+  type PuzzleEvalBaseline,
+} from '../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { stockfish } from '../engine/stockfish';
 import { useSwipe } from '../hooks/useGestures';
@@ -121,6 +127,8 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   const [checkingEngine, setCheckingEngine] = useState(false);
   const [wrongCount, setWrongCount] = useState(0);
   const [hintsUsed, setHintsUsed] = useState(0);
+  const [nudgeUsed, setNudgeUsed] = useState(false);
+  const [evalBaseline, setEvalBaseline] = useState<PuzzleEvalBaseline | undefined>(undefined);
   const [solved, setSolved] = useState(false);
   const [failedOutcome, setFailedOutcome] = useState(false);
   const [nextDueText, setNextDueText] = useState<string | null>(null);
@@ -190,6 +198,8 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
         setPliesProved(0);
         setWrongCount(0);
         setHintsUsed(0);
+        setNudgeUsed(false);
+        setEvalBaseline(undefined);
         setSolved(false);
         setFailedOutcome(false);
         setNextDueText(null);
@@ -360,10 +370,30 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
         pvStep,
         pliesProved,
         targetUserPlies,
+        toleranceWinPct: 2.5,
+        startFen: drill.fen,
+        baseline: evalBaseline,
+        canNudge: !nudgeUsed,
       });
 
       if (res.outcome === 'illegal') {
         setSnapVersion((v) => v + 1);
+        return;
+      }
+      if ('baseline' in res && res.baseline) {
+        setEvalBaseline(res.baseline);
+      }
+      if (res.outcome === 'playable') {
+        setSnapVersion((v) => v + 1);
+        sfx.play('toggle');
+        setNudgeUsed(true);
+        setFeedback({
+          type: 'info',
+          text: formatNudgeFeedback(
+            formatMove(res.move, { style: notationStyle }),
+            res.reason
+          ),
+        });
         return;
       }
       if (res.outcome === 'wrong') {
@@ -375,9 +405,10 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
           await finishCard(2, true, 'strikes');
           return;
         }
+        const detail = formatRejectReasonDetail(res.reason);
         setFeedback({
           type: 'error',
-          text: `${formatMove(res.move, { style: notationStyle })} is wrong (1 try left)`,
+          text: `${formatMove(res.move, { style: notationStyle })} is wrong (1 try left)${detail ? ` · ${detail}` : ''}`,
         });
         return;
       }

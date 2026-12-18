@@ -35,8 +35,11 @@ import {
 import { moveToUci } from '../engine/physics';
 import {
   buildReplayBranches,
+  formatNudgeFeedback,
+  formatRejectReasonDetail,
   judgeStandardPuzzleMove,
   judgeSteelmanMove,
+  type PuzzleEvalBaseline,
 } from '../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { stockfish } from '../engine/stockfish';
@@ -237,6 +240,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
 
   const [hintsUsed, setHintsUsed] = useState(0);
   const [wrongAttempts, setWrongAttempts] = useState(0);
+  const [nudgeUsed, setNudgeUsed] = useState(false);
+  const [evalBaseline, setEvalBaseline] = useState<PuzzleEvalBaseline | undefined>(undefined);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info' | 'success'; text: string } | null>(null);
   const [checkingEngine, setCheckingEngine] = useState(false);
   const [solvedState, setSolvedState] = useState(false);
@@ -292,6 +297,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setDiagMessage(null);
     setHintsUsed(0);
     setWrongAttempts(0);
+    setNudgeUsed(false);
+    setEvalBaseline(undefined);
     setFeedback(null);
     setSolvedState(current.solved);
     setFailedOutcome(false);
@@ -443,6 +450,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setReplayBranch('best');
     setLastMove(getInitialLastMove(current));
     setReplayShapes(EMPTY_SHAPES);
+    setEvalBaseline(undefined);
     setFeedback(null);
     setSnapVersion((v) => v + 1);
   };
@@ -473,6 +481,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setDiagMessage(null);
     setHintsUsed(0);
     setWrongAttempts(0);
+    setNudgeUsed(false);
+    setEvalBaseline(undefined);
     setFeedback(null);
     setSecondsLeft(timeLimitRef.current);
     setThinkLockLeft(thinkLockRef.current);
@@ -632,16 +642,39 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         pvStep,
         pliesProved,
         targetUserPlies,
-        toleranceWinPct: current.lens === 'QUIET_IMPROVEMENT' ? 7.5 : 4.5,
+        toleranceWinPct: current.lens === 'QUIET_IMPROVEMENT' ? 5.5 : 2.5,
+        startFen: current.fen,
+        baseline: evalBaseline,
+        isQuiet: current.lens === 'QUIET_IMPROVEMENT',
+        canNudge: !nudgeUsed && current.lens !== 'QUIET_IMPROVEMENT',
       });
 
       if (res.outcome === 'illegal') {
         setSnapVersion((v) => v + 1);
         return;
       }
+      if ('baseline' in res && res.baseline) {
+        setEvalBaseline(res.baseline);
+      }
+      if (res.outcome === 'playable') {
+        setSnapVersion((v) => v + 1);
+        sfx.play('toggle');
+        setNudgeUsed(true);
+        setFeedback({
+          type: 'info',
+          text: formatNudgeFeedback(
+            formatMove(res.move, { style: notationStyle }),
+            res.reason
+          ),
+        });
+        return;
+      }
       if (res.outcome === 'wrong') {
         setSnapVersion((v) => v + 1);
-        await registerStrike(formatMove(res.move, { style: notationStyle }));
+        await registerStrike(
+          formatMove(res.move, { style: notationStyle }),
+          formatRejectReasonDetail(res.reason)
+        );
         return;
       }
 

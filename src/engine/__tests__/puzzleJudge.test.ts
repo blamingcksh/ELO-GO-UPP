@@ -8,7 +8,13 @@ import {
 } from '../puzzleJudge';
 
 function makeAnalyzer(
-  fn: (fen: string) => { bestMove: string; winProbStm: number; pv?: string[] }
+  fn: (fen: string) => {
+    bestMove: string;
+    winProbStm: number;
+    scoreCp?: number;
+    mate?: number | null;
+    pv?: string[];
+  }
 ): EngineAnalyzer {
   return {
     analyze: async (fen: string) => {
@@ -18,9 +24,9 @@ function makeAnalyzer(
         lines: [
           {
             multipv: 1,
-            depth: 10,
-            scoreCp: 0,
-            mate: null,
+            depth: 11,
+            scoreCp: out.scoreCp ?? 0,
+            mate: out.mate ?? null,
             pv: out.pv ?? (out.bestMove ? [out.bestMove] : []),
             winProbStm: out.winProbStm,
           },
@@ -298,5 +304,174 @@ describe('puzzleJudge', () => {
     if (cont.outcome === 'continue') {
       expect(cont.nextContinuationPv).toEqual(['c2c4', 'd5c4']);
     }
+  });
+
+  it('rejects neutral moves in winning positions with one free nudge, never nudges blunders, and catches cumulative bleed and missed mates', async () => {
+    const afterD4 = 'rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1';
+
+    // 1. Neutral move (+220 cp -> +40 cp): 1 free nudge ('playable'), then strike ('wrong')
+    const neutralAnalyzer = makeAnalyzer((fen) => {
+      if (fen === START_FEN) return { bestMove: 'e2e4', scoreCp: 220, winProbStm: 70 };
+      return { bestMove: 'd7d5', scoreCp: -40, winProbStm: 46, pv: ['d7d5'] };
+    });
+
+    const nudgeRes = await judgeStandardPuzzleMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      sideToPlay: 'w',
+      activePv: ['e2e4', 'e7e5'],
+      pvStep: 0,
+      pliesProved: 0,
+      targetUserPlies: 1,
+      canNudge: true,
+      analyzer: neutralAnalyzer,
+    });
+    expect(nudgeRes).toMatchObject({
+      outcome: 'playable',
+      moveSan: 'd4',
+      reason: 'neutral',
+    });
+
+    const secondTry = await judgeStandardPuzzleMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      sideToPlay: 'w',
+      activePv: ['e2e4', 'e7e5'],
+      pvStep: 0,
+      pliesProved: 0,
+      targetUserPlies: 1,
+      canNudge: false,
+      analyzer: neutralAnalyzer,
+    });
+    expect(secondTry).toMatchObject({
+      outcome: 'wrong',
+      moveSan: 'd4',
+      reason: 'neutral',
+    });
+
+    // 2. Blunder (+220 cp -> -300 cp) NEVER gets a free nudge
+    const blunderAnalyzer = makeAnalyzer((fen) => {
+      if (fen === START_FEN) return { bestMove: 'e2e4', scoreCp: 220, winProbStm: 70 };
+      return { bestMove: 'd7d5', scoreCp: 300, winProbStm: 75, pv: ['d7d5'] };
+    });
+    const blunderRes = await judgeStandardPuzzleMove({
+      fen: START_FEN,
+      from: 'g2',
+      to: 'g4',
+      sideToPlay: 'w',
+      activePv: ['e2e4', 'e7e5'],
+      pvStep: 0,
+      pliesProved: 0,
+      targetUserPlies: 1,
+      canNudge: true,
+      analyzer: blunderAnalyzer,
+    });
+    expect(blunderRes).toMatchObject({
+      outcome: 'wrong',
+      moveSan: 'g4',
+      reason: 'blunder',
+    });
+
+    // 3. Cumulative bleed across 2 moves: move 1 loses 2%, move 2 loses 2% locally (within 2.5%),
+    //    but total drop from baseline is 4% (> 3.0% whole-line cap) -> rejected
+    const move2Fen = 'rnbqkbnr/ppp1pppp/8/3p4/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2';
+    const bleedAnalyzer = makeAnalyzer((fen) => {
+      if (fen === START_FEN) return { bestMove: 'e2e4', scoreCp: 205, winProbStm: 68 };
+      if (fen === afterD4) return { bestMove: 'd7d5', scoreCp: -180, winProbStm: 34, pv: ['d7d5', 'c2c4'] };
+      if (fen === move2Fen) return { bestMove: 'c2c4', scoreCp: 180, winProbStm: 66 };
+      return { bestMove: 'e7e6', scoreCp: -150, winProbStm: 36, pv: ['e7e6'] };
+    });
+    const step1 = await judgeStandardPuzzleMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      sideToPlay: 'w',
+      activePv: ['e2e4', 'e7e5', 'g1f3'],
+      pvStep: 0,
+      pliesProved: 0,
+      targetUserPlies: 2,
+      startFen: START_FEN,
+      analyzer: bleedAnalyzer,
+    });
+    expect(step1.outcome).toBe('continue');
+    if (step1.outcome === 'continue') {
+      const step2 = await judgeStandardPuzzleMove({
+        fen: step1.nextFen,
+        from: 'a2',
+        to: 'a3',
+        sideToPlay: 'w',
+        activePv: step1.nextActivePv,
+        pvStep: step1.nextPvStep,
+        pliesProved: step1.nextPliesProved,
+        targetUserPlies: 2,
+        startFen: START_FEN,
+        baseline: step1.baseline,
+        canNudge: false,
+        analyzer: bleedAnalyzer,
+      });
+      expect(step2).toMatchObject({ outcome: 'wrong', moveSan: 'a3' });
+    }
+
+    // 4. Forced mate in 2 -> missing mate gives 'missed_mate'; finding another mate solves
+    const mateMissedAnalyzer = makeAnalyzer((fen) => {
+      if (fen === START_FEN) return { bestMove: 'e2e4', scoreCp: 10000, mate: 2, winProbStm: 99.9 };
+      return { bestMove: 'd7d5', scoreCp: -420, mate: null, winProbStm: 18, pv: ['d7d5'] };
+    });
+    const missedMateRes = await judgeStandardPuzzleMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      sideToPlay: 'w',
+      activePv: ['e2e4', 'e7e5'],
+      pvStep: 0,
+      pliesProved: 0,
+      targetUserPlies: 1,
+      canNudge: true,
+      analyzer: mateMissedAnalyzer,
+    });
+    expect(missedMateRes).toMatchObject({
+      outcome: 'playable',
+      moveSan: 'd4',
+      reason: 'missed_mate',
+    });
+
+    const mateFoundAnalyzer = makeAnalyzer((fen) => {
+      if (fen === START_FEN) return { bestMove: 'e2e4', scoreCp: 10000, mate: 2, winProbStm: 99.9 };
+      return { bestMove: 'd7d5', scoreCp: -10000, mate: -2, winProbStm: 0.1, pv: ['d7d5'] };
+    });
+    const mateFoundRes = await judgeStandardPuzzleMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      sideToPlay: 'w',
+      activePv: ['e2e4', 'e7e5'],
+      pvStep: 0,
+      pliesProved: 0,
+      targetUserPlies: 1,
+      analyzer: mateFoundAnalyzer,
+    });
+    expect(mateFoundRes.outcome).toBe('solved');
+
+    // 5. Quiet improvement mode remains fair for solid equal moves
+    const quietAnalyzer = makeAnalyzer((fen) => {
+      if (fen === START_FEN) return { bestMove: 'e2e4', scoreCp: 35, winProbStm: 53 };
+      return { bestMove: 'd7d5', scoreCp: -10, winProbStm: 51, pv: ['d7d5'] };
+    });
+    const quietRes = await judgeStandardPuzzleMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      sideToPlay: 'w',
+      activePv: ['e2e4', 'e7e5'],
+      pvStep: 0,
+      pliesProved: 0,
+      targetUserPlies: 1,
+      toleranceWinPct: 5.5,
+      isQuiet: true,
+      analyzer: quietAnalyzer,
+    });
+    expect(quietRes.outcome).toBe('solved');
   });
 });
