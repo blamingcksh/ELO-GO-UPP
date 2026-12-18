@@ -57,7 +57,7 @@ export function scoreCpForColor(
   return fenTurn === targetColor ? stmCp : -stmCp;
 }
 
-function parseInfoLine(raw: string): EngineLine | null {
+export function parseInfoLine(raw: string): EngineLine | null {
   if (!raw.startsWith('info ') || !raw.includes(' pv ')) return null;
 
   const tokens = raw.trim().split(/\s+/);

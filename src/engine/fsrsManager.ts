@@ -1,4 +1,5 @@
 import { createEmptyCard, fsrs, Rating, type Grade } from 'ts-fsrs';
+import { loadLazyPuzzlePool } from '../data/puzzlePool';
 import { db } from '../db/database';
 import type {
   CorpusItem,
@@ -150,7 +151,15 @@ export async function resolveReviewDrill(record: FsrsCardRecord): Promise<Resolv
     };
   }
 
-  const corpus = await db.corpus.toArray();
+  const [dbCorpus, lazyPool] = await Promise.all([db.corpus.toArray(), loadLazyPuzzlePool()]);
+  const seenIds = new Set(dbCorpus.map((c) => c.id));
+  const corpus = [...dbCorpus];
+  for (const item of lazyPool) {
+    if (!seenIds.has(item.id)) {
+      corpus.push(item);
+      seenIds.add(item.id);
+    }
+  }
   const exclude = [...record.seenCorpusIds, `mined-${record.originMomentId}`];
   const match = findIsomorphicSibling(record.fingerprint, record.originFen, corpus, exclude);
 

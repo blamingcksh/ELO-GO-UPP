@@ -4,6 +4,8 @@ Chess brain gym. No opening book bloat. Play games, sync games, fix brain leak, 
 
 **Use live:** https://blamingcksh.github.io/ELO-GO-UPP/
 
+![ELO GO UPP — Review board with interactive live move replay](docs/review-replay.png)
+
 ---
 
 ## Why make this
@@ -12,10 +14,10 @@ Normal chess engine show green arrow. Brain go "oh yes makes sense" and learn no
 
 **ELO GO UPP** hide eval bar and make brain actually work:
 
-- **Autopsy** — Pull games from Lichess, Chess.com, or PGN. Flip board so you punish your own bad move. Replace weak opponent blunder with sharp Stockfish move so even easy win hurt and teach.
-- **Isomorphic FSRS** — Spaced repetition for mistake, but board look totally different while chess math stay same. No memorize picture. Brain must actually see pattern.
-- **Gym** — Brutal from day one. Think 4+ moves ahead through fog. Click hanging pieces before clock die. Swipe left to refute hope-chess bait, swipe right if move real.
-- **Forge** — Standard or Chess960. Invent own opening from move 1. Engine tell if idea sound or busted. No memorize 15 move theory.
+- **Review (Autopsy)** — Pull games from Lichess, Chess.com, or PGN. Toggle **Fast** (mobile) or **Deep** (desktop) Stockfish scan. Flip board so you punish your own bad move. Replace weak opponent blunder with sharp Stockfish reply so even easy win hurt and teach. Step back and forward through best moves live on board.
+- **Repeat (Isomorphic FSRS)** — Spaced repetition for mistake, backed by a lazy-loaded **1,500+ CC0 Lichess puzzle pool** + legal color/file transforms. Board look totally different while chess math stay same. No memorize picture. Brain must actually see pattern.
+- **Gym** — Brutal from day one. Look 4+ moves ahead through blur/blind fog. Tap undefended pieces before clock die. Swipe left if move is fake trap, swipe right if move is real.
+- **Lab (Opening Forge)** — Standard or Chess960. Invent own opening from move 1. Engine tell if idea good, risky, or losing — and play out how opponent punish it live on board.
 
 ---
 
@@ -23,7 +25,7 @@ Normal chess engine show green arrow. Brain go "oh yes makes sense" and learn no
 
 - **100% in browser** — Stockfish 18 WASM run local. Data live in IndexedDB only. No account, no server, no track.
 - **Wood sound + haptic** — Real wood thud and clock tick, not ugly beep boop.
-- **iPhone app feel** — Open link in Safari → Share → **Add to Home Screen**. Fullscreen stonks rook icon.
+- **iPhone / iPad app feel** — Open link in Safari → Share → **Add to Home Screen**. Fullscreen stonks rook icon + auto refresh popup when new update drop.
 
 ---
 
@@ -34,8 +36,14 @@ npm install
 npm run dev
 ```
 
-Build:
+Verify data, run tests, and build:
 
 ```bash
+npm run verify:data
+npm test
 npm run build
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE). Puzzle slice sourced from the open [Lichess Puzzle Database](https://database.lichess.org/#puzzles) (CC0).

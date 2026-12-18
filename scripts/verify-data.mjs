@@ -1,6 +1,12 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Chess } from 'chess.js';
 import { RAW_CORPUS_SEEDS, BAIT_DRILLS } from '../src/data/corpusSeeds.ts';
 import { SAMPLE_GAMES } from '../src/data/sampleGames.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
 
 let errors = 0;
 
@@ -77,8 +83,50 @@ for (const g of SAMPLE_GAMES) {
   }
 }
 
+let poolCount = 0;
+const poolPath = path.join(rootDir, 'public', 'puzzles', 'isomorphic-pool.json');
+if (!fs.existsSync(poolPath)) {
+  console.error(`[POOL FAIL] Missing ${poolPath}`);
+  errors++;
+} else {
+  const poolData = JSON.parse(fs.readFileSync(poolPath, 'utf8'));
+  const puzzles = poolData.puzzles ?? [];
+  poolCount = puzzles.length;
+  console.log(`Verifying ${poolCount} lazy-loaded Lichess isomorphic puzzles...`);
+  for (const row of puzzles) {
+    const [id, fen, pvStr] = row;
+    const pv = String(pvStr).split(' ').filter(Boolean);
+    if (!fen || pv.length === 0) {
+      console.error(`[POOL FAIL] ${id} missing FEN or PV`);
+      errors++;
+      continue;
+    }
+    try {
+      const chess = new Chess(fen);
+      for (let i = 0; i < pv.length; i++) {
+        const uci = pv[i];
+        const mv = chess.move(
+          uci.length > 4
+            ? { from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] }
+            : { from: uci.slice(0, 2), to: uci.slice(2, 4) }
+        );
+        if (!mv) {
+          console.error(`[POOL FAIL] ${id} illegal move at idx ${i}: ${uci}`);
+          errors++;
+          break;
+        }
+      }
+    } catch (err) {
+      console.error(`[POOL FAIL] ${id}:`, err instanceof Error ? err.message : err);
+      errors++;
+    }
+  }
+}
+
 if (errors > 0) {
   console.error(`Verification FAILED with ${errors} error(s).`);
   process.exit(1);
 }
-console.log(`ALL DATA VERIFIED SUCCESSFULLY: ${RAW_CORPUS_SEEDS.length} corpus, ${BAIT_DRILLS.length} bait drills, ${SAMPLE_GAMES.length} sample games.`);
+console.log(
+  `ALL DATA VERIFIED SUCCESSFULLY: ${RAW_CORPUS_SEEDS.length} core seeds, ${poolCount} Lichess isomorphic puzzles, ${BAIT_DRILLS.length} bait drills, ${SAMPLE_GAMES.length} sample games.`
+);

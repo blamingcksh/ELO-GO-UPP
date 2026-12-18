@@ -130,12 +130,15 @@ export interface SkillDna {
   prophylaxis: number;
 }
 
+export type MiningMode = 'fast' | 'deep';
+
 export interface BrutalCalibration {
   vizPlyDepth: number;
   vizFogMode: 'ghost' | 'blind' | 'none';
   radarSeconds: number;
   baitSeconds: number;
   autopsySeconds: number;
+  miningMode?: MiningMode;
 }
 
 export interface SkillProfileRecord {

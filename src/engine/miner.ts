@@ -4,6 +4,7 @@ import type {
   AutopsyLens,
   Color,
   GameRecord,
+  MiningMode,
   MomentRecord,
   StructureDepthRecord,
 } from '../types';
@@ -26,6 +27,38 @@ export interface MineProgress {
   totalPlies: number;
   status: string;
 }
+
+export const MINING_PRESETS: Record<
+  MiningMode,
+  {
+    label: string;
+    scanDepth: number;
+    scanMovetime: number;
+    refineDepth: number;
+    refineMovetime: number;
+    steelmanDepth: number;
+    steelmanMovetime: number;
+  }
+> = {
+  fast: {
+    label: 'Fast',
+    scanDepth: 8,
+    scanMovetime: 75,
+    refineDepth: 11,
+    refineMovetime: 130,
+    steelmanDepth: 11,
+    steelmanMovetime: 130,
+  },
+  deep: {
+    label: 'Deep',
+    scanDepth: 12,
+    scanMovetime: 220,
+    refineDepth: 16,
+    refineMovetime: 460,
+    steelmanDepth: 14,
+    steelmanMovetime: 320,
+  },
+};
 
 async function bumpStructureDepth(
   structureHash: string,
@@ -74,10 +107,12 @@ function buildDiagnostic(fen: string): { prompt: string; squares: Square[] } {
 
 export async function mineGamesDeepAutopsy(
   games: GameRecord[],
-  onProgress?: (p: MineProgress) => void
+  onProgress?: (p: MineProgress) => void,
+  mode: MiningMode = 'fast'
 ): Promise<MomentRecord[]> {
   await stockfish.init();
   await stockfish.setChess960(false);
+  const preset = MINING_PRESETS[mode];
 
   const allExtracted: MomentRecord[] = [];
 
@@ -107,7 +142,11 @@ export async function mineGamesDeepAutopsy(
     const getEval = async (plyIdx: number): Promise<AnalysisResult> => {
       const cached = evalCache.get(plyIdx);
       if (cached) return cached;
-      const res = await stockfish.analyze(fens[plyIdx], { depth: 8, multiPv: 1, movetime: 75 });
+      const res = await stockfish.analyze(fens[plyIdx], {
+        depth: preset.scanDepth,
+        multiPv: 1,
+        movetime: preset.scanMovetime,
+      });
       evalCache.set(plyIdx, res);
       return res;
     };
@@ -129,7 +168,7 @@ export async function mineGamesDeepAutopsy(
         totalGames: games.length,
         ply: ply + 1,
         totalPlies: history.length,
-        status: `Mining Game ${gIdx + 1}/${games.length} • Ply ${ply + 1}/${history.length}`,
+        status: `${preset.label} scan · Game ${gIdx + 1}/${games.length} · Move ${Math.floor(ply / 2) + 1}`,
       });
 
       const fenBefore = fens[ply];
@@ -152,7 +191,11 @@ export async function mineGamesDeepAutopsy(
         const drop = -userDelta;
         if (drop >= 12 && afterEval.lines[0].pv.length > 0 && afterEval.bestMove) {
           // Lens 1: ROLE_REVERSAL — flip board to punish user's own blunder
-          const deep = await stockfish.analyze(fenAfter, { depth: 11, multiPv: 1, movetime: 130 });
+          const deep = await stockfish.analyze(fenAfter, {
+            depth: preset.refineDepth,
+            multiPv: 1,
+            movetime: preset.refineMovetime,
+          });
           const pv = deep.lines[0]?.pv.slice(0, 5) ?? afterEval.lines[0].pv.slice(0, 5);
           if (pv.length > 0) {
             const causal = analyzeCausalDiff(fenAfter, null, pv);
@@ -188,7 +231,11 @@ export async function mineGamesDeepAutopsy(
             bestFirst &&
             bestFirst !== playedUci
           ) {
-            const deep = await stockfish.analyze(fenBefore, { depth: 11, multiPv: 1, movetime: 130 });
+            const deep = await stockfish.analyze(fenBefore, {
+              depth: preset.refineDepth,
+              multiPv: 1,
+              movetime: preset.refineMovetime,
+            });
             const pv = deep.lines[0]?.pv.slice(0, 5) ?? beforeEval.lines[0].pv.slice(0, 5);
             if (pv.length > 0) {
               const causal = analyzeCausalDiff(fenBefore, playedUci, pv);
@@ -240,7 +287,11 @@ export async function mineGamesDeepAutopsy(
 
           if (winAfterUser - winAfterUserReply >= 8 || (afterEval.bestMove && userNextUci !== afterEval.bestMove)) {
             // Lens 2: MISSED_PUNISHMENT
-            const deep = await stockfish.analyze(fenAfter, { depth: 11, multiPv: 1, movetime: 130 });
+            const deep = await stockfish.analyze(fenAfter, {
+              depth: preset.refineDepth,
+              multiPv: 1,
+              movetime: preset.refineMovetime,
+            });
             const pv = deep.lines[0]?.pv.slice(0, 5) ?? afterEval.lines[0].pv.slice(0, 5);
             if (pv.length > 0) {
               const causal = analyzeCausalDiff(fenAfter, userNextUci, pv);
@@ -274,7 +325,11 @@ export async function mineGamesDeepAutopsy(
             const steelChess = new Chess(fenBefore);
             if (applyUciMove(steelChess, beforeEval.bestMove)) {
               const steelFen = steelChess.fen();
-              const deep = await stockfish.analyze(steelFen, { depth: 11, multiPv: 1, movetime: 130 });
+              const deep = await stockfish.analyze(steelFen, {
+                depth: preset.steelmanDepth,
+                multiPv: 1,
+                movetime: preset.steelmanMovetime,
+              });
               const pv = deep.lines[0]?.pv.slice(0, 6) ?? [];
               if (pv.length > 0) {
                 const causal = analyzeCausalDiff(steelFen, null, pv);

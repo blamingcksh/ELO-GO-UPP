@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
+import { updateCalibration } from '../db/database';
 import {
   importFromChessCom,
   importFromLichess,
@@ -17,10 +18,12 @@ import {
   type SyncResult,
 } from '../engine/importer';
 import { mineGamesDeepAutopsy, type MineProgress } from '../engine/miner';
+import { sfx } from '../engine/soundHaptics';
 import type {
   Color,
   FailureMode,
   GameRecord,
+  MiningMode,
   SkillProfileRecord,
   StructureDepthRecord,
 } from '../types';
@@ -83,6 +86,14 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
   const [syncPreset, setSyncPreset] = useState<SyncPreset>('5');
   const [pgnText, setPgnText] = useState('');
   const [pgnColor, setPgnColor] = useState<Color>('w');
+  const miningMode: MiningMode = profile.calibration.miningMode ?? 'fast';
+
+  const setMiningMode = async (next: MiningMode) => {
+    if (next === miningMode || mining) return;
+    sfx.play('toggle');
+    await updateCalibration({ miningMode: next });
+    await onRefreshData();
+  };
 
   const [mining, setMining] = useState<MineProgress | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -125,7 +136,11 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
         return;
       }
 
-      const extracted = await mineGamesDeepAutopsy(res.toMine, (p) => setMining(p));
+      const extracted = await mineGamesDeepAutopsy(
+        res.toMine,
+        (p) => setMining(p),
+        miningMode
+      );
       setSyncReport({
         message: `${extracted.length} moments from ${res.toMine.length} game${res.toMine.length === 1 ? '' : 's'}`,
         extractedCount: extracted.length,
@@ -214,6 +229,34 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            <div
+              title="Fast is best for phones. Deep takes longer on desktop to find deeper 3-4 move tactics."
+              className="inline-flex rounded-sm border border-[#c8a15a]/18 bg-[#120e0b]/70 p-0.5"
+            >
+              {(
+                [
+                  { id: 'fast', label: 'Fast' },
+                  { id: 'deep', label: 'Deep' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  disabled={Boolean(mining)}
+                  onClick={() => setMiningMode(m.id)}
+                  className={`rounded-xs px-2.5 py-1 text-[11px] font-medium transition cursor-pointer disabled:opacity-40 ${
+                    miningMode === m.id
+                      ? m.id === 'deep'
+                        ? 'bg-[#c8a15a]/25 text-[#f4ead8]'
+                        : 'bg-[#2a2018] text-[#f4ead8]'
+                      : 'text-[#8c7b67] hover:text-[#dfd2bc]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
             {source !== 'pgn' && (
               <select
                 aria-label="Sync game count"

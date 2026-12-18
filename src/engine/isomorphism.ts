@@ -1,5 +1,5 @@
 import { Chess, type Square } from 'chess.js';
-import type { CorpusItem, TacticalFingerprint } from '../types';
+import type { CorpusItem, Motif, TacticalFingerprint } from '../types';
 import { applyUciMove, classifyMotifs } from './physics';
 
 const FILES = 'abcdefgh';
@@ -9,22 +9,37 @@ function squareCoords(sq: string): [number, number] {
 }
 
 function getOccupiedPieceSquares(fen: string): string[] {
-  const chess = new Chess(fen);
+  const placement = fen.split(' ')[0];
+  if (!placement) return [];
+  const rows = placement.split('/');
   const out: string[] = [];
-  const board = chess.board();
-  for (let r = 0; r < 8; r++) {
-    for (let f = 0; f < 8; f++) {
-      const p = board[r][f];
-      if (p) {
-        out.push(`${p.color}${p.type}@${p.square}`);
+  for (let r = 0; r < rows.length && r < 8; r++) {
+    let fileIdx = 0;
+    const rank = 8 - r;
+    for (const ch of rows[r]) {
+      if (ch >= '1' && ch <= '8') {
+        fileIdx += ch.charCodeAt(0) - 48;
+      } else if (fileIdx < 8) {
+        const isWhite = ch >= 'A' && ch <= 'Z';
+        const color = isWhite ? 'w' : 'b';
+        const type = ch.toLowerCase();
+        out.push(`${color}${type}@${FILES[fileIdx]}${rank}`);
+        fileIdx++;
       }
     }
   }
   return out;
 }
 
-export function extractFingerprint(fen: string, pvUci: string[]): TacticalFingerprint {
-  const motifs = classifyMotifs(fen, pvUci);
+export function extractFingerprint(
+  fen: string,
+  pvUci: string[],
+  precomputedMotifs?: Motif[]
+): TacticalFingerprint {
+  const motifs =
+    precomputedMotifs && precomputedMotifs.length > 0
+      ? precomputedMotifs
+      : classifyMotifs(fen, pvUci);
   const chess = new Chess(fen);
   const moveRoleSeq: string[] = [];
   const activePiecesSet = new Set<string>();
