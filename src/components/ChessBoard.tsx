@@ -114,12 +114,52 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
     apiRef.current = api;
 
-    const ro = new ResizeObserver(() => {
+    let rafId: number | null = null;
+    let lastW = 0;
+    let lastH = 0;
+    let disposed = false;
+
+    const syncBounds = (force = false) => {
+      if (disposed || !wrapperRef.current) return;
+      const rect = wrapperRef.current.getBoundingClientRect();
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      if (w <= 0 || h <= 0) return;
+      if (!force && w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
       api.redrawAll();
+    };
+
+    const scheduleSync = (force = false) => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        syncBounds(force);
+      });
+    };
+
+    const ro = new ResizeObserver(() => {
+      scheduleSync(false);
     });
     if (wrapperRef.current) ro.observe(wrapperRef.current);
 
+    // Post-paint sync, font-load sync, and iPad rotation / Safari viewport sync
+    scheduleSync(true);
+    const onViewportChange = () => scheduleSync(true);
+    window.addEventListener('orientationchange', onViewportChange);
+    window.visualViewport?.addEventListener('resize', onViewportChange);
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (!disposed) scheduleSync(true);
+      });
+    }
+
     return () => {
+      disposed = true;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      window.removeEventListener('orientationchange', onViewportChange);
+      window.visualViewport?.removeEventListener('resize', onViewportChange);
       ro.disconnect();
       api.destroy();
       apiRef.current = null;
@@ -253,13 +293,15 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   return (
     <div
-      ref={wrapperRef}
-      className={`kyoto-plinth ${themeClass} relative aspect-square ${sizeClass} select-none p-2.5 sm:p-3`}
+      className={`kyoto-plinth ${themeClass} relative ${sizeClass} select-none p-2.5 sm:p-3`}
     >
-      <div className={`relative h-full w-full overflow-hidden rounded-[12px] ${fogClass} ${modeClass}`}>
+      <div
+        ref={wrapperRef}
+        className={`relative aspect-square w-full overflow-hidden rounded-[12px] bg-[#18201c] ${fogClass} ${modeClass}`}
+      >
         <div
           ref={boardRef}
-          className="crucible-board h-full w-full"
+          className="crucible-board absolute inset-0"
         />
       </div>
 
