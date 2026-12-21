@@ -407,7 +407,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({
   });
 
   const vizModeBar = (
-    <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] p-0.5 text-[11px]">
+    <div className="inline-flex rounded-full bg-[#111614] p-0.5 text-[11px]">
       <button
         type="button"
         onClick={() => {
@@ -417,8 +417,8 @@ export const VizDrill: React.FC<VizDrillProps> = ({
           setVizRevealed(false);
           setVizStatus(null);
         }}
-        className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
-          vizMode === 'spot' ? 'bg-[#2a2018] text-[#dfbe7a]' : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+        className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
+          vizMode === 'spot' ? 'bg-[#7fb069] font-semibold text-[#111614]' : 'text-[#a8b5ac] hover:text-[#e8ece6]'
         }`}
       >
         Spot Square
@@ -432,8 +432,8 @@ export const VizDrill: React.FC<VizDrillProps> = ({
           setVizRevealed(false);
           setVizStatus(null);
         }}
-        className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
-          vizMode === 'blind_finish' ? 'bg-[#2a2018] text-[#dfbe7a]' : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+        className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
+          vizMode === 'blind_finish' ? 'bg-[#7fb069] font-semibold text-[#111614]' : 'text-[#a8b5ac] hover:text-[#e8ece6]'
         }`}
       >
         Blind Finish
@@ -445,7 +445,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({
     if (!blindChallenge) {
       return (
         <div className="flex h-64 items-center justify-center">
-          <div className="h-2 w-2 rounded-full bg-[#c8a15a] animate-ping" />
+          <div className="h-2.5 w-2.5 rounded-full bg-[#7fb069] animate-ping" />
         </div>
       );
     }
@@ -460,7 +460,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({
           : EMPTY_SHAPES;
 
     return (
-      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
+      <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
         <div className="flex flex-col items-center">
           <ChessBoard
             fen={vizRevealed ? (vizReplayFen ?? blindChallenge.hiddenFen) : blindChallenge.startFen}
@@ -476,19 +476,15 @@ export const VizDrill: React.FC<VizDrillProps> = ({
 
         <div
           {...vizSwipe.bind}
-          className="salon-card swipe-surface flex flex-col justify-between gap-5 rounded-sm p-5 transition-transform duration-75"
+          className="kyoto-surface swipe-surface flex flex-col justify-between gap-5 p-5 transition-transform duration-75"
           style={{
             transform: vizSwipe.dragX < 0 ? `translateX(${vizSwipe.dragX * 0.25}px)` : undefined,
           }}
         >
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#c8a15a]/12 pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               {vizModeBar}
-              <span className="font-mono text-xs text-[#8a7a67]">Streak {vizStreak}</span>
-            </div>
-
-            <div className="font-serif text-lg font-medium text-[#f4ead8]">
-              Picture these moves, then tap origin → destination for the winning finish
+              <span className="font-mono text-xs text-[#a8b5ac]">Streak {vizStreak}</span>
             </div>
 
             {!vizRevealed ? (
@@ -497,9 +493,9 @@ export const VizDrill: React.FC<VizDrillProps> = ({
                   {blindChallenge.moveLabels.map((m, idx) => (
                     <span
                       key={idx}
-                      className="salon-inset whitespace-nowrap rounded-sm px-3 py-1.5 font-mono text-sm font-medium text-[#f4ead8]"
+                      className="kyoto-inset whitespace-nowrap px-3.5 py-2 font-mono text-sm font-semibold text-[#e8ece6]"
                     >
-                      {m.prefix && <span className="mr-1.5 text-[#8a7a67]">{m.prefix}</span>}
+                      {m.prefix && <span className="mr-1.5 text-[#85948b]">{m.prefix}</span>}
                       {formatMove(m.move, {
                         style: notationStyle,
                         inCheck: m.inCheck,
@@ -508,10 +504,10 @@ export const VizDrill: React.FC<VizDrillProps> = ({
                     </span>
                   ))}
                 </div>
-                <div className="text-xs text-[#9e8f7b]">
+                <div className="text-xs text-[#a8b5ac]">
                   {blindOrigin
-                    ? `Origin: ${blindOrigin} — tap destination square (tap ${blindOrigin} to cancel)`
-                    : `${blindChallenge.hiddenTurn === 'w' ? 'White' : 'Black'} to play the finishing move blind`}
+                    ? `From ${blindOrigin} — tap target`
+                    : `${blindChallenge.hiddenTurn === 'w' ? 'White' : 'Black'} · tap origin → target`}
                 </div>
               </>
             ) : (
@@ -520,7 +516,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({
                 baseFen={blindChallenge.startFen}
                 pvUci={fullPv}
                 initialStep={blindChallenge.prefixUci.length}
-                label="Full stepping-stone line — step live"
+                label="Replay line"
                 tone={vizStatus?.startsWith('Exact') ? 'good' : 'danger'}
                 onStepChange={(step) => {
                   setVizReplayFen(step.fen);
@@ -531,18 +527,18 @@ export const VizDrill: React.FC<VizDrillProps> = ({
             )}
 
             {blindChecking && (
-              <div className="flex items-center gap-2 text-xs text-[#dfbe7a]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#c8a15a] animate-ping" />
-                Checking blind move...
+              <div className="flex items-center gap-2 text-xs text-[#d4b483]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#d4b483] animate-ping" />
+                Checking...
               </div>
             )}
 
             {vizStatus && (
               <div
-                className={`rounded-sm border px-3.5 py-2.5 text-xs font-medium ${
+                className={`rounded-xl px-3.5 py-2.5 text-xs font-medium ${
                   vizStatus.startsWith('Exact')
-                    ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
-                    : 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]'
+                    ? 'bg-[#7fb069]/18 text-[#9ad082]'
+                    : 'bg-[#d96b52]/18 text-[#f08c75]'
                 }`}
               >
                 {vizStatus}
@@ -551,7 +547,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({
           </div>
 
           <SwipeNextPill
-            label={vizLoading ? 'Generating...' : undefined}
+            label={vizLoading ? 'Loading...' : undefined}
             disabled={vizLoading}
             onNext={() => loadNextBlind(profile.calibration.vizPlyDepth)}
           />
@@ -563,7 +559,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({
   if (!viz) {
     return (
       <div className="flex h-64 items-center justify-center">
-        <div className="h-2 w-2 rounded-full bg-[#c8a15a] animate-ping" />
+        <div className="h-2.5 w-2.5 rounded-full bg-[#7fb069] animate-ping" />
       </div>
     );
   }
@@ -580,7 +576,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({
     : EMPTY_SHAPES;
 
   return (
-    <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
+    <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
       <div className="flex flex-col items-center">
         <ChessBoard
           fen={vizRevealed ? (vizReplayFen ?? viz.finalFen) : viz.startFen}
@@ -597,28 +593,26 @@ export const VizDrill: React.FC<VizDrillProps> = ({
 
       <div
         {...vizSwipe.bind}
-        className="salon-card swipe-surface flex flex-col justify-between gap-5 rounded-sm p-5 transition-transform duration-75"
+        className="kyoto-surface swipe-surface flex flex-col justify-between gap-5 p-5 transition-transform duration-75"
         style={{
           transform: vizSwipe.dragX < 0 ? `translateX(${vizSwipe.dragX * 0.25}px)` : undefined,
         }}
       >
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#c8a15a]/12 pb-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             {vizModeBar}
-            <span className="shrink-0 font-mono text-xs text-[#8a7a67]">{vizStreak}/2</span>
+            <span className="shrink-0 font-mono text-xs text-[#a8b5ac]">{vizStreak}/2</span>
           </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <div className="flex flex-wrap items-baseline gap-2">
-              <span className="font-serif text-lg font-medium text-[#f4ead8]">{viz.prompt}</span>
-              {viz.sourceMeta && (
-                <span
-                  title={`From your game vs ${viz.sourceMeta.opponent}`}
-                  className="inline-flex items-center rounded-xs border border-[#c8a15a]/30 bg-[#c8a15a]/10 px-2 py-0.5 text-[10px] font-medium text-[#dfbe7a]"
-                >
-                  Your game · Move {viz.sourceMeta.moveNumber}
-                </span>
-              )}
-            </div>
+          <div className="flex flex-wrap items-baseline gap-2">
+            <span className="text-base font-semibold text-[#e8ece6]">{viz.prompt}</span>
+            {viz.sourceMeta && (
+              <span
+                title={`From your game vs ${viz.sourceMeta.opponent}`}
+                className="inline-flex items-center rounded-full bg-[#212c26] px-2.5 py-0.5 text-[10px] font-medium text-[#d4b483]"
+              >
+                M{viz.sourceMeta.moveNumber}
+              </span>
+            )}
           </div>
 
           {!vizRevealed ? (
@@ -626,9 +620,9 @@ export const VizDrill: React.FC<VizDrillProps> = ({
               {viz.moveLabels.map((m, idx) => (
                 <span
                   key={idx}
-                  className="salon-inset whitespace-nowrap rounded-sm px-3 py-1.5 font-mono text-sm font-medium text-[#f4ead8]"
+                  className="kyoto-inset whitespace-nowrap px-3.5 py-2 font-mono text-sm font-semibold text-[#e8ece6]"
                 >
-                  {m.prefix && <span className="mr-1.5 text-[#8a7a67]">{m.prefix}</span>}
+                  {m.prefix && <span className="mr-1.5 text-[#85948b]">{m.prefix}</span>}
                   {formatMove(m.move, {
                     style: notationStyle,
                     inCheck: m.inCheck,
@@ -642,7 +636,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({
               baseFen={viz.startFen}
               pvUci={viz.pvUci}
               initialStep={viz.pvUci.length}
-              label="Step through the moves live"
+              label="Replay line"
               tone="brass"
               onStepChange={(step) => {
                 setVizReplayFen(step.fen);
@@ -654,10 +648,10 @@ export const VizDrill: React.FC<VizDrillProps> = ({
 
           {vizStatus && (
             <div
-              className={`rounded-sm border px-3.5 py-2.5 text-xs font-medium ${
+              className={`rounded-xl px-3.5 py-2.5 text-xs font-medium ${
                 vizStatus.startsWith('Exact')
-                  ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
-                  : 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]'
+                  ? 'bg-[#7fb069]/18 text-[#9ad082]'
+                  : 'bg-[#d96b52]/18 text-[#f08c75]'
               }`}
             >
               {vizStatus}
@@ -666,7 +660,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({
         </div>
 
         <SwipeNextPill
-          label={vizLoading ? 'Generating...' : undefined}
+          label={vizLoading ? 'Loading...' : undefined}
           disabled={vizLoading}
           onNext={() => loadNextViz(profile.calibration.vizPlyDepth)}
         />

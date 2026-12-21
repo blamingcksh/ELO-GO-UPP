@@ -498,7 +498,7 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
   if (!radar) {
     return (
       <div className="flex h-64 items-center justify-center">
-        <div className="h-2 w-2 rounded-full bg-[#c8a15a] animate-ping" />
+        <div className="h-2.5 w-2.5 rounded-full bg-[#7fb069] animate-ping" />
       </div>
     );
   }
@@ -528,7 +528,7 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
       : EMPTY_SQUARES;
 
   return (
-    <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
+    <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
       <div className="flex flex-col items-center">
         <ChessBoard
           fen={radarBoardFen}
@@ -552,55 +552,65 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
 
       <div
         {...radarSwipe.bind}
-        className="salon-card swipe-surface flex flex-col justify-between gap-5 rounded-sm p-5 transition-transform duration-75"
+        className="kyoto-surface swipe-surface flex flex-col justify-between gap-5 p-5 transition-transform duration-75"
         style={{
           transform: radarSwipe.dragX < 0 ? `translateX(${radarSwipe.dragX * 0.25}px)` : undefined,
         }}
       >
         <div className="space-y-4">
-          <div className="flex items-baseline justify-between gap-2 border-b border-[#c8a15a]/12 pb-3">
-            <div className="flex flex-wrap items-baseline gap-2">
-              <span className="font-serif text-lg font-medium text-[#f4ead8]">{radar.prompt}</span>
-              {radar.sourceMeta && (
-                <span
-                  title={`From your game vs ${radar.sourceMeta.opponent}`}
-                  className="inline-flex items-center rounded-xs border border-[#c8a15a]/30 bg-[#c8a15a]/10 px-2 py-0.5 text-[10px] font-medium text-[#dfbe7a]"
-                >
-                  Your game · Move {radar.sourceMeta.moveNumber}
-                </span>
-              )}
-            </div>
-            <span className="shrink-0 rounded-sm border border-[#a6342f]/45 bg-[#a6342f]/15 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#e58982]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-base font-semibold text-[#e8ece6]">
+              {radar.prompt.replace(/\s*\(not pawns\)/i, '')}
+            </span>
+            <span className="shrink-0 rounded-full bg-[#d96b52]/20 px-3 py-1 font-mono text-xs font-semibold text-[#f08c75]">
               {radarTimeLeft.toFixed(1)}s
             </span>
           </div>
 
-          {radar.kind === 'HANGING_SCAN' && (
-            <div className="flex items-center gap-2">
-              {radar.targetSquares.map((sq, i) => (
-                <span
-                  key={sq}
-                  className={`h-2.5 w-2.5 rounded-full transition ${
-                    i < radarClicks.length ? 'bg-[#69a37e]' : 'bg-[#c8a15a]/25'
-                  }`}
-                />
-              ))}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {radar.kind === 'HANGING_SCAN' && (
+              <>
+                <div className="flex items-center gap-1.5">
+                  {radar.targetSquares.map((sq, i) => (
+                    <span
+                      key={sq}
+                      className={`h-2.5 w-2.5 rounded-full transition ${
+                        i < radarClicks.length ? 'bg-[#7fb069]' : 'bg-[#2a3730]'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <span className="font-mono text-xs text-[#a8b5ac]">
+                  {radarClicks.length}/{radar.targetSquares.length}
+                </span>
+                <span className="rounded-full bg-[#212c26] px-2.5 py-0.5 text-[11px] font-medium text-[#c5d1c9]">
+                  No pawns
+                </span>
+              </>
+            )}
+            {radar.sourceMeta && (
+              <span
+                title={`From your game vs ${radar.sourceMeta.opponent}`}
+                className="rounded-full bg-[#212c26] px-2.5 py-0.5 text-[11px] font-medium text-[#d4b483]"
+              >
+                M{radar.sourceMeta.moveNumber}
+              </span>
+            )}
+          </div>
 
           {checkingEngine && (
-            <div className="flex items-center gap-2 text-xs text-[#dfbe7a]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#c8a15a] animate-ping" />
-              Checking threat...
+            <div className="flex items-center gap-2 text-xs text-[#d4b483]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#d4b483] animate-ping" />
+              Checking...
             </div>
           )}
 
           {radarStatus && (
             <div
-              className={`rounded-sm border px-3.5 py-2.5 text-xs font-medium ${
+              className={`rounded-xl px-3.5 py-2.5 text-xs font-medium ${
                 radarIsSuccess
-                  ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
-                  : 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]'
+                  ? 'bg-[#7fb069]/18 text-[#9ad082]'
+                  : 'bg-[#d96b52]/18 text-[#f08c75]'
               }`}
             >
               {radarStatus}
@@ -612,7 +622,7 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
               baseFen={withFlippedTurn(radar.fen) ?? radar.fen}
               pvUci={radar.killerPv}
               initialStep={radarIsSuccess ? 1 : 0}
-              label="Strongest threat — step live"
+              label="Strongest threat"
               tone={radarIsSuccess ? 'good' : 'danger'}
               onStepChange={(step) => {
                 setRadarBoardFen(step.fen);
@@ -624,7 +634,7 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
         </div>
 
         <SwipeNextPill
-          label={loading ? 'Generating...' : undefined}
+          label={loading ? 'Loading...' : undefined}
           disabled={loading}
           onNext={() => {
             const nextR = radarRound + 1;

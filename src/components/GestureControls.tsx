@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, GripVertical } from 'lucide-react';
 import { sfx } from '../engine/soundHaptics';
 import { useSwipe } from '../hooks/useGestures';
 
@@ -59,8 +59,8 @@ export const HoldButton: React.FC<HoldButtonProps> = ({
     rafRef.current = requestAnimationFrame(tick);
   };
 
-  const fillClass = tone === 'danger' ? 'bg-[#a6342f]/45' : 'bg-[#c8a15a]/25';
-  const textClass = tone === 'danger' ? 'text-[#d97770]' : 'text-[#d4c4ac]';
+  const fillClass = tone === 'danger' ? 'bg-[#d96b52]/35' : 'bg-[#7fb069]/30';
+  const textClass = tone === 'danger' ? 'text-[#f08c75]' : 'text-[#c5d1c9]';
 
   return (
     <div
@@ -76,7 +76,7 @@ export const HoldButton: React.FC<HoldButtonProps> = ({
           onConfirm();
         }
       }}
-      className={`relative select-none overflow-hidden rounded-sm border border-[#c8a15a]/20 bg-[#140f0b]/70 px-3.5 py-1.5 text-xs tracking-wide transition hover:border-[#c8a15a]/40 ${
+      className={`relative select-none overflow-hidden rounded-full bg-[#212c26] px-4 py-2 text-xs font-medium transition hover:bg-[#2a3730] ${
         disabled ? 'opacity-40 pointer-events-none' : 'cursor-pointer'
       } ${textClass} ${className}`}
     >
@@ -142,15 +142,7 @@ export const SwipeVerdictRail: React.FC<SwipeVerdictRailProps> = ({
           onSound();
         }
       }}
-      className="swipe-surface relative flex h-12 w-full items-center justify-between overflow-hidden rounded-sm border border-[#c8a15a]/22 bg-[#140f0b]/75 px-3 transition-colors cursor-grab active:cursor-grabbing focus:border-[#c8a15a]/50 focus:outline-none"
-      style={{
-        backgroundColor:
-          leftIntensity > 0.05
-            ? `rgba(166, 52, 47, ${0.12 + leftIntensity * 0.28})`
-            : rightIntensity > 0.05
-              ? `rgba(76, 134, 98, ${0.12 + rightIntensity * 0.28})`
-              : undefined,
-      }}
+      className="swipe-surface relative flex w-full items-center gap-2 rounded-2xl bg-[#111614] p-1.5 cursor-grab active:cursor-grabbing focus:outline-none focus:ring-2 focus:ring-[#7fb069]/50"
     >
       <button
         type="button"
@@ -161,18 +153,19 @@ export const SwipeVerdictRail: React.FC<SwipeVerdictRailProps> = ({
           sfx.play('swipe');
           onRefute();
         }}
-        className="flex items-center gap-1 rounded-xs px-2 py-1 text-xs font-medium tracking-wide text-[#d97770] transition hover:bg-[#a6342f]/20 cursor-pointer"
-        style={{ opacity: 0.72 + leftIntensity * 0.28 }}
+        className="flex h-11 flex-1 items-center justify-center gap-1 rounded-xl bg-[#d96b52] text-sm font-semibold text-[#111614] transition hover:brightness-105 cursor-pointer disabled:opacity-40"
+        style={{ opacity: 0.9 + leftIntensity * 0.1 }}
       >
-        <ChevronLeft className="h-3.5 w-3.5" />
+        <ChevronLeft className="h-4 w-4" />
         Trap
       </button>
 
       <div
-        className="flex h-7 w-24 items-center justify-center rounded-sm border border-[#c8a15a]/35 bg-[#241c16] font-serif text-xs italic tracking-wider text-[#e9dfce] shadow-sm transition-transform duration-75"
-        style={{ transform: `translateX(${dragX * 0.65}px)` }}
+        className="flex h-11 w-7 shrink-0 items-center justify-center text-[#85948b]"
+        title="Swipe left for Trap, right for Real"
+        style={{ transform: `translateX(${dragX * 0.35}px)` }}
       >
-        slide
+        <GripVertical className="h-4 w-4" />
       </div>
 
       <button
@@ -184,11 +177,11 @@ export const SwipeVerdictRail: React.FC<SwipeVerdictRailProps> = ({
           sfx.play('swipe');
           onSound();
         }}
-        className="flex items-center gap-1 rounded-xs px-2 py-1 text-xs font-medium tracking-wide text-[#7ab68f] transition hover:bg-[#4c8662]/20 cursor-pointer"
-        style={{ opacity: 0.72 + rightIntensity * 0.28 }}
+        className="flex h-11 flex-1 items-center justify-center gap-1 rounded-xl bg-[#7fb069] text-sm font-semibold text-[#111614] transition hover:brightness-105 cursor-pointer disabled:opacity-40"
+        style={{ opacity: 0.9 + rightIntensity * 0.1 }}
       >
         Real
-        <ChevronRight className="h-3.5 w-3.5" />
+        <ChevronRight className="h-4 w-4" />
       </button>
     </div>
   );
@@ -212,7 +205,7 @@ export const SwipeNextPill: React.FC<SwipeNextPillProps> = ({
 }) => {
   const swipedRef = useRef(false);
   const touchPrimary = isTouchPrimaryDevice();
-  const displayLabel = label ?? (touchPrimary ? 'Swipe left for next' : 'Next');
+  const displayLabel = label ?? (touchPrimary ? 'Swipe or tap next' : 'Next');
 
   const triggerNext = () => {
     if (disabled) return;
@@ -252,14 +245,14 @@ export const SwipeNextPill: React.FC<SwipeNextPillProps> = ({
           triggerNext();
         }
       }}
-      className={`swipe-surface flex h-10 w-full items-center justify-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#1e1712] text-xs font-medium tracking-wide text-[#d4c4ac] transition hover:border-[#c8a15a]/50 hover:text-[#f5ecdc] focus:border-[#c8a15a]/60 focus:outline-none ${
+      className={`swipe-surface flex h-10 w-full items-center justify-center gap-1.5 rounded-full bg-[#212c26] text-xs font-semibold text-[#e8ece6] transition hover:bg-[#2a3730] focus:outline-none focus:ring-2 focus:ring-[#7fb069]/50 ${
         disabled ? 'opacity-35 pointer-events-none' : 'cursor-pointer active:cursor-grabbing'
       }`}
       style={{ transform: dragX < 0 ? `translateX(${dragX * 0.35}px)` : undefined }}
     >
-      {touchPrimary && <ChevronLeft className="h-3.5 w-3.5 text-[#c8a15a]" />}
+      {touchPrimary && <ChevronLeft className="h-3.5 w-3.5 text-[#7fb069]" />}
       <span>{displayLabel}</span>
-      {!touchPrimary && <ChevronRight className="h-3.5 w-3.5 text-[#c8a15a]" />}
+      {!touchPrimary && <ChevronRight className="h-3.5 w-3.5 text-[#7fb069]" />}
     </div>
   );
 };

@@ -514,10 +514,10 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
 
   const verdictColor =
     verdict === 'SOUND'
-      ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
+      ? 'bg-[#7fb069]/18 text-[#9ad082]'
       : verdict === 'SHARP_GAMBIT'
-        ? 'border-[#c8a15a]/45 bg-[#c8a15a]/15 text-[#dfbe7a]'
-        : 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]';
+        ? 'bg-[#d4b483]/18 text-[#d4b483]'
+        : 'bg-[#d96b52]/18 text-[#f08c75]';
 
   const verdictLabel =
     verdict === 'SOUND' ? 'Good' : verdict === 'SHARP_GAMBIT' ? 'Risky' : 'Losing';
@@ -548,9 +548,9 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Salon Control Strip */}
+      {/* Kyoto Control Strip */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => {
@@ -561,17 +561,17 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
               if (movesUci.length > 0) evaluateCurrentPosition(fen, nextColor);
             }}
             aria-label={`Side: ${userColor === 'w' ? 'White' : 'Black'}`}
-            className="flex items-center gap-2 rounded-sm border border-[#c8a15a]/22 bg-[#1b1511] px-3 py-1.5 text-xs font-medium text-[#eae0ce] transition hover:border-[#c8a15a]/50 cursor-pointer"
+            className="flex h-8 items-center gap-2 rounded-full bg-[#18201c] px-3 text-xs font-medium text-[#e8ece6] transition hover:bg-[#2a3730] cursor-pointer"
           >
             <span
-              className={`h-2.5 w-2.5 rounded-full ring-1 ring-[#c8a15a]/50 ${
-                userColor === 'w' ? 'bg-[#f4ead8]' : 'bg-[#2a2018]'
+              className={`h-2.5 w-2.5 rounded-full ring-1 ring-white/25 ${
+                userColor === 'w' ? 'bg-[#e8ece6]' : 'bg-[#111614]'
               }`}
             />
             {userColor === 'w' ? 'White' : 'Black'}
           </button>
 
-          <div className="inline-flex rounded-sm border border-[#c8a15a]/18 bg-[#120e0b]/70 p-0.5">
+          <div className="inline-flex rounded-full bg-[#18201c] p-0.5 text-xs">
             <button
               type="button"
               onClick={() => {
@@ -579,11 +579,11 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                 sfx.play('toggle');
                 resetBoard(false);
               }}
-              className={`rounded-xs px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-                !is960 ? 'bg-[#2a2018] text-[#f4ead8]' : 'text-[#8c7b67] hover:text-[#dfd2bc]'
+              className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
+                !is960 ? 'bg-[#2a3730] text-[#e8ece6]' : 'text-[#a8b5ac] hover:text-[#e8ece6]'
               }`}
             >
-              Standard
+              Std
             </button>
             <button
               type="button"
@@ -591,12 +591,12 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                 sfx.play('toggle');
                 resetBoard(true);
               }}
-              className={`flex items-center gap-1 rounded-xs px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-                is960 ? 'bg-[#c8a15a]/20 text-[#dfbe7a]' : 'text-[#8c7b67] hover:text-[#dfd2bc]'
+              className={`flex items-center gap-1 rounded-full px-3 py-1 font-medium transition cursor-pointer ${
+                is960 ? 'bg-[#7fb069] font-semibold text-[#111614]' : 'text-[#a8b5ac] hover:text-[#e8ece6]'
               }`}
             >
               <Dices className="h-3 w-3" />
-              Freestyle
+              960
             </button>
           </div>
 
@@ -608,7 +608,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                 resetBoard(true);
               }}
               title="New random back-rank"
-              className="rounded-sm border border-[#c8a15a]/25 bg-[#1b1511] px-2.5 py-1.5 text-xs text-[#dfbe7a] hover:border-[#c8a15a]/55 cursor-pointer"
+              className="h-8 rounded-full bg-[#212c26] px-3 text-xs font-medium text-[#d4b483] hover:bg-[#2a3730] cursor-pointer"
             >
               Shuffle
             </button>
@@ -620,10 +620,10 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
               sfx.play('toggle');
               setSparMode((s) => !s);
             }}
-            className={`flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+            className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition cursor-pointer ${
               sparMode
-                ? 'border-[#a6342f]/55 bg-[#a6342f]/20 text-[#e58982]'
-                : 'border-[#c8a15a]/18 bg-[#1b1511] text-[#9e8f7b] hover:text-[#f4ead8]'
+                ? 'bg-[#d96b52]/20 text-[#f08c75]'
+                : 'bg-[#18201c] text-[#c5d1c9] hover:bg-[#2a3730] hover:text-[#e8ece6]'
             }`}
           >
             <Swords className="h-3.5 w-3.5" />
@@ -631,15 +631,15 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           </button>
 
           {sparMode && maiaReady && !is960 && (
-            <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] p-0.5 text-[10px]">
+            <div className="inline-flex rounded-full bg-[#18201c] p-0.5 text-[11px]">
               <button
                 type="button"
                 onClick={() => {
                   if (sparEngine !== 'stockfish') sfx.play('toggle');
                   setSparEngine('stockfish');
                 }}
-                className={`rounded-xs px-2 py-1 font-medium transition cursor-pointer ${
-                  sparEngine === 'stockfish' ? 'bg-[#2a2018] text-[#dfbe7a]' : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                className={`rounded-full px-2.5 py-1 font-medium transition cursor-pointer ${
+                  sparEngine === 'stockfish' ? 'bg-[#2a3730] text-[#e8ece6]' : 'text-[#a8b5ac]'
                 }`}
               >
                 Stockfish
@@ -650,11 +650,11 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                   if (sparEngine !== 'maia') sfx.play('toggle');
                   setSparEngine('maia');
                 }}
-                className={`rounded-xs px-2 py-1 font-medium transition cursor-pointer ${
-                  sparEngine === 'maia' ? 'bg-[#2a2018] text-[#88c29d]' : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                className={`rounded-full px-2.5 py-1 font-medium transition cursor-pointer ${
+                  sparEngine === 'maia' ? 'bg-[#7fb069] font-semibold text-[#111614]' : 'text-[#a8b5ac]'
                 }`}
               >
-                Human (Maia)
+                Maia
               </button>
             </div>
           )}
@@ -667,10 +667,10 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
               setImportError(null);
             }}
             title="Paste FEN or PGN"
-            className={`flex items-center gap-1 rounded-sm border px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+            className={`flex h-8 items-center gap-1 rounded-full px-3 text-xs font-medium transition cursor-pointer ${
               showImportBox
-                ? 'border-[#c8a15a]/45 bg-[#c8a15a]/15 text-[#dfbe7a]'
-                : 'border-[#c8a15a]/18 bg-[#1b1511] text-[#9e8f7b] hover:text-[#f4ead8]'
+                ? 'bg-[#7fb069] font-semibold text-[#111614]'
+                : 'bg-[#18201c] text-[#c5d1c9] hover:bg-[#2a3730] hover:text-[#e8ece6]'
             }`}
           >
             <FileText className="h-3.5 w-3.5" />
@@ -678,8 +678,8 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className={`rounded-sm border px-2.5 py-1 font-mono text-xs font-semibold ${verdictColor}`}>
+        <div className="flex items-center gap-1.5">
+          <span className={`rounded-full px-3 py-1 font-mono text-xs font-semibold ${verdictColor}`}>
             {evalCp >= 0 ? `+${(evalCp / 100).toFixed(2)}` : (evalCp / 100).toFixed(2)}
           </span>
           <button
@@ -690,7 +690,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
             }}
             title="Flip board"
             aria-label="Flip board"
-            className="flex h-8 w-8 items-center justify-center rounded-sm border border-[#c8a15a]/20 bg-[#1b1511] text-[#9e8f7b] hover:border-[#c8a15a]/45 hover:text-[#f4ead8] cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#18201c] text-[#c5d1c9] hover:bg-[#2a3730] hover:text-[#e8ece6] cursor-pointer"
           >
             <ArrowLeftRight className="h-3.5 w-3.5" />
           </button>
@@ -700,7 +700,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
             onClick={handleStepBack}
             title="Undo move"
             aria-label="Undo move"
-            className="flex h-8 w-8 items-center justify-center rounded-sm border border-[#c8a15a]/20 bg-[#1b1511] text-[#9e8f7b] hover:border-[#c8a15a]/45 hover:text-[#f4ead8] disabled:opacity-35 cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#18201c] text-[#c5d1c9] hover:bg-[#2a3730] hover:text-[#e8ece6] disabled:opacity-35 cursor-pointer"
           >
             <Undo2 className="h-3.5 w-3.5" />
           </button>
@@ -712,7 +712,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
             }}
             title="Reset board"
             aria-label="Reset board"
-            className="flex h-8 w-8 items-center justify-center rounded-sm border border-[#c8a15a]/20 bg-[#1b1511] text-[#9e8f7b] hover:border-[#c8a15a]/45 hover:text-[#f4ead8] cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#18201c] text-[#c5d1c9] hover:bg-[#2a3730] hover:text-[#e8ece6] cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" />
           </button>
@@ -720,7 +720,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
       </div>
 
       {showImportBox && (
-        <div className="salon-card space-y-2 rounded-sm p-3 text-xs">
+        <div className="kyoto-surface space-y-2 p-3 text-xs">
           <div className="flex gap-2">
             <input
               type="text"
@@ -730,22 +730,22 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                 if (e.key === 'Enter') handleLoadFenOrPgn();
               }}
               placeholder="Paste FEN or PGN moves..."
-              className="salon-inset w-full rounded-sm px-3 py-1.5 font-mono text-xs text-[#eae0ce] placeholder-[#6e6050] focus:border-[#c8a15a]/50 focus:outline-none"
+              className="kyoto-inset w-full px-3.5 py-2 font-mono text-xs text-[#e8ece6] placeholder-[#68756d] focus:outline-none focus:ring-2 focus:ring-[#7fb069]/45"
             />
             <button
               type="button"
               onClick={handleLoadFenOrPgn}
-              className="shrink-0 rounded-sm bg-[#c8a15a] px-3 py-1.5 font-semibold text-[#140f0b] hover:bg-[#d9b672] cursor-pointer"
+              className="shrink-0 rounded-full bg-[#7fb069] px-4 py-2 font-semibold text-[#111614] hover:brightness-105 cursor-pointer"
             >
               Load
             </button>
           </div>
-          {importError && <div className="text-[#e58982]">{importError}</div>}
+          {importError && <div className="text-[#f08c75]">{importError}</div>}
         </div>
       )}
 
       {/* Board-First Lab */}
-      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
+      <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
         <div className="flex flex-col items-center">
           <ChessBoard
             fen={previewStep ? previewStep.fen : fen}
@@ -759,14 +759,14 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
             sizeClass="w-full max-w-[540px]"
           />
           {is960 && (
-            <div className="mt-1.5 text-[11px] text-[#8a7a67]">
-              Freestyle setup · castling off
+            <div className="mt-2 text-[11px] text-[#85948b]">
+              Freestyle · castling off
             </div>
           )}
           {previewStep && (
-            <div className="mt-2 flex w-full max-w-[540px] items-center justify-between rounded-sm border border-[#a6342f]/40 bg-[#a6342f]/15 px-3 py-1.5 text-xs text-[#e58982]">
+            <div className="mt-2.5 flex w-full max-w-[540px] items-center justify-between rounded-full bg-[#d96b52]/20 px-4 py-1.5 text-xs text-[#f08c75]">
               <span>
-                {previewLineLabel} (step {previewStep.index})
+                {previewLineLabel} · {previewStep.index}
               </span>
               <button
                 type="button"
@@ -775,24 +775,24 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                   setPreviewStep(null);
                   setPreviewResetKey((k) => k + 1);
                 }}
-                className="font-semibold text-[#f4ead8] underline decoration-[#c8a15a]/50 hover:text-[#dfbe7a] cursor-pointer"
+                className="font-semibold text-[#e8ece6] hover:text-[#7fb069] cursor-pointer"
               >
-                Back to live board
+                Live board
               </button>
             </div>
           )}
           {displayMoves.length > 0 && (
-            <div className="mt-2.5 flex w-full max-w-[540px] flex-wrap gap-1 font-mono text-xs text-[#9e8f7b]">
+            <div className="mt-2.5 flex w-full max-w-[540px] flex-wrap gap-1 font-mono text-xs text-[#a8b5ac]">
               {displayMoves.map((mv, idx) => (
                 <button
                   key={mv.ply}
                   type="button"
                   disabled={analyzing}
                   onClick={() => jumpToPly(idx + 1)}
-                  title={`Jump to step ${idx + 1}`}
-                  className="whitespace-nowrap rounded-xs px-1.5 py-0.5 hover:bg-[#241c16] hover:text-[#f4ead8] cursor-pointer"
+                  title={`Step ${idx + 1}`}
+                  className="whitespace-nowrap rounded-lg px-1.5 py-0.5 hover:bg-[#18201c] hover:text-[#e8ece6] cursor-pointer"
                 >
-                  {mv.prefix && <span className="mr-1 text-[#756756]">{mv.prefix}</span>}
+                  {mv.prefix && <span className="mr-1 text-[#85948b]">{mv.prefix}</span>}
                   {mv.label}
                 </button>
               ))}
@@ -800,36 +800,36 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           )}
         </div>
 
-        <div className="salon-card space-y-4 rounded-sm p-5">
-          <div className="flex items-baseline justify-between border-b border-[#c8a15a]/12 pb-2.5">
-            <span className="font-serif text-lg font-medium text-[#f4ead8]">
+        <div className="kyoto-surface space-y-4 p-5">
+          <div className="flex items-baseline justify-between">
+            <span className="text-base font-semibold text-[#e8ece6]">
               {analyzing ? 'Checking...' : verdictLabel}
             </span>
-            {savedNotice && <span className="text-xs text-[#88c29d]">{savedNotice}</span>}
+            {savedNotice && <span className="text-xs font-medium text-[#9ad082]">{savedNotice}</span>}
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="salon-inset rounded-sm p-3">
-              <div className="text-[11px] text-[#8a7a67]">Speed</div>
-              <div className="mt-0.5 font-mono text-lg font-semibold text-[#f4ead8]">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-2">
+            <div title="Tempo efficiency retained per move" className="kyoto-inset p-3">
+              <div className="text-[11px] text-[#85948b]">Speed</div>
+              <div className="mt-0.5 font-mono text-lg font-semibold text-[#e8ece6]">
                 {movesUci.length === 0 ? '—' : `${telemetry.tempoEfficiency}%`}
               </div>
             </div>
-            <div className="salon-inset rounded-sm p-3">
-              <div className="text-[11px] text-[#8a7a67]">Activity</div>
-              <div className="mt-0.5 font-mono text-lg font-semibold text-[#88c29d]">
+            <div title="Legal move activity delta" className="kyoto-inset p-3">
+              <div className="text-[11px] text-[#85948b]">Activity</div>
+              <div className="mt-0.5 font-mono text-lg font-semibold text-[#7fb069]">
                 {telemetry.mobilityDelta >= 0 ? `+${telemetry.mobilityDelta}` : telemetry.mobilityDelta}
               </div>
             </div>
-            <div className="salon-inset rounded-sm p-3">
-              <div className="text-[11px] text-[#8a7a67]">Center</div>
-              <div className="mt-0.5 font-mono text-lg font-semibold text-[#dfbe7a]">
+            <div title="Controlled central squares out of 8" className="kyoto-inset p-3">
+              <div className="text-[11px] text-[#85948b]">Center</div>
+              <div className="mt-0.5 font-mono text-lg font-semibold text-[#d4b483]">
                 {telemetry.centerControl}/8
               </div>
             </div>
-            <div className="salon-inset rounded-sm p-3">
-              <div className="text-[11px] text-[#8a7a67]">King Danger</div>
-              <div className="mt-0.5 font-mono text-lg font-semibold text-[#e58982]">
+            <div title="King ring danger score" className="kyoto-inset p-3">
+              <div className="text-[11px] text-[#85948b]">King Risk</div>
+              <div className="mt-0.5 font-mono text-lg font-semibold text-[#d96b52]">
                 {telemetry.kingRingRisk}%
               </div>
             </div>
@@ -837,49 +837,46 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
 
           {topLines.length > 0 && (
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-[#8a7a67]">Best Engine Moves</div>
-              <div className="space-y-1">
-                {topLines.slice(0, 3).map((line) => {
-                  const firstUci = line.pv[0];
-                  return (
-                    <div
-                      key={line.multipv}
-                      className="flex items-center justify-between gap-2 rounded-xs border border-[#c8a15a]/12 bg-[#140f0b]/60 px-2.5 py-1.5 text-xs"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="shrink-0 rounded-xs border border-[#c8a15a]/25 bg-[#1b1511] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#dfbe7a]">
-                          {formatLineEval(line)}
-                        </span>
-                        <span className="truncate font-mono text-[11px] text-[#d4c4ac]">
-                          {formatPvLine(fen, line.pv, notationStyle, {
-                            maxMoves: notationStyle === 'visual' ? 4 : 5,
-                          })}
-                        </span>
-                      </div>
-                      {firstUci && firstUci.length >= 4 && (
-                        <button
-                          type="button"
-                          disabled={analyzing || is960}
-                          onClick={() => handleMove(firstUci.slice(0, 2), firstUci.slice(2, 4), firstUci[4])}
-                          title="Play first move on board"
-                          className="flex shrink-0 items-center gap-1 rounded-xs border border-[#c8a15a]/25 bg-[#1b1511] px-2 py-0.5 text-[10px] font-medium text-[#dfbe7a] hover:border-[#c8a15a] disabled:opacity-35 cursor-pointer"
-                        >
-                          <Play className="h-2.5 w-2.5" />
-                          Play
-                        </button>
-                      )}
+              {topLines.slice(0, 3).map((line) => {
+                const firstUci = line.pv[0];
+                return (
+                  <div
+                    key={line.multipv}
+                    className="kyoto-inset flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="shrink-0 font-mono text-[11px] font-semibold text-[#7fb069]">
+                        {formatLineEval(line)}
+                      </span>
+                      <span className="truncate font-mono text-[11px] text-[#d6dfd9]">
+                        {formatPvLine(fen, line.pv, notationStyle, {
+                          maxMoves: notationStyle === 'visual' ? 4 : 5,
+                        })}
+                      </span>
                     </div>
-                  );
-                })}
-              </div>
+                    {firstUci && firstUci.length >= 4 && (
+                      <button
+                        type="button"
+                        disabled={analyzing || is960}
+                        onClick={() => handleMove(firstUci.slice(0, 2), firstUci.slice(2, 4), firstUci[4])}
+                        title="Play move"
+                        aria-label="Play move"
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#212c26] text-[#e8ece6] transition hover:bg-[#7fb069] hover:text-[#111614] disabled:opacity-35 cursor-pointer"
+                      >
+                        <Play className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 
           {activeLeak && (
-            <div className="space-y-2 rounded-sm border border-[#c8a15a]/30 bg-[#140f0b]/75 p-3 text-xs">
+            <div className="kyoto-inset space-y-2 p-3 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-[#dfbe7a]">
-                  Opening Leak · {activeLeak.visits}x · {activeLeak.scorePct}% score
+                <span className="font-semibold text-[#d4b483]">
+                  Leak · {activeLeak.visits}× · {activeLeak.scorePct}%
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -893,33 +890,32 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                       const pv = leakFixPv.length > 0 ? leakFixPv : activeLeak.suggestedPvUci ?? [];
                       await queueOpeningLeakToFsrs(activeLeak, pv);
                       sfx.play('solve');
-                      setLeakQueuedMsg('Queued to Repeat');
+                      setLeakQueuedMsg('Queued');
                       await onRefreshData();
                     }}
-                    className="flex items-center gap-1 rounded-xs bg-[#c8a15a] px-2.5 py-1 text-[11px] font-semibold text-[#140f0b] hover:bg-[#d9b672] disabled:opacity-40 cursor-pointer"
+                    className="flex items-center gap-1 rounded-full bg-[#7fb069] px-3 py-1 text-[11px] font-semibold text-[#111614] hover:brightness-105 disabled:opacity-40 cursor-pointer"
                   >
                     <Layers className="h-3 w-3" />
-                    {leakQueuedMsg ?? 'Drill in Repeat'}
+                    {leakQueuedMsg ?? 'Repeat'}
                   </button>
                   <button
                     type="button"
-                    aria-label="Close leak banner"
+                    aria-label="Close leak"
                     onClick={() => setActiveLeak(null)}
-                    className="rounded-xs p-0.5 text-[#8a7a67] hover:text-[#f4ead8] cursor-pointer"
+                    className="flex h-6 w-6 items-center justify-center rounded-full text-[#85948b] hover:bg-[#212c26] hover:text-[#e8ece6] cursor-pointer"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
-              <div className="text-[#9e8f7b]">
-                You played{' '}
-                <span className="font-mono text-[#e58982]">
+              <div className="text-[#a8b5ac]">
+                <span className="font-mono text-[#f08c75]">
                   {formatUciMove(activeLeak.fen, activeLeak.topPlayedMove.uci, notationStyle)}
                 </span>
                 {leakFixPv.length > 0 && (
                   <>
-                    {' · '}Best line:{' '}
-                    <span className="font-mono text-[#88c29d]">
+                    {' → '}
+                    <span className="font-mono text-[#9ad082]">
                       {formatPvLine(activeLeak.fen, leakFixPv, notationStyle, {
                         maxMoves: notationStyle === 'visual' ? 4 : 5,
                       })}
@@ -933,10 +929,10 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                   baseFen={activeLeak.fen}
                   pvUci={leakFixPv}
                   initialStep={0}
-                  label="Best continuation — step live"
+                  label="Best line"
                   tone="good"
                   onStepChange={(step) => {
-                    setPreviewLineLabel('Previewing best line');
+                    setPreviewLineLabel('Preview');
                     setPreviewStep(step.index === 0 ? null : step);
                   }}
                 />
@@ -950,16 +946,10 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
               baseFen={fen}
               pvUci={refutationPv}
               initialStep={0}
-              label={
-                currentTurn !== userColor
-                  ? 'How they punish you — step live'
-                  : 'Best defense — step live'
-              }
+              label={currentTurn !== userColor ? 'Punishment' : 'Best defense'}
               tone="danger"
               onStepChange={(step) => {
-                setPreviewLineLabel(
-                  currentTurn !== userColor ? 'Previewing punishment' : 'Previewing best defense'
-                );
+                setPreviewLineLabel(currentTurn !== userColor ? 'Punishment' : 'Defense');
                 setPreviewStep(step.index === 0 ? null : step);
               }}
             />
@@ -970,24 +960,25 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
               type="text"
               value={weaponName}
               onChange={(e) => setWeaponName(e.target.value)}
-              placeholder="Name this opening..."
-              className="salon-inset w-full rounded-sm px-3 py-2 text-xs text-[#f4ead8] placeholder-[#6e6050] focus:border-[#c8a15a]/50 focus:outline-none"
+              placeholder="Opening name..."
+              className="kyoto-inset w-full px-3.5 py-2 text-xs text-[#e8ece6] placeholder-[#68756d] focus:outline-none focus:ring-2 focus:ring-[#7fb069]/45"
             />
             <button
               type="button"
               disabled={movesUci.length === 0}
               onClick={handleSaveArsenal}
-              title="Save Opening"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm bg-[#c8a15a] text-[#140f0b] transition hover:bg-[#d9b672] disabled:opacity-30 cursor-pointer"
+              title="Save opening"
+              className="flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[#7fb069] px-4 text-xs font-semibold text-[#111614] transition hover:brightness-105 disabled:opacity-30 cursor-pointer"
             >
-              <Bookmark className="h-4 w-4" />
+              <Bookmark className="h-3.5 w-3.5" />
+              Save
             </button>
           </div>
 
           {colorLeaks.length > 0 && (
-            <div className="space-y-1.5 border-t border-[#c8a15a]/12 pt-3">
-              <div className="text-[11px] font-medium text-[#8a7a67]">
-                Opening Leaks ({userColor === 'w' ? 'White' : 'Black'})
+            <div className="space-y-1 border-t border-white/[0.06] pt-3">
+              <div className="mb-1 text-[11px] font-semibold text-[#85948b]">
+                Leaks ({userColor === 'w' ? 'White' : 'Black'})
               </div>
               <div className="max-h-36 space-y-1 overflow-y-auto">
                 {colorLeaks.map((leak) => {
@@ -1000,20 +991,20 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                         sfx.play('toggle');
                         loadOpeningLeak(leak);
                       }}
-                      className={`flex w-full items-center justify-between rounded-xs px-2.5 py-2 text-left text-xs transition cursor-pointer ${
+                      className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs transition cursor-pointer ${
                         activeLeak?.id === leak.id
-                          ? 'bg-[#2a2018] text-[#f4ead8]'
-                          : 'text-[#d4c4ac] hover:bg-[#241c16]'
+                          ? 'bg-[#2a3730] text-[#e8ece6]'
+                          : 'bg-[#111614] text-[#d6dfd9] hover:bg-[#212c26]'
                       }`}
                     >
                       <span className="flex min-w-0 items-center gap-1 font-mono text-[11px]">
                         <span className="truncate">{formattedLeak.prefixText}</span>
-                        <span className="shrink-0 text-[#e58982]">
+                        <span className="shrink-0 font-semibold text-[#f08c75]">
                           {formattedLeak.playedMoveText}
                         </span>
                       </span>
-                      <span className="ml-2 shrink-0 font-mono text-[11px] text-[#dfbe7a]">
-                        {leak.visits}x · {leak.scorePct}%
+                      <span className="ml-2 shrink-0 font-mono text-[11px] text-[#a8b5ac]">
+                        {leak.visits}× · {leak.scorePct}%
                       </span>
                     </button>
                   );
@@ -1023,15 +1014,15 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           )}
 
           {novelties.length > 0 && (
-            <div className="space-y-1.5 border-t border-[#c8a15a]/12 pt-3">
-              <div className="text-[11px] font-medium text-[#8a7a67]">
-                Saved Openings ({novelties.length})
+            <div className="space-y-1 border-t border-white/[0.06] pt-3">
+              <div className="mb-1 text-[11px] font-semibold text-[#85948b]">
+                Saved ({novelties.length})
               </div>
               <div className="max-h-40 space-y-1 overflow-y-auto">
                 {novelties.map((n) => (
                   <div
                     key={n.id}
-                    className="flex items-center justify-between gap-2 rounded-xs px-2.5 py-1.5 text-xs text-[#d4c4ac] transition hover:bg-[#241c16]"
+                    className="flex items-center justify-between gap-2 rounded-xl bg-[#111614] px-3 py-1.5 text-xs text-[#e8ece6] transition hover:bg-[#212c26]"
                   >
                     <button
                       type="button"
@@ -1068,8 +1059,8 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                       }}
                       className="flex min-w-0 flex-1 items-center justify-between text-left cursor-pointer"
                     >
-                      <span className="truncate">{n.name}</span>
-                      <span className="ml-2 shrink-0 font-mono text-[11px] text-[#dfbe7a]">
+                      <span className="truncate font-medium">{n.name}</span>
+                      <span className="ml-2 shrink-0 font-mono text-[11px] text-[#7fb069]">
                         {n.evalCp >= 0 ? `+${(n.evalCp / 100).toFixed(1)}` : (n.evalCp / 100).toFixed(1)}
                       </span>
                     </button>
@@ -1078,7 +1069,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                       aria-label={`Delete ${n.name}`}
                       title="Delete opening"
                       onClick={(e) => handleDeleteArsenal(e, n.id)}
-                      className="shrink-0 rounded-xs p-1 text-[#756756] transition hover:text-[#e58982] cursor-pointer"
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#85948b] transition hover:bg-[#d96b52]/20 hover:text-[#f08c75] cursor-pointer"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>

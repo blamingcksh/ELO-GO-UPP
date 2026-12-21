@@ -4,6 +4,7 @@ import { Chessground } from 'chessground';
 import type { Api } from 'chessground/api';
 import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
+import { useBoardTheme } from '../engine/boardTheme';
 import type { Color } from '../types';
 
 export interface ChessBoardProps {
@@ -244,16 +245,18 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     api.setAutoShapes([...shapesRef.current, ...highlightShapes]);
   }, [shapesKey, highlightKey]);
 
+  const activeBoardTheme = useBoardTheme();
   const fogClass =
     fogMode === 'blind' ? 'fog-blind' : fogMode === 'ghost' ? 'fog-ghost' : '';
   const modeClass = mode === 'viewOnly' ? 'cg-view-only' : '';
+  const themeClass = activeBoardTheme === 'green' ? 'board-green' : 'board-bamboo';
 
   return (
     <div
       ref={wrapperRef}
-      className={`relative aspect-square ${sizeClass} select-none rounded-md border border-[#c8a15a]/30 bg-gradient-to-b from-[#261b13] to-[#17100b] p-2 shadow-[0_28px_70px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(234,224,206,0.08)]`}
+      className={`kyoto-plinth ${themeClass} relative aspect-square ${sizeClass} select-none p-2.5 sm:p-3`}
     >
-      <div className={`relative h-full w-full overflow-hidden rounded-[3px] ring-1 ring-[#c8a15a]/25 ${fogClass} ${modeClass}`}>
+      <div className={`relative h-full w-full overflow-hidden rounded-[12px] ${fogClass} ${modeClass}`}>
         <div
           ref={boardRef}
           className="crucible-board h-full w-full"
@@ -261,8 +264,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       </div>
 
       {fogMode !== 'none' && (
-        <div className="pointer-events-none absolute top-3.5 right-3.5 rounded-sm border border-[#c8a15a]/35 bg-[#140f0b]/85 px-2 py-0.5 font-mono text-[10px] tracking-[0.14em] text-[#dfbe7a] backdrop-blur-xs">
-          {fogMode === 'blind' ? 'BLIND' : 'VEIL'}
+        <div className="pointer-events-none absolute top-4 right-4 rounded-full bg-[#111614]/85 px-2.5 py-0.5 font-mono text-[10px] font-semibold tracking-wider text-[#e8ece6] backdrop-blur-xs">
+          {fogMode === 'blind' ? 'HIDDEN' : 'BLUR'}
         </div>
       )}
 
@@ -270,11 +273,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         <div
           role="dialog"
           aria-label="Choose promotion piece"
-          className="absolute inset-0 z-30 flex items-center justify-center bg-[#120e0b]/80 backdrop-blur-xs"
+          className="absolute inset-0 z-30 flex items-center justify-center rounded-[22px] bg-[#0a0e0c]/75 backdrop-blur-xs"
         >
-          <div className="flex flex-col items-center gap-3 rounded-sm border border-[#c8a15a]/35 bg-[#1b1511] p-4 shadow-2xl">
-            <div className="text-[11px] font-medium tracking-wide text-[#9e8f7b]">
-              Promote pawn to
+          <div className="kyoto-surface flex flex-col items-center gap-3 p-4 shadow-2xl">
+            <div className="text-xs font-medium text-[#a8b5ac]">
+              Promote
             </div>
             <div className="flex gap-2">
               {PROMO_PIECES.map((p) => (
@@ -288,7 +291,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                     setPendingPromo(null);
                     onMove?.(from, to, p.type);
                   }}
-                  className="flex h-12 w-12 items-center justify-center rounded-sm border border-[#c8a15a]/25 bg-[#241c16] text-2xl text-[#f4ead8] transition hover:border-[#c8a15a] hover:bg-[#c8a15a]/15 hover:text-[#dfbe7a] cursor-pointer"
+                  className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#212c26] text-2xl text-[#e8ece6] transition hover:bg-[#7fb069] hover:text-[#111614] cursor-pointer"
                 >
                   {pendingPromo.color === 'w' ? p.whiteGlyph : p.blackGlyph}
                 </button>
@@ -297,7 +300,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             <button
               type="button"
               onClick={cancelPromotion}
-              className="rounded-xs px-3 py-1 text-[11px] text-[#9e8f7b] transition hover:text-[#f4ead8] cursor-pointer"
+              className="rounded-full px-3 py-1 text-xs text-[#a8b5ac] transition hover:text-[#e8ece6] cursor-pointer"
             >
               Cancel
             </button>

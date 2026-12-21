@@ -326,7 +326,7 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#16110d] p-0.5 text-[11px]">
+        <div className="inline-flex rounded-full bg-[#18201c] p-0.5 text-[11px]">
           <button
             type="button"
             disabled={sparringPositions.length === 0}
@@ -336,13 +336,13 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
               setSource('my_games');
               setIndex(0);
             }}
-            className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer disabled:opacity-40 ${
+            className={`rounded-full px-3 py-1 font-medium transition cursor-pointer disabled:opacity-40 ${
               effectiveSource === 'my_games'
-                ? 'bg-[#2a2018] text-[#dfbe7a]'
-                : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                ? 'bg-[#2a3730] text-[#e8ece6]'
+                : 'text-[#a8b5ac] hover:text-[#e8ece6]'
             }`}
           >
-            My Blown Wins ({sparringPositions.length})
+            Blown Wins ({sparringPositions.length})
           </button>
           <button
             type="button"
@@ -352,29 +352,27 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
               setSource('endgames');
               setIndex(0);
             }}
-            className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
+            className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
               effectiveSource === 'endgames'
-                ? 'bg-[#2a2018] text-[#dfbe7a]'
-                : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                ? 'bg-[#2a3730] text-[#e8ece6]'
+                : 'text-[#a8b5ac] hover:text-[#e8ece6]'
             }`}
           >
-            Core Endgames ({CORE_ENDGAMES.length})
+            Endgames ({CORE_ENDGAMES.length})
           </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {maiaReady && (
-            <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#16110d] p-0.5 text-[10px]">
+            <div className="inline-flex rounded-full bg-[#18201c] p-0.5 text-[11px]">
               <button
                 type="button"
                 onClick={() => {
                   if (opponentMode !== 'stockfish') sfx.play('toggle');
                   setOpponentMode('stockfish');
                 }}
-                className={`rounded-xs px-2 py-0.5 font-medium transition cursor-pointer ${
-                  opponentMode === 'stockfish'
-                    ? 'bg-[#2a2018] text-[#dfbe7a]'
-                    : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                className={`rounded-full px-2.5 py-1 font-medium transition cursor-pointer ${
+                  opponentMode === 'stockfish' ? 'bg-[#2a3730] text-[#e8ece6]' : 'text-[#a8b5ac]'
                 }`}
               >
                 Stockfish
@@ -385,24 +383,23 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
                   if (opponentMode !== 'maia') sfx.play('toggle');
                   setOpponentMode('maia');
                 }}
-                className={`rounded-xs px-2 py-0.5 font-medium transition cursor-pointer ${
-                  opponentMode === 'maia'
-                    ? 'bg-[#2a2018] text-[#88c29d]'
-                    : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                className={`rounded-full px-2.5 py-1 font-medium transition cursor-pointer ${
+                  opponentMode === 'maia' ? 'bg-[#7fb069] font-semibold text-[#111614]' : 'text-[#a8b5ac]'
                 }`}
               >
-                Human (Maia)
+                Maia
               </button>
             </div>
           )}
-          <span className="text-[11px] text-[#8a7a67]">
-            vs ~{opponentElo} · +{current.incrementSec}s
+          <span className="rounded-full bg-[#212c26] px-2.5 py-1 font-mono text-[11px] text-[#c5d1c9]">
+            ~{opponentElo} · +{current.incrementSec}s
           </span>
           <span
-            className={`rounded-sm border px-3 py-0.5 font-mono text-xs font-semibold ${
+            title="Clock starts on first move and pauses while engine replies"
+            className={`rounded-full px-3 py-1 font-mono text-xs font-semibold ${
               lowTime
-                ? 'border-[#a6342f]/60 bg-[#a6342f]/20 text-[#e58982]'
-                : 'border-[#c8a15a]/30 bg-[#1b1511] text-[#dfbe7a]'
+                ? 'bg-[#d96b52]/20 text-[#f08c75]'
+                : 'bg-[#18201c] text-[#d4b483]'
             }`}
           >
             {formatRapidClock(clockMs)}
@@ -410,7 +407,7 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
+      <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
         <div className="flex flex-col items-center">
           <ChessBoard
             fen={fen}
@@ -427,65 +424,66 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
 
         <div
           {...cardSwipe.bind}
-          className="salon-card swipe-surface flex flex-col justify-between gap-5 rounded-sm p-5 transition-transform duration-75"
+          className="kyoto-surface swipe-surface flex flex-col justify-between gap-5 p-5 transition-transform duration-75"
           style={{
             transform: cardSwipe.dragX < 0 ? `translateX(${cardSwipe.dragX * 0.25}px)` : undefined,
           }}
         >
           <div className="space-y-4">
-            <div className="flex items-baseline justify-between gap-2 border-b border-[#c8a15a]/12 pb-3">
+            <div className="flex items-start justify-between gap-2">
               <div>
                 <div className="flex items-center gap-2">
-                  <Swords className="h-4 w-4 text-[#c8a15a]" />
-                  <span className="font-serif text-xl font-semibold text-[#f4ead8]">
-                    {current.title}
-                  </span>
+                  <Swords className="h-4 w-4 text-[#7fb069]" />
+                  <span className="text-lg font-semibold text-[#e8ece6]">{current.title}</span>
                 </div>
-                <div className="mt-1 text-xs text-[#9e8f7b]">{current.subtitle}</div>
+                <div className="mt-0.5 text-xs text-[#a8b5ac]">{current.subtitle}</div>
               </div>
               <span
-                className={`shrink-0 rounded-xs border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide ${
+                className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                   current.goal === 'win'
-                    ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
-                    : 'border-[#c8a15a]/45 bg-[#c8a15a]/15 text-[#dfbe7a]'
+                    ? 'bg-[#7fb069]/18 text-[#9ad082]'
+                    : 'bg-[#d4b483]/18 text-[#d4b483]'
                 }`}
               >
-                {current.goal === 'win' ? 'Win it' : 'Hold 10 moves'}
+                {current.goal === 'win' ? 'Win' : 'Hold 10'}
               </span>
             </div>
 
-            <div className="flex items-center justify-between text-xs text-[#8a7a67]">
+            {current.goal === 'hold' && (
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#212c26]">
+                <div
+                  className="h-full rounded-full bg-[#7fb069] transition-all"
+                  style={{ width: `${Math.min(100, (userMovesPlayed / 10) * 100)}%` }}
+                />
+              </div>
+            )}
+
+            <div className="flex items-center justify-between text-xs text-[#a8b5ac]">
               <span>
                 {current.userColor === 'w' ? 'White' : 'Black'} · Move {userMovesPlayed}
                 {current.goal === 'hold' ? '/10' : ''}
               </span>
-              <span>
-                {index % list.length + 1} / {list.length}
+              <span className="font-mono">
+                {(index % list.length) + 1}/{list.length}
               </span>
             </div>
 
-            {!clockRunning && status === 'playing' && (
-              <div className="rounded-sm border border-[#c8a15a]/25 bg-[#140f0b]/60 px-3.5 py-2 text-xs text-[#b7a690]">
-                Clock starts on your first move · pauses while engine replies.
-              </div>
-            )}
-
             {thinking && (
-              <div className="flex items-center gap-2 text-xs text-[#dfbe7a]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#c8a15a] animate-ping" />
-                Opponent thinking (clock paused)...
+              <div className="flex items-center gap-2 text-xs text-[#d4b483]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#d4b483] animate-ping" />
+                Thinking...
               </div>
             )}
 
             {resultMsg && (
               <div
-                className={`rounded-sm border px-3.5 py-2.5 text-xs font-medium ${
+                className={`rounded-xl px-3.5 py-2.5 text-xs font-medium ${
                   status === 'won'
-                    ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
-                    : 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]'
+                    ? 'bg-[#7fb069]/18 text-[#9ad082]'
+                    : 'bg-[#d96b52]/18 text-[#f08c75]'
                 }`}
               >
-                {resultMsg} · {userMovesPlayed} moves · {formatRapidClock(clockMs)} left
+                {resultMsg} · {userMovesPlayed}m · {formatRapidClock(clockMs)}
               </div>
             )}
 
@@ -496,7 +494,7 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
                   sfx.play('toggle');
                   resetToPosition(current);
                 }}
-                className="flex items-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#140f0b] px-3 py-1.5 text-xs font-medium text-[#d4c4ac] transition hover:border-[#c8a15a]/55 hover:text-[#f4ead8] cursor-pointer"
+                className="flex items-center gap-1.5 rounded-full bg-[#212c26] px-3.5 py-1.5 text-xs font-medium text-[#e8ece6] transition hover:bg-[#2a3730] cursor-pointer"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Retry
@@ -505,9 +503,9 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
               <button
                 type="button"
                 onClick={handleNext}
-                className="rounded-sm border border-[#c8a15a]/25 bg-[#1b1511] px-3 py-1.5 text-xs font-medium text-[#dfbe7a] transition hover:border-[#c8a15a]/55 cursor-pointer"
+                className="rounded-full bg-[#212c26] px-4 py-1.5 text-xs font-medium text-[#e8ece6] transition hover:bg-[#2a3730] cursor-pointer"
               >
-                Skip / Next
+                Skip
               </button>
             </div>
           </div>

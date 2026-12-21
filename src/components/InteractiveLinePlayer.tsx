@@ -156,14 +156,14 @@ export const InteractiveLinePlayer: React.FC<InteractiveLinePlayerProps> = ({
 
   const labelColor =
     tone === 'danger'
-      ? 'text-[#e58982]'
+      ? 'text-[#f08c75]'
       : tone === 'brass'
-        ? 'text-[#dfbe7a]'
-        : 'text-[#88c29d]';
+        ? 'text-[#d4b483]'
+        : 'text-[#9ad082]';
 
   return (
     <div
-      className="salon-inset space-y-2.5 rounded-sm p-3"
+      className="kyoto-inset space-y-2.5 p-3"
       onPointerDown={(e) => e.stopPropagation()}
     >
       {/* Top Bar: Label + Live Step Controls */}
@@ -180,7 +180,7 @@ export const InteractiveLinePlayer: React.FC<InteractiveLinePlayerProps> = ({
             }}
             title="Start of line"
             aria-label="Reset line"
-            className="flex h-7 w-7 items-center justify-center rounded-sm border border-[#c8a15a]/18 bg-[#1b1511] text-[#b7a690] transition hover:border-[#c8a15a]/50 hover:text-[#f4ead8] disabled:opacity-30 cursor-pointer"
+            className="flex h-7 w-7 items-center justify-center rounded-full bg-[#18201c] text-[#a8b5ac] transition hover:bg-[#2a3730] hover:text-[#e8ece6] disabled:opacity-30 cursor-pointer"
           >
             <RotateCcw className="h-3 w-3" />
           </button>
@@ -193,7 +193,7 @@ export const InteractiveLinePlayer: React.FC<InteractiveLinePlayerProps> = ({
             }}
             title="Previous move"
             aria-label="Previous move"
-            className="flex h-7 w-7 items-center justify-center rounded-sm border border-[#c8a15a]/18 bg-[#1b1511] text-[#b7a690] transition hover:border-[#c8a15a]/50 hover:text-[#f4ead8] disabled:opacity-30 cursor-pointer"
+            className="flex h-7 w-7 items-center justify-center rounded-full bg-[#18201c] text-[#a8b5ac] transition hover:bg-[#2a3730] hover:text-[#e8ece6] disabled:opacity-30 cursor-pointer"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
           </button>
@@ -211,7 +211,7 @@ export const InteractiveLinePlayer: React.FC<InteractiveLinePlayerProps> = ({
             }}
             title={playing ? 'Pause' : 'Play line'}
             aria-label={playing ? 'Pause line' : 'Play line'}
-            className="flex h-7 w-7 items-center justify-center rounded-sm border border-[#c8a15a]/35 bg-[#241c16] text-[#dfbe7a] transition hover:border-[#c8a15a] cursor-pointer"
+            className="flex h-7 w-7 items-center justify-center rounded-full bg-[#212c26] text-[#7fb069] transition hover:bg-[#2a3730] cursor-pointer"
           >
             {playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
           </button>
@@ -224,7 +224,7 @@ export const InteractiveLinePlayer: React.FC<InteractiveLinePlayerProps> = ({
             }}
             title="Next move"
             aria-label="Next move"
-            className="flex h-7 w-7 items-center justify-center rounded-sm border border-[#c8a15a]/18 bg-[#1b1511] text-[#b7a690] transition hover:border-[#c8a15a]/50 hover:text-[#f4ead8] disabled:opacity-30 cursor-pointer"
+            className="flex h-7 w-7 items-center justify-center rounded-full bg-[#18201c] text-[#a8b5ac] transition hover:bg-[#2a3730] hover:text-[#e8ece6] disabled:opacity-30 cursor-pointer"
           >
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
@@ -243,13 +243,17 @@ export const InteractiveLinePlayer: React.FC<InteractiveLinePlayerProps> = ({
                 setPlaying(false);
                 jumpTo(st.index, true);
               }}
-              className={`whitespace-nowrap rounded-xs border px-2 py-1 font-mono text-xs transition cursor-pointer ${
+              className={`whitespace-nowrap rounded-lg px-2.5 py-1 font-mono text-xs transition cursor-pointer ${
                 active
-                  ? 'border-[#c8a15a] bg-[#c8a15a]/20 text-[#f7efe0] font-semibold'
-                  : 'border-[#c8a15a]/12 bg-[#16110d] text-[#b7a690] hover:border-[#c8a15a]/40 hover:text-[#f4ead8]'
+                  ? 'bg-[#7fb069] font-semibold text-[#111614]'
+                  : 'bg-[#18201c] text-[#c5d1c9] hover:bg-[#2a3730] hover:text-[#e8ece6]'
               }`}
             >
-              {st.movePrefix && <span className="mr-1 text-[#756756]">{st.movePrefix}</span>}
+              {st.movePrefix && (
+                <span className={`mr-1 ${active ? 'text-[#111614]/65' : 'text-[#85948b]'}`}>
+                  {st.movePrefix}
+                </span>
+              )}
               {st.move
                 ? formatMove(st.move, {
                     style: notationStyle,

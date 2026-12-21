@@ -446,7 +446,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
   if (!bait) {
     return (
       <div className="flex h-64 items-center justify-center">
-        <div className="h-2 w-2 rounded-full bg-[#c8a15a] animate-ping" />
+        <div className="h-2.5 w-2.5 rounded-full bg-[#7fb069] animate-ping" />
       </div>
     );
   }
@@ -477,15 +477,15 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
     baitStatusState?.kind === 'real' ||
     baitStatusState?.kind === 'refuted' ||
     baitStatusState?.kind === 'beat_solved'
-      ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
+      ? 'bg-[#7fb069]/18 text-[#9ad082]'
       : baitStatusState?.kind === 'right_trap' ||
           baitStatusState?.kind === 'continue' ||
           baitStatusState?.kind === 'beat_nudge'
-        ? 'border-[#c8a15a]/35 bg-[#c8a15a]/12 text-[#ebd5a7]'
-        : 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]';
+        ? 'bg-[#d4b483]/18 text-[#d4b483]'
+        : 'bg-[#d96b52]/18 text-[#f08c75]';
 
   return (
-    <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
+    <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
       <div className="flex flex-col items-center">
         <ChessBoard
           fen={baitFen}
@@ -507,71 +507,74 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
 
       <div
         {...baitSwipe.bind}
-        className="salon-card swipe-surface flex flex-col justify-between gap-5 rounded-sm p-5 transition-transform duration-75"
+        className="kyoto-surface swipe-surface flex flex-col justify-between gap-5 p-5 transition-transform duration-75"
         style={{
           transform: baitSwipe.dragX !== 0 ? `translateX(${baitSwipe.dragX * 0.2}px)` : undefined,
         }}
       >
         <div className="space-y-4">
-          <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] p-0.5 text-[11px]">
-            {(
-              [
-                { id: 'all', label: 'All' },
-                { id: 'trap_or_real', label: 'Trap / Real' },
-                { id: 'beat_good_move', label: 'Beat Good' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  if (modeFilter === opt.id) return;
-                  sfx.play('toggle');
-                  setModeFilter(opt.id);
-                  loadNextBait(poolSource, opt.id);
-                }}
-                className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
-                  modeFilter === opt.id ? 'bg-[#2a2018] text-[#dfbe7a]' : 'text-[#8a7a67] hover:text-[#dfd2bc]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-baseline justify-between gap-2 border-b border-[#c8a15a]/12 pb-3">
-            <div>
-              <div className="flex flex-wrap items-baseline gap-2">
-                <span className="font-serif text-xl font-semibold text-[#f4ead8]">
-                  {baitPhase === 'VERDICT' ? bait.neutralPrompt : displayTitle}
-                </span>
-                {bait.sourceMeta && (
-                  <span
-                    title={`From your game vs ${bait.sourceMeta.opponent}`}
-                    className="inline-flex items-center rounded-xs border border-[#c8a15a]/30 bg-[#c8a15a]/10 px-2 py-0.5 text-[10px] font-medium text-[#dfbe7a]"
-                  >
-                    Your game · Move {bait.sourceMeta.moveNumber}
-                  </span>
-                )}
-              </div>
-              <div className="mt-1 flex items-center gap-2 text-xs text-[#9e8f7b]">
-                <span>
-                  {baitTurn === 'w' ? 'White' : 'Black'} plays{' '}
-                  <strong className="font-mono text-[#dfbe7a]">{temptingMoveLabel}</strong> — trap or real?
-                </span>
-              </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-full bg-[#111614] p-0.5 text-[11px]">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'trap_or_real', label: 'Trap / Real' },
+                  { id: 'beat_good_move', label: 'Beat Good' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    if (modeFilter === opt.id) return;
+                    sfx.play('toggle');
+                    setModeFilter(opt.id);
+                    loadNextBait(poolSource, opt.id);
+                  }}
+                  className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
+                    modeFilter === opt.id ? 'bg-[#7fb069] font-semibold text-[#111614]' : 'text-[#a8b5ac] hover:text-[#e8ece6]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
+
             <div className="flex shrink-0 items-center gap-2">
               {baitStreak > 0 && (
-                <span className="rounded-xs border border-[#4c8662]/40 bg-[#4c8662]/15 px-1.5 py-0.5 font-mono text-[10px] text-[#88c29d]">
+                <span className="rounded-full bg-[#7fb069]/18 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#9ad082]">
                   {baitStreak}🔥
                 </span>
               )}
-              <span className="font-mono text-[11px] text-[#756756]">
-                #{roundCount}
-              </span>
-              <span className="rounded-sm border border-[#c8a15a]/35 bg-[#c8a15a]/12 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#dfbe7a]">
+              <span className="font-mono text-[11px] text-[#85948b]">#{roundCount}</span>
+              <span className="rounded-full bg-[#d4b483]/18 px-3 py-1 font-mono text-xs font-semibold text-[#d4b483]">
                 {baitTimeLeft}s
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-lg font-semibold text-[#e8ece6]">
+                {baitPhase === 'VERDICT' ? bait.neutralPrompt : displayTitle}
+              </span>
+              {bait.sourceMeta && (
+                <span
+                  title={`From your game vs ${bait.sourceMeta.opponent}`}
+                  className="rounded-full bg-[#212c26] px-2.5 py-0.5 text-[10px] font-medium text-[#d4b483]"
+                >
+                  M{bait.sourceMeta.moveNumber}
+                </span>
+              )}
+            </div>
+            <div className="kyoto-inset inline-flex items-center gap-2 px-3.5 py-2">
+              <span
+                className={`h-2.5 w-2.5 rounded-full ring-1 ring-white/25 ${
+                  baitTurn === 'w' ? 'bg-[#e8ece6]' : 'bg-[#18201c]'
+                }`}
+              />
+              <span className="font-mono text-base font-semibold text-[#d4b483]">
+                {temptingMoveLabel}
               </span>
             </div>
           </div>
@@ -585,14 +588,14 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
           )}
 
           {checkingEngine && (
-            <div className="flex items-center gap-2 text-xs text-[#dfbe7a]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#c8a15a] animate-ping" />
-              Checking move...
+            <div className="flex items-center gap-2 text-xs text-[#d4b483]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#d4b483] animate-ping" />
+              Checking...
             </div>
           )}
 
           {baitStatus && (
-            <div className={`rounded-sm border px-3.5 py-2.5 text-xs ${baitStatusTone}`}>
+            <div className={`rounded-xl px-3.5 py-2.5 text-xs ${baitStatusTone}`}>
               {baitStatus}
             </div>
           )}
@@ -602,7 +605,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
               baseFen={bait.fen}
               pvUci={replayPv}
               initialStep={bait.isSound ? 1 : 2}
-              label={bait.isSound ? 'Why it works — step live' : 'How to punish it — step live'}
+              label={bait.isSound ? 'Why it works' : 'Refutation'}
               tone={bait.isSound ? 'good' : 'danger'}
               onStepChange={(step) => {
                 setBaitFen(step.fen);
@@ -615,7 +618,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
 
         {baitPhase === 'DONE' && (
           <SwipeNextPill
-            label={loading ? 'Generating...' : undefined}
+            label={loading ? 'Loading...' : undefined}
             disabled={loading}
             onNext={() => loadNextBait()}
           />

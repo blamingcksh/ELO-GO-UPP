@@ -3,34 +3,32 @@
 @import "chessground/assets/chessground.cburnett.css";
 
 @theme {
-  --color-vienna-bg: #120e0b;
-  --color-vienna-panel: #1b1511;
-  --color-vienna-elevated: #241c16;
-  --color-vienna-brass: #c8a15a;
-  --color-vienna-ivory: #eae0ce;
-  --color-vienna-tobacco: #9e8f7b;
-  --color-vienna-oxblood: #a6342f;
-  --color-vienna-baize: #4c8662;
+  --color-kyoto-bg: #111614;
+  --color-kyoto-surface: #18201c;
+  --color-kyoto-elevated: #212c26;
+  --color-kyoto-hover: #2a3730;
+  --color-kyoto-ink: #e8ece6;
+  --color-kyoto-soft: #b8c6bd;
+  --color-kyoto-muted: #85948b;
+  --color-kyoto-matcha: #7fb069;
+  --color-kyoto-bamboo: #d4b483;
+  --color-kyoto-persimmon: #d96b52;
 }
 
 @layer base {
   :root {
     color-scheme: dark;
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    font-family: 'Outfit', system-ui, -apple-system, sans-serif;
   }
 
   body {
-    background-color: #120e0b;
+    background-color: #111614;
     background-image:
-      radial-gradient(ellipse 70% 55% at 32% 14%, rgba(200, 161, 90, 0.085), transparent 65%),
-      radial-gradient(ellipse 50% 45% at 80% 85%, rgba(166, 52, 47, 0.045), transparent 60%);
+      radial-gradient(ellipse 65% 48% at 15% 8%, rgba(127, 176, 105, 0.08), transparent 65%),
+      radial-gradient(ellipse 52% 42% at 88% 92%, rgba(212, 180, 131, 0.055), transparent 65%);
     background-attachment: fixed;
-    color: #eae0ce;
+    color: #e8ece6;
     overscroll-behavior-y: none;
-  }
-
-  .font-serif {
-    font-family: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
   }
 
   .font-mono, code, pre, .tabular-nums {
@@ -39,80 +37,151 @@
   }
 }
 
-/* Subtle physical paper/linen grain across the salon */
-.vienna-grain::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 50;
-  opacity: 0.028;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+/* Kyoto Sumi borderless tonal surfaces */
+.kyoto-surface {
+  background: #18201c;
+  border-radius: 20px;
+  box-shadow: inset 0 1px 0 rgba(232, 236, 230, 0.04);
 }
 
-/* Salon Card Surface: Smoked Walnut + Hairline Brass */
-.salon-card {
-  background: linear-gradient(180deg, rgba(33, 26, 20, 0.92) 0%, rgba(24, 19, 15, 0.96) 100%);
-  border: 1px solid rgba(200, 161, 90, 0.16);
+.kyoto-inset {
+  background: #111614;
+  border-radius: 14px;
+}
+
+.kyoto-plinth {
+  background: #18201c;
+  border-radius: 22px;
   box-shadow:
-    inset 0 1px 0 rgba(234, 224, 206, 0.045),
-    0 14px 36px rgba(0, 0, 0, 0.42);
+    0 28px 60px rgba(0, 0, 0, 0.44),
+    inset 0 1px 0 rgba(232, 236, 230, 0.05);
 }
 
-.salon-inset {
-  background: rgba(14, 10, 8, 0.58);
-  border: 1px solid rgba(200, 161, 90, 0.12);
+.kyoto-dock {
+  background: rgba(24, 32, 28, 0.92);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.56),
+    inset 0 1px 0 rgba(232, 236, 230, 0.07);
 }
 
-/* Hand-Inlaid Boxwood (#e0cfaf) & Burnished Mahogany (#7d5438) Board */
+/* Bamboo & Slate board (#d8d3c5 / #6b7a6f) */
 .crucible-board cg-board {
-  background-color: #e0cfaf;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Crect width='8' height='8' fill='%23e0cfaf'/%3E%3Cg fill='%237d5438'%3E%3Crect x='1' y='0' width='1' height='1'/%3E%3Crect x='3' y='0' width='1' height='1'/%3E%3Crect x='5' y='0' width='1' height='1'/%3E%3Crect x='7' y='0' width='1' height='1'/%3E%3Crect x='0' y='1' width='1' height='1'/%3E%3Crect x='2' y='1' width='1' height='1'/%3E%3Crect x='4' y='1' width='1' height='1'/%3E%3Crect x='6' y='1' width='1' height='1'/%3E%3Crect x='1' y='2' width='1' height='1'/%3E%3Crect x='3' y='2' width='1' height='1'/%3E%3Crect x='5' y='2' width='1' height='1'/%3E%3Crect x='7' y='2' width='1' height='1'/%3E%3Crect x='0' y='3' width='1' height='1'/%3E%3Crect x='2' y='3' width='1' height='1'/%3E%3Crect x='4' y='3' width='1' height='1'/%3E%3Crect x='6' y='3' width='1' height='1'/%3E%3Crect x='1' y='4' width='1' height='1'/%3E%3Crect x='3' y='4' width='1' height='1'/%3E%3Crect x='5' y='4' width='1' height='1'/%3E%3Crect x='7' y='4' width='1' height='1'/%3E%3Crect x='0' y='5' width='1' height='1'/%3E%3Crect x='2' y='5' width='1' height='1'/%3E%3Crect x='4' y='5' width='1' height='1'/%3E%3Crect x='6' y='5' width='1' height='1'/%3E%3Crect x='1' y='6' width='1' height='1'/%3E%3Crect x='3' y='6' width='1' height='1'/%3E%3Crect x='5' y='6' width='1' height='1'/%3E%3Crect x='7' y='6' width='1' height='1'/%3E%3Crect x='0' y='7' width='1' height='1'/%3E%3Crect x='2' y='7' width='1' height='1'/%3E%3Crect x='4' y='7' width='1' height='1'/%3E%3Crect x='6' y='7' width='1' height='1'/%3E%3C/g%3E%3C/svg%3E");
-  background-size: 100% 100%;
-  border-radius: 3px;
+  border-radius: 12px;
 }
 
+.board-bamboo .crucible-board cg-board {
+  background-color: #d8d3c5;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Crect width='8' height='8' fill='%23d8d3c5'/%3E%3Cg fill='%236b7a6f'%3E%3Crect x='1' y='0' width='1' height='1'/%3E%3Crect x='3' y='0' width='1' height='1'/%3E%3Crect x='5' y='0' width='1' height='1'/%3E%3Crect x='7' y='0' width='1' height='1'/%3E%3Crect x='0' y='1' width='1' height='1'/%3E%3Crect x='2' y='1' width='1' height='1'/%3E%3Crect x='4' y='1' width='1' height='1'/%3E%3Crect x='6' y='1' width='1' height='1'/%3E%3Crect x='1' y='2' width='1' height='1'/%3E%3Crect x='3' y='2' width='1' height='1'/%3E%3Crect x='5' y='2' width='1' height='1'/%3E%3Crect x='7' y='2' width='1' height='1'/%3E%3Crect x='0' y='3' width='1' height='1'/%3E%3Crect x='2' y='3' width='1' height='1'/%3E%3Crect x='4' y='3' width='1' height='1'/%3E%3Crect x='6' y='3' width='1' height='1'/%3E%3Crect x='1' y='4' width='1' height='1'/%3E%3Crect x='3' y='4' width='1' height='1'/%3E%3Crect x='5' y='4' width='1' height='1'/%3E%3Crect x='7' y='4' width='1' height='1'/%3E%3Crect x='0' y='5' width='1' height='1'/%3E%3Crect x='2' y='5' width='1' height='1'/%3E%3Crect x='4' y='5' width='1' height='1'/%3E%3Crect x='6' y='5' width='1' height='1'/%3E%3Crect x='1' y='6' width='1' height='1'/%3E%3Crect x='3' y='6' width='1' height='1'/%3E%3Crect x='5' y='6' width='1' height='1'/%3E%3Crect x='7' y='6' width='1' height='1'/%3E%3Crect x='0' y='7' width='1' height='1'/%3E%3Crect x='2' y='7' width='1' height='1'/%3E%3Crect x='4' y='7' width='1' height='1'/%3E%3Crect x='6' y='7' width='1' height='1'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 100% 100%;
+}
+
+/* Green & White board (#f2f4ec / #6f9958) */
+.board-green .crucible-board cg-board {
+  background-color: #f2f4ec;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Crect width='8' height='8' fill='%23f2f4ec'/%3E%3Cg fill='%236f9958'%3E%3Crect x='1' y='0' width='1' height='1'/%3E%3Crect x='3' y='0' width='1' height='1'/%3E%3Crect x='5' y='0' width='1' height='1'/%3E%3Crect x='7' y='0' width='1' height='1'/%3E%3Crect x='0' y='1' width='1' height='1'/%3E%3Crect x='2' y='1' width='1' height='1'/%3E%3Crect x='4' y='1' width='1' height='1'/%3E%3Crect x='6' y='1' width='1' height='1'/%3E%3Crect x='1' y='2' width='1' height='1'/%3E%3Crect x='3' y='2' width='1' height='1'/%3E%3Crect x='5' y='2' width='1' height='1'/%3E%3Crect x='7' y='2' width='1' height='1'/%3E%3Crect x='0' y='3' width='1' height='1'/%3E%3Crect x='2' y='3' width='1' height='1'/%3E%3Crect x='4' y='3' width='1' height='1'/%3E%3Crect x='6' y='3' width='1' height='1'/%3E%3Crect x='1' y='4' width='1' height='1'/%3E%3Crect x='3' y='4' width='1' height='1'/%3E%3Crect x='5' y='4' width='1' height='1'/%3E%3Crect x='7' y='4' width='1' height='1'/%3E%3Crect x='0' y='5' width='1' height='1'/%3E%3Crect x='2' y='5' width='1' height='1'/%3E%3Crect x='4' y='5' width='1' height='1'/%3E%3Crect x='6' y='5' width='1' height='1'/%3E%3Crect x='1' y='6' width='1' height='1'/%3E%3Crect x='3' y='6' width='1' height='1'/%3E%3Crect x='5' y='6' width='1' height='1'/%3E%3Crect x='7' y='6' width='1' height='1'/%3E%3Crect x='0' y='7' width='1' height='1'/%3E%3Crect x='2' y='7' width='1' height='1'/%3E%3Crect x='4' y='7' width='1' height='1'/%3E%3Crect x='6' y='7' width='1' height='1'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 100% 100%;
+}
+
+/* Position coordinates cleanly inside square corners */
 .crucible-board coords {
   font-family: 'JetBrains Mono', monospace;
-  font-size: 9px;
-  font-weight: 600;
-  opacity: 0.78;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  opacity: 0.92;
+  z-index: 3;
 }
 
-.crucible-board coords.ranks coord:nth-child(odd),
-.crucible-board coords.files coord:nth-child(even) {
-  color: #5b3b24;
+.crucible-board coords.ranks {
+  left: 4px;
+  top: 0;
+  width: auto;
+  height: 100%;
+  text-align: left;
 }
 
-.crucible-board coords.ranks coord:nth-child(even),
-.crucible-board coords.files coord:nth-child(odd) {
-  color: #efe2c6;
+.crucible-board coords.ranks coord {
+  transform: none;
+  display: flex;
+  align-items: flex-start;
+  padding-top: 3px;
 }
 
-/* Warm Candlelit Board Highlights */
+.crucible-board coords.files {
+  bottom: 2px;
+  left: 0;
+  width: 100%;
+  height: auto;
+  text-transform: lowercase;
+  text-align: right;
+}
+
+.crucible-board coords.files coord {
+  padding-right: 4px;
+}
+
+/* High-contrast coordinate colors per square & orientation */
+.board-bamboo .crucible-board coords.ranks:not(.black) coord:nth-child(odd),
+.board-bamboo .crucible-board coords.ranks.black coord:nth-child(even),
+.board-bamboo .crucible-board coords.files:not(.black) coord:nth-child(odd),
+.board-bamboo .crucible-board coords.files.black coord:nth-child(even) {
+  color: #eef1ea;
+}
+
+.board-bamboo .crucible-board coords.ranks:not(.black) coord:nth-child(even),
+.board-bamboo .crucible-board coords.ranks.black coord:nth-child(odd),
+.board-bamboo .crucible-board coords.files:not(.black) coord:nth-child(even),
+.board-bamboo .crucible-board coords.files.black coord:nth-child(odd) {
+  color: #3f4d43;
+}
+
+.board-green .crucible-board coords.ranks:not(.black) coord:nth-child(odd),
+.board-green .crucible-board coords.ranks.black coord:nth-child(even),
+.board-green .crucible-board coords.files:not(.black) coord:nth-child(odd),
+.board-green .crucible-board coords.files.black coord:nth-child(even) {
+  color: #f4f7ef;
+}
+
+.board-green .crucible-board coords.ranks:not(.black) coord:nth-child(even),
+.board-green .crucible-board coords.ranks.black coord:nth-child(odd),
+.board-green .crucible-board coords.files:not(.black) coord:nth-child(even),
+.board-green .crucible-board coords.files.black coord:nth-child(odd) {
+  color: #466934;
+}
+
+/* Board Highlights */
 .crucible-board cg-board square.move-dest {
-  background: radial-gradient(rgba(62, 112, 82, 0.78) 18%, rgba(0, 0, 0, 0) 21%);
+  background: radial-gradient(rgba(17, 22, 20, 0.28) 20%, rgba(0, 0, 0, 0) 22%);
 }
 
 .crucible-board cg-board square.oc.move-dest {
-  background: radial-gradient(transparent 0%, transparent 78%, rgba(166, 52, 47, 0.8) 80%);
+  background: radial-gradient(transparent 0%, transparent 77%, rgba(17, 22, 20, 0.34) 79%);
 }
 
-.crucible-board cg-board square.selected {
-  background-color: rgba(200, 161, 90, 0.45);
+.board-bamboo .crucible-board cg-board square.last-move {
+  background-color: rgba(212, 180, 131, 0.48);
 }
 
-.crucible-board cg-board square.last-move {
-  background-color: rgba(212, 175, 106, 0.42);
+.board-green .crucible-board cg-board square.last-move {
+  background-color: rgba(246, 236, 118, 0.52);
+}
+
+.board-bamboo .crucible-board cg-board square.selected {
+  background-color: rgba(127, 176, 105, 0.52);
+}
+
+.board-green .crucible-board cg-board square.selected {
+  background-color: rgba(246, 236, 118, 0.65);
 }
 
 .crucible-board cg-board square.check {
-  background: radial-gradient(ellipse at center, rgba(166, 52, 47, 0.94) 0%, rgba(166, 52, 47, 0.42) 55%, rgba(166, 52, 47, 0) 80%);
+  background: radial-gradient(ellipse at center, rgba(217, 107, 82, 0.95) 0%, rgba(217, 107, 82, 0.42) 56%, rgba(217, 107, 82, 0) 80%);
 }
 
-/* Slight warm patina on pieces so they feel carved in boxwood & ebony */
 .crucible-board cg-board piece {
-  filter: drop-shadow(0 2px 2px rgba(20, 12, 6, 0.35));
+  filter: drop-shadow(0 2px 2px rgba(10, 14, 12, 0.28));
 }
 
 .crucible-board svg.cg-shapes,
@@ -125,10 +194,10 @@
   cursor: default !important;
 }
 
-/* Fog Modes for Visualization Depth Maxxer */
+/* Fog Modes for Visualization */
 .fog-ghost cg-board piece {
-  opacity: 0.24;
-  filter: blur(2.4px) sepia(0.35);
+  opacity: 0.22;
+  filter: blur(2.6px);
   transition: opacity 0.22s ease, filter 0.22s ease;
 }
 
@@ -142,26 +211,26 @@
   user-select: none;
 }
 
-/* iOS / iPadOS PWA Safe Areas so translucent status bar never overlaps */
+/* iOS / iPadOS PWA Safe Areas */
 .safe-top {
-  padding-top: max(1.25rem, env(safe-area-inset-top));
+  padding-top: max(1rem, env(safe-area-inset-top));
 }
 
 .safe-bottom {
-  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
 }
 
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(200, 161, 90, 0.2);
-  border-radius: 2px;
+  background: rgba(127, 176, 105, 0.24);
+  border-radius: 99px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(200, 161, 90, 0.35);
+  background: rgba(127, 176, 105, 0.42);
 }

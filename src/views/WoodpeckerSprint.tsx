@@ -198,19 +198,17 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
 
   if (!activeSet || !prepared || !currentItem) {
     return (
-      <div className="salon-card mx-auto max-w-lg space-y-5 rounded-sm p-6 text-center">
-        <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-sm border border-[#c8a15a]/30 bg-[#c8a15a]/12 text-[#dfbe7a]">
+      <div className="kyoto-surface mx-auto max-w-md space-y-5 p-6 text-center">
+        <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[#212c26] text-[#d4b483]">
           <Flame className="h-5 w-5" />
         </div>
-        <div className="space-y-1.5">
-          <h3 className="font-serif text-2xl font-semibold text-[#f4ead8]">
-            Woodpecker Speed Cycles
-          </h3>
-          <p className="text-xs leading-relaxed text-[#b7a690]">
-            Repeat one compact set of your tactics across 3 compressing cycles (normal → color-flipped → mirrored) to train sub-3s pattern speed.
-          </p>
+        <h3 className="text-xl font-semibold text-[#e8ece6]">Speed Cycles</h3>
+        <div className="flex justify-center gap-1.5 text-[11px] text-[#a8b5ac]">
+          <span className="rounded-full bg-[#111614] px-2.5 py-1">C1 Normal</span>
+          <span className="rounded-full bg-[#111614] px-2.5 py-1">C2 Flipped</span>
+          <span className="rounded-full bg-[#111614] px-2.5 py-1">C3 Mirrored</span>
         </div>
-        <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] p-0.5 text-xs">
+        <div className="inline-flex rounded-full bg-[#111614] p-1 text-xs">
           {([16, 24, 32] as const).map((sz) => (
             <button
               key={sz}
@@ -219,8 +217,8 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
                 sfx.play('toggle');
                 setSetSize(sz);
               }}
-              className={`rounded-xs px-3 py-1 font-mono font-medium transition cursor-pointer ${
-                setSize === sz ? 'bg-[#2a2018] text-[#dfbe7a]' : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+              className={`rounded-full px-4 py-1.5 font-mono font-semibold transition cursor-pointer ${
+                setSize === sz ? 'bg-[#7fb069] text-[#111614]' : 'text-[#a8b5ac] hover:text-[#e8ece6]'
               }`}
             >
               {sz}
@@ -232,9 +230,9 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
             type="button"
             disabled={building}
             onClick={() => handleBuildNewSet(setSize)}
-            className="rounded-sm bg-[#c8a15a] px-5 py-2 text-xs font-semibold text-[#140f0b] transition hover:bg-[#d9b672] disabled:opacity-50 cursor-pointer"
+            className="rounded-full bg-[#7fb069] px-6 py-2.5 text-xs font-semibold text-[#111614] transition hover:brightness-105 disabled:opacity-50 cursor-pointer"
           >
-            {building ? 'Building set...' : `Build ${setSize}-Board Set`}
+            {building ? 'Building...' : `Start ${setSize}-Board Set`}
           </button>
         </div>
       </div>
@@ -247,15 +245,15 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
   return (
     <div className="space-y-4">
       {cycleToast && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#4c8662]/45 bg-[#4c8662]/15 px-4 py-2.5 text-xs text-[#88c29d]">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#7fb069]/18 px-4 py-2.5 text-xs text-[#9ad082]">
           <span>
-            Cycle {cycleToast.cycle} complete · Median <strong>{cycleToast.medianSec}s</strong> ·{' '}
-            <strong>{cycleToast.accuracyPct}%</strong> accuracy
+            Cycle {cycleToast.cycle} · <strong>{cycleToast.medianSec}s</strong> ·{' '}
+            <strong>{cycleToast.accuracyPct}%</strong>
           </span>
           <button
             type="button"
             onClick={() => setCycleToast(null)}
-            className="text-[11px] font-medium underline hover:text-[#f4ead8] cursor-pointer"
+            className="rounded-full bg-[#111614]/40 px-2.5 py-0.5 text-[11px] font-medium hover:text-[#e8ece6] cursor-pointer"
           >
             Dismiss
           </button>
@@ -263,12 +261,11 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
       )}
 
       {activeSet.cycleHistory.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 text-[11px]">
-          <span className="text-[#8a7a67]">Compression:</span>
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           {activeSet.cycleHistory.map((h, i) => (
             <span
               key={`${h.cycle}-${h.completedAt}-${i}`}
-              className="rounded-xs border border-[#c8a15a]/25 bg-[#140f0b] px-2 py-0.5 font-mono text-[#dfbe7a]"
+              className="rounded-full bg-[#18201c] px-3 py-1 font-mono text-[#d4b483]"
             >
               C{h.cycle}: {h.medianSec}s ({h.accuracyPct}%)
             </span>
@@ -276,7 +273,7 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
+      <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
         <div className="flex flex-col items-center">
           <ChessBoard
             fen={fen}
@@ -291,31 +288,31 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
           />
         </div>
 
-        <div className="salon-card space-y-4 rounded-sm p-5">
-          <div className="flex items-baseline justify-between gap-2 border-b border-[#c8a15a]/12 pb-3">
+        <div className="kyoto-surface space-y-4 p-5">
+          <div className="flex items-baseline justify-between gap-2">
             <div>
-              <div className="font-serif text-xl font-semibold text-[#f4ead8]">
+              <div className="text-xl font-semibold text-[#e8ece6]">
                 Cycle {activeSet.currentCycle} / 3
               </div>
-              <div className="mt-1 text-xs text-[#9e8f7b]">
-                Board {activeSet.currentIndex + 1} of {activeSet.items.length}
+              <div className="mt-0.5 text-xs text-[#a8b5ac]">
+                {activeSet.currentIndex + 1} / {activeSet.items.length}
                 {prepared.transformed === 'COLOR_FLIP'
-                  ? ' · Color flipped'
+                  ? ' · Flipped'
                   : prepared.transformed === 'FILE_MIRROR'
-                    ? ' · File mirrored'
+                    ? ' · Mirrored'
                     : ''}
               </div>
             </div>
 
             <div className="flex shrink-0 items-center gap-2 font-mono text-xs">
-              <span className="rounded-sm border border-[#c8a15a]/25 bg-[#140f0b] px-2 py-0.5 text-[#b7a690]">
-                Target ≤ {targetSec}s
+              <span className="rounded-full bg-[#111614] px-2.5 py-1 text-[#a8b5ac]">
+                ≤{targetSec}s
               </span>
               <span
-                className={`rounded-sm border px-2.5 py-0.5 font-semibold ${
+                className={`rounded-full px-3 py-1 font-semibold ${
                   overPace
-                    ? 'border-[#a6342f]/50 bg-[#a6342f]/20 text-[#e58982]'
-                    : 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
+                    ? 'bg-[#d96b52]/20 text-[#f08c75]'
+                    : 'bg-[#7fb069]/20 text-[#9ad082]'
                 }`}
               >
                 {elapsedSec.toFixed(1)}s
@@ -323,27 +320,28 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
             </div>
           </div>
 
-          <div className="h-[2px] w-full overflow-hidden bg-[#2b2119]">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#212c26]">
             <div
-              className="h-full bg-[#c8a15a] transition-all"
+              className="h-full rounded-full bg-[#7fb069] transition-all"
               style={{
                 width: `${Math.round((activeSet.currentIndex / Math.max(1, activeSet.items.length)) * 100)}%`,
               }}
             />
           </div>
 
-          <div className="text-xs text-[#9e8f7b]">
-            {orientation === 'w' ? 'White to move' : 'Black to move'} · {MAX_STRIKES - strikes} tries left
+          <div className="flex items-center justify-between text-xs text-[#a8b5ac]">
+            <span>{orientation === 'w' ? 'White' : 'Black'}</span>
+            <span className="font-mono">{MAX_STRIKES - strikes} tries</span>
           </div>
 
           {feedback && (
             <div
-              className={`rounded-sm border px-3.5 py-2 text-xs ${
+              className={`rounded-xl px-3.5 py-2 text-xs font-medium ${
                 feedback.type === 'ok'
-                  ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
+                  ? 'bg-[#7fb069]/18 text-[#9ad082]'
                   : feedback.type === 'err'
-                    ? 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]'
-                    : 'border-[#c8a15a]/30 bg-[#c8a15a]/10 text-[#dfbe7a]'
+                    ? 'bg-[#d96b52]/18 text-[#f08c75]'
+                    : 'bg-[#d4b483]/18 text-[#d4b483]'
               }`}
             >
               {feedback.text}
@@ -351,21 +349,21 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
           )}
 
           {checkingEngine && (
-            <div className="flex items-center gap-2 text-xs text-[#dfbe7a]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#c8a15a] animate-ping" />
-              Checking move...
+            <div className="flex items-center gap-2 text-xs text-[#d4b483]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#d4b483] animate-ping" />
+              Checking...
             </div>
           )}
 
-          <div className="flex items-center justify-between pt-2">
-            <span className="font-mono text-[11px] text-[#756756]">
-              Cycle score: {activeSet.currentCorrect}/{activeSet.currentIndex}
+          <div className="flex items-center justify-between pt-1">
+            <span className="font-mono text-xs text-[#85948b]">
+              {activeSet.currentCorrect}/{activeSet.currentIndex}
             </span>
             <button
               type="button"
               disabled={building}
               onClick={() => handleBuildNewSet(setSize)}
-              className="flex items-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#140f0b] px-3 py-1.5 text-xs font-medium text-[#d4c4ac] transition hover:border-[#c8a15a]/55 hover:text-[#f4ead8] disabled:opacity-40 cursor-pointer"
+              className="flex items-center gap-1.5 rounded-full bg-[#212c26] px-3.5 py-1.5 text-xs font-medium text-[#e8ece6] transition hover:bg-[#2a3730] disabled:opacity-40 cursor-pointer"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               New Set

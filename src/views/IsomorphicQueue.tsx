@@ -470,20 +470,20 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
 
   const modeBar = (
     <div className="mb-4 flex items-center justify-between gap-2">
-      <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#16110d] p-0.5 text-xs">
+      <div className="inline-flex rounded-full bg-[#18201c] p-1 text-xs">
         <button
           type="button"
           onClick={() => {
             if (repeatMode !== 'fsrs') sfx.play('toggle');
             setRepeatMode('fsrs');
           }}
-          className={`rounded-xs px-3 py-1 font-medium transition cursor-pointer ${
+          className={`rounded-full px-3.5 py-1.5 font-medium transition cursor-pointer ${
             repeatMode === 'fsrs'
-              ? 'bg-[#2a2018] text-[#f4ead8]'
-              : 'text-[#8c7b67] hover:text-[#dfd2bc]'
+              ? 'bg-[#7fb069] font-semibold text-[#111614]'
+              : 'text-[#c5d1c9] hover:text-[#e8ece6]'
           }`}
         >
-          FSRS Transfer
+          Transfer
         </button>
         <button
           type="button"
@@ -491,13 +491,13 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
             if (repeatMode !== 'woodpecker') sfx.play('toggle');
             setRepeatMode('woodpecker');
           }}
-          className={`rounded-xs px-3 py-1 font-medium transition cursor-pointer ${
+          className={`rounded-full px-3.5 py-1.5 font-medium transition cursor-pointer ${
             repeatMode === 'woodpecker'
-              ? 'bg-[#2a2018] text-[#dfbe7a]'
-              : 'text-[#8c7b67] hover:text-[#dfd2bc]'
+              ? 'bg-[#7fb069] font-semibold text-[#111614]'
+              : 'text-[#c5d1c9] hover:text-[#e8ece6]'
           }`}
         >
-          Woodpecker Sprint
+          Sprint
         </button>
       </div>
     </div>
@@ -522,14 +522,14 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       <div>
         {modeBar}
         <div className="flex h-[58vh] flex-col items-center justify-center gap-4 text-center">
-          <Layers className="h-8 w-8 text-[#756756]" />
-          <div className="font-serif text-lg italic text-[#9e8f7b]">Nothing to repeat yet</div>
+          <Layers className="h-8 w-8 text-[#85948b]" />
+          <div className="text-base font-medium text-[#a8b5ac]">Nothing due yet</div>
           <button
             type="button"
             onClick={onGoToAutopsy}
-            className="rounded-sm bg-[#c8a15a] px-4 py-2 text-xs font-semibold text-[#140f0b] hover:bg-[#d9b672] cursor-pointer"
+            className="rounded-full bg-[#7fb069] px-5 py-2 text-xs font-semibold text-[#111614] hover:brightness-105 cursor-pointer"
           >
-            Open Review
+            Review
           </button>
         </div>
       </div>
@@ -541,8 +541,8 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       <div>
         {modeBar}
         <div className="flex h-[58vh] flex-col items-center justify-center gap-3 text-center">
-          <div className="h-2.5 w-2.5 rounded-full bg-[#c8a15a] animate-ping" />
-          <div className="text-xs text-[#9e8f7b]">Finding matching puzzle board...</div>
+          <div className="h-2.5 w-2.5 rounded-full bg-[#7fb069] animate-ping" />
+          <div className="text-xs text-[#a8b5ac]">Matching board...</div>
         </div>
       </div>
     );
@@ -553,18 +553,31 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       <div>
         {modeBar}
         <div className="flex h-[58vh] flex-col items-center justify-center gap-4 text-center">
-          <Check className="h-8 w-8 text-[#69a37e]" />
-          <div className="font-serif text-xl italic text-[#d4c4ac]">All caught up</div>
+          <Check className="h-8 w-8 text-[#7fb069]" />
+          <div className="text-lg font-semibold text-[#e8ece6]">All caught up</div>
           {earliestFutureDue && (
-            <div className="font-mono text-xs text-[#8a7a67]">
-              Next card due {formatNextDue(earliestFutureDue, now)}
+            <div className="font-mono text-xs text-[#85948b]">
+              Next {formatNextDue(earliestFutureDue, now)}
             </div>
           )}
-          <div className="flex flex-wrap justify-center gap-2 text-[11px] text-[#9e8f7b]">
-            <span className="salon-inset rounded-sm px-2.5 py-1">Exact: {stageCounts.ANCHOR}</span>
-            <span className="salon-inset rounded-sm px-2.5 py-1">Board 1: {stageCounts.ISOMORPHIC_1}</span>
-            <span className="salon-inset rounded-sm px-2.5 py-1">Board 2: {stageCounts.ISOMORPHIC_2}</span>
-            <span className="salon-inset rounded-sm px-2.5 py-1">Mastered: {stageCounts.MASTERED}</span>
+          <div className="grid grid-cols-4 gap-2 text-center">
+            {(
+              [
+                ['Exact', stageCounts.ANCHOR, '#d96b52'],
+                ['B1', stageCounts.ISOMORPHIC_1, '#d4b483'],
+                ['B2', stageCounts.ISOMORPHIC_2, '#85948b'],
+                ['Done', stageCounts.MASTERED, '#7fb069'],
+              ] as const
+            ).map(([label, count, color]) => (
+              <div
+                key={label}
+                className="kyoto-surface min-w-[70px] px-3 py-2"
+                style={{ borderBottom: `2px solid ${color}` }}
+              >
+                <div className="font-mono text-base font-semibold text-[#e8ece6]">{count}</div>
+                <div className="text-[10px] text-[#85948b]">{label}</div>
+              </div>
+            ))}
           </div>
           <button
             type="button"
@@ -572,9 +585,9 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
               setPracticeEarly(true);
               setPinnedCardId(allCards[0]?.id ?? null);
             }}
-            className="rounded-sm border border-[#c8a15a]/30 bg-[#1b1511] px-4 py-2 text-xs font-medium text-[#dfbe7a] hover:border-[#c8a15a] cursor-pointer"
+            className="rounded-full bg-[#212c26] px-5 py-2 text-xs font-semibold text-[#e8ece6] hover:bg-[#2a3730] cursor-pointer"
           >
-            Practice early ({allCards.length})
+            Practice ({allCards.length})
           </button>
         </div>
       </div>
@@ -603,55 +616,8 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   return (
     <div className="space-y-4">
       {modeBar}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span
-            className={`rounded-sm border px-2.5 py-0.5 text-xs font-medium tracking-wide ${
-              activeCard.stage === 'ANCHOR'
-                ? 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]'
-                : 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
-            }`}
-          >
-            {STAGE_LABEL[activeCard.stage]}
-          </span>
-          <span className="text-xs text-[#8a7a67]">
-            {activeCard.stage === 'ANCHOR' ? 'From your game' : 'Same tactic · Different board'}
-          </span>
-          {solved && transformBadge && (
-            <span className="rounded-xs border border-[#c8a15a]/30 bg-[#c8a15a]/10 px-2 py-0.5 text-[10px] font-medium text-[#dfbe7a]">
-              {transformBadge}
-            </span>
-          )}
-        </div>
 
-        <div className="flex items-center gap-3">
-          <span className="hidden sm:inline font-mono text-[10px] text-[#756756]">
-            E:{stageCounts.ANCHOR} · B1:{stageCounts.ISOMORPHIC_1} · B2:{stageCounts.ISOMORPHIC_2} · M:{stageCounts.MASTERED}
-          </span>
-          <div className="flex items-center gap-1" title={`${triesLeft} tries left`}>
-            {Array.from({ length: MAX_STRIKES }).map((_, idx) => (
-              <span
-                key={idx}
-                className={`h-2 w-2 rounded-full transition ${
-                  idx < triesLeft ? 'bg-[#c8a15a]' : 'bg-[#a6342f]/40'
-                }`}
-              />
-            ))}
-          </div>
-          <span className="font-mono text-xs text-[#8a7a67]">{activePool.length}</span>
-          <span
-            className={`rounded-sm border px-3 py-0.5 font-mono text-xs font-semibold ${
-              secondsLeft <= 6
-                ? 'border-[#a6342f]/60 bg-[#a6342f]/20 text-[#e58982]'
-                : 'border-[#c8a15a]/25 bg-[#1b1511] text-[#dfbe7a]'
-            }`}
-          >
-            {secondsLeft}s
-          </span>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
+      <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
         <div className="flex flex-col items-center">
           <ChessBoard
             fen={fen}
@@ -668,46 +634,113 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
 
         <div
           {...cardSwipe.bind}
-          className="salon-card swipe-surface flex flex-col justify-between gap-5 rounded-sm p-5 transition-transform duration-75"
+          className="kyoto-surface swipe-surface flex flex-col justify-between gap-5 p-5 transition-transform duration-75"
           style={{
             transform: cardSwipe.dragX < 0 ? `translateX(${cardSwipe.dragX * 0.25}px)` : undefined,
           }}
         >
           <div className="space-y-4">
-            <div className="flex items-baseline justify-between gap-2 border-b border-[#c8a15a]/12 pb-3">
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="font-serif text-xl font-semibold text-[#f4ead8]">
-                  {orientation === 'w' ? 'White to move' : 'Black to move'}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                      activeCard.stage === 'ANCHOR'
+                        ? 'bg-[#d96b52]/20 text-[#f08c75]'
+                        : 'bg-[#7fb069]/20 text-[#9ad082]'
+                    }`}
+                  >
+                    {STAGE_LABEL[activeCard.stage]}
+                  </span>
+                  {solved && transformBadge && (
+                    <span className="rounded-full bg-[#212c26] px-2.5 py-0.5 text-[10px] font-medium text-[#d4b483]">
+                      {transformBadge}
+                    </span>
+                  )}
                 </div>
-                <div className="mt-1 text-xs text-[#9e8f7b]">
-                  {blindLensMode && !solved ? 'Find the best move' : formatDrillTitle(drill.title)}
+                <div className="mt-2 flex items-center gap-2">
+                  <span
+                    className={`h-2.5 w-2.5 rounded-full ring-1 ring-white/25 ${
+                      orientation === 'w' ? 'bg-[#e8ece6]' : 'bg-[#111614]'
+                    }`}
+                  />
+                  <span className="text-lg font-semibold text-[#e8ece6]">
+                    {orientation === 'w' ? 'White' : 'Black'}
+                  </span>
+                  {solved && drill.rating && (
+                    <span className="font-mono text-xs text-[#85948b]">~{drill.rating}</span>
+                  )}
                 </div>
+                {(!blindLensMode || solved) && (
+                  <div className="mt-0.5 text-xs text-[#a8b5ac]">{formatDrillTitle(drill.title)}</div>
+                )}
               </div>
-              {solved && drill.rating && (
-                <span className="shrink-0 font-mono text-xs text-[#8a7a67]">
-                  ~{drill.rating}
-                </span>
-              )}
+
+              <span
+                className={`shrink-0 rounded-full px-3 py-1 font-mono text-xs font-semibold ${
+                  secondsLeft <= 6
+                    ? 'bg-[#d96b52]/20 text-[#f08c75]'
+                    : 'bg-[#111614] text-[#7fb069]'
+                }`}
+              >
+                {secondsLeft}s
+              </span>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1.5 text-center">
+              {(
+                [
+                  ['Exact', stageCounts.ANCHOR, '#d96b52', 'Original position from your game'],
+                  ['B1', stageCounts.ISOMORPHIC_1, '#d4b483', 'First transfer board'],
+                  ['B2', stageCounts.ISOMORPHIC_2, '#85948b', 'Second transfer board'],
+                  ['Done', stageCounts.MASTERED, '#7fb069', 'Mastered across transfers'],
+                ] as const
+              ).map(([label, count, color, tip]) => (
+                <div
+                  key={label}
+                  title={tip}
+                  className="kyoto-inset px-2 py-1.5"
+                  style={{ borderBottom: `2px solid ${color}` }}
+                >
+                  <div className="font-mono text-sm font-semibold text-[#e8ece6]">{count}</div>
+                  <div className="text-[10px] text-[#85948b]">{label}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between text-xs text-[#a8b5ac]">
+              <div className="flex items-center gap-1.5" title={`${triesLeft} tries left`}>
+                {Array.from({ length: MAX_STRIKES }).map((_, idx) => (
+                  <span
+                    key={idx}
+                    className={`h-2.5 w-2.5 rounded-full transition ${
+                      idx < triesLeft ? 'bg-[#7fb069]' : 'bg-[#2a3730]'
+                    }`}
+                  />
+                ))}
+                <span className="ml-1 font-mono">{triesLeft} tries</span>
+              </div>
+              <span className="font-mono text-[#85948b]">{activePool.length} due</span>
             </div>
 
             {!solved && thinkLockLeft > 0 && (
-              <div className="flex items-center justify-between gap-2 rounded-sm border border-[#c8a15a]/35 bg-[#c8a15a]/12 px-3.5 py-2.5 text-xs text-[#ebd5a7]">
-                <span className="flex items-center gap-1.5">
-                  <Lock className="h-3.5 w-3.5 text-[#dfbe7a]" />
-                  Think Lock ({thinkLockLeft}s) · Calculate before moving
+              <div className="flex items-center justify-between rounded-xl bg-[#d4b483]/15 px-3.5 py-2 text-xs text-[#d4b483]">
+                <span className="flex items-center gap-1.5 font-medium">
+                  <Lock className="h-3.5 w-3.5" />
+                  Think Lock
                 </span>
-                <span className="font-mono font-semibold text-[#dfbe7a]">{thinkLockLeft}s</span>
+                <span className="font-mono font-semibold">{thinkLockLeft}s</span>
               </div>
             )}
 
             {feedback && (
               <div
-                className={`rounded-sm border px-3.5 py-2.5 text-xs ${
+                className={`rounded-xl px-3.5 py-2.5 text-xs font-medium ${
                   feedback.type === 'error'
-                    ? 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]'
+                    ? 'bg-[#d96b52]/18 text-[#f08c75]'
                     : feedback.type === 'success'
-                      ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
-                      : 'border-[#c8a15a]/30 bg-[#c8a15a]/10 text-[#ebd5a7]'
+                      ? 'bg-[#7fb069]/18 text-[#9ad082]'
+                      : 'bg-[#d4b483]/15 text-[#d4b483]'
                 }`}
               >
                 {feedback.text}
@@ -715,47 +748,44 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
             )}
 
             {checkingEngine && (
-              <div className="flex items-center gap-2 text-xs text-[#dfbe7a]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#c8a15a] animate-ping" />
-                Checking move...
+              <div className="flex items-center gap-2 text-xs text-[#d4b483]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#d4b483] animate-ping" />
+                Checking...
               </div>
             )}
 
             {solved && (
               <div className="space-y-3">
                 {branchPlan.hasDeviation && (
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] p-0.5 text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          sfx.play('toggle');
-                          setReplayBranch('yours');
-                        }}
-                        className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
-                          replayBranch === 'yours'
-                            ? 'bg-[#2a2018] text-[#dfbe7a]'
-                            : 'text-[#8a7a67] hover:text-[#dfd2bc]'
-                        }`}
-                      >
-                        Your line
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          sfx.play('toggle');
-                          setReplayBranch('best');
-                        }}
-                        className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
-                          replayBranch === 'best'
-                            ? 'bg-[#2a2018] text-[#dfbe7a]'
-                            : 'text-[#8a7a67] hover:text-[#dfd2bc]'
-                        }`}
-                      >
-                        Engine best
-                      </button>
-                    </div>
-                    <span className="text-[10px] text-[#756756]">Alternate line played</span>
+                  <div className="inline-flex rounded-full bg-[#111614] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.play('toggle');
+                        setReplayBranch('yours');
+                      }}
+                      className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
+                        replayBranch === 'yours'
+                          ? 'bg-[#2a3730] text-[#e8ece6]'
+                          : 'text-[#85948b] hover:text-[#e8ece6]'
+                      }`}
+                    >
+                      Your line
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.play('toggle');
+                        setReplayBranch('best');
+                      }}
+                      className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
+                        replayBranch === 'best'
+                          ? 'bg-[#2a3730] text-[#e8ece6]'
+                          : 'text-[#85948b] hover:text-[#e8ece6]'
+                      }`}
+                    >
+                      Best
+                    </button>
                   </div>
                 )}
 
@@ -778,14 +808,14 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
                       {drill.motifs.slice(0, 3).map((m) => (
                         <span
                           key={m}
-                          className="rounded-xs border border-[#c8a15a]/20 bg-[#140f0b] px-2 py-0.5 text-[#b7a690]"
+                          className="rounded-full bg-[#212c26] px-2.5 py-0.5 text-[#c5d1c9]"
                         >
                           {formatMotifLabel(m)}
                         </span>
                       ))}
                     </div>
                     {nextDueText && (
-                      <span className="font-mono text-[#8a7a67]">Due {nextDueText}</span>
+                      <span className="font-mono text-[#85948b]">Due {nextDueText}</span>
                     )}
                   </div>
                 )}
@@ -793,7 +823,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
             )}
 
             {!solved && (
-              <div className="flex items-center justify-between pt-2">
+              <div className="flex items-center justify-between pt-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -806,19 +836,19 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
                       text: nextH === 1 ? causal.hint1 : causal.hint2,
                     });
                   }}
-                  title="Get a clue"
-                  className="flex h-9 w-9 items-center justify-center rounded-sm border border-[#c8a15a]/25 bg-[#140f0b]/70 text-[#dfbe7a] transition hover:border-[#c8a15a]/60 cursor-pointer"
+                  className="flex h-9 items-center gap-1.5 rounded-full bg-[#212c26] px-4 text-xs font-medium text-[#e8ece6] transition hover:bg-[#2a3730] cursor-pointer"
                 >
-                  <Lightbulb className="h-4 w-4" />
+                  <Lightbulb className="h-3.5 w-3.5 text-[#d4b483]" />
+                  Hint
                 </button>
 
                 <HoldButton
-                  label="Hold for answer"
+                  label="Hold to reveal"
                   onConfirm={async () => {
                     setWrongCount(MAX_STRIKES);
                     setFeedback({
                       type: 'info',
-                      text: 'Answer shown — step through the moves live on the board.',
+                      text: 'Answer shown',
                     });
                     await finishCard(2, true, 'reveal');
                   }}

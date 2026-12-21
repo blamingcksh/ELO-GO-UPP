@@ -93,22 +93,16 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
   };
 
   return (
-    <div className="space-y-5">
-      {/* Mode Switch */}
+    <div className="space-y-4">
+      {/* Clean Kyoto Drill Switch */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex flex-wrap rounded-sm border border-[#c8a15a]/20 bg-[#16110d] p-0.5">
+        <div className="inline-flex flex-wrap rounded-full bg-[#18201c] p-1">
           {(
             [
-              { id: 'viz', label: `Look Ahead · ${profile.calibration.vizPlyDepth}` },
-              { id: 'radar', label: `Spot Loose · ${profile.calibration.radarSeconds}s` },
-              { id: 'bait', label: `Trap or Real · ${profile.calibration.baitSeconds}s` },
-              {
-                id: 'convert',
-                label:
-                  sparringPositions.length > 0
-                    ? `Convert · ${sparringPositions.length}`
-                    : 'Convert',
-              },
+              { id: 'viz', label: 'Look Ahead' },
+              { id: 'radar', label: 'Spot Loose' },
+              { id: 'bait', label: 'Trap / Real' },
+              { id: 'convert', label: 'Convert' },
               { id: 'stoplight', label: 'Stoplight' },
             ] as const
           ).map((tab) => (
@@ -119,10 +113,10 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
                 if (mode !== tab.id) sfx.play('toggle');
                 setMode(tab.id);
               }}
-              className={`rounded-xs px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+              className={`rounded-full px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
                 mode === tab.id
-                  ? 'bg-[#2a2018] text-[#f4ead8]'
-                  : 'text-[#8c7b67] hover:text-[#dfd2bc]'
+                  ? 'bg-[#7fb069] font-semibold text-[#111614]'
+                  : 'text-[#c5d1c9] hover:text-[#e8ece6]'
               }`}
             >
               {tab.label}
@@ -130,30 +124,22 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {hasUserContent && (
             <div
               role="group"
               aria-label="Gym board source"
-              className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#16110d] p-0.5 text-[11px]"
+              className="inline-flex rounded-full bg-[#18201c] p-1 text-[11px]"
             >
               {(
                 [
-                  {
-                    id: 'mix',
-                    label: 'Mix',
-                    title: 'Blend your uploaded games (~1 in 3) with the 1,552-puzzle library',
-                  },
+                  { id: 'mix', label: 'Mix', title: 'Blend your games with puzzle library' },
                   {
                     id: 'my_games',
-                    label: 'My Games',
-                    title: `Only positions from your uploaded games (${userPool.length + userBaits.length} ready)`,
+                    label: 'Mine',
+                    title: `Only your games (${userPool.length + userBaits.length})`,
                   },
-                  {
-                    id: 'library',
-                    label: 'Library',
-                    title: 'Built-in 1,552-puzzle library only',
-                  },
+                  { id: 'library', label: 'Library', title: 'Built-in puzzle library only' },
                 ] as const
               ).map((opt) => (
                 <button
@@ -164,10 +150,10 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
                     if (effectiveSource !== opt.id) sfx.play('toggle');
                     setPoolSource(opt.id);
                   }}
-                  className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
+                  className={`rounded-full px-2.5 py-1 font-medium transition cursor-pointer ${
                     effectiveSource === opt.id
-                      ? 'bg-[#2a2018] text-[#dfbe7a]'
-                      : 'text-[#8c7b67] hover:text-[#dfd2bc]'
+                      ? 'bg-[#2a3730] text-[#e8ece6]'
+                      : 'text-[#a8b5ac] hover:text-[#e8ece6]'
                   }`}
                 >
                   {opt.label}
@@ -178,25 +164,25 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
 
           {mode === 'viz' && (
             <>
-              <div className="inline-flex items-center rounded-sm border border-[#c8a15a]/20 bg-[#1b1511] text-xs">
+              <div className="inline-flex items-center rounded-full bg-[#18201c] p-0.5 text-xs">
                 <button
                   type="button"
                   disabled={profile.calibration.vizPlyDepth <= 3}
                   onClick={() => stepDepth(-1)}
-                  aria-label="Decrease steps"
-                  className="px-2 py-1 font-mono text-[#b7a690] hover:text-[#dfbe7a] disabled:opacity-35 cursor-pointer"
+                  aria-label="Decrease ply"
+                  className="flex h-7 w-7 items-center justify-center rounded-full font-mono text-[#c5d1c9] hover:bg-[#2a3730] hover:text-[#e8ece6] disabled:opacity-35 cursor-pointer"
                 >
-                  -
+                  −
                 </button>
-                <span className="px-1.5 font-mono text-[11px] text-[#dfbe7a]">
-                  {profile.calibration.vizPlyDepth} steps
+                <span className="px-2 font-mono text-[11px] font-semibold text-[#d4b483]">
+                  {profile.calibration.vizPlyDepth} ply
                 </span>
                 <button
                   type="button"
                   disabled={profile.calibration.vizPlyDepth >= 8}
                   onClick={() => stepDepth(1)}
-                  aria-label="Increase steps"
-                  className="px-2 py-1 font-mono text-[#b7a690] hover:text-[#dfbe7a] disabled:opacity-35 cursor-pointer"
+                  aria-label="Increase ply"
+                  className="flex h-7 w-7 items-center justify-center rounded-full font-mono text-[#c5d1c9] hover:bg-[#2a3730] hover:text-[#e8ece6] disabled:opacity-35 cursor-pointer"
                 >
                   +
                 </button>
@@ -205,15 +191,16 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
               <button
                 type="button"
                 onClick={cycleFog}
-                title="Tap to cycle veil"
-                className="flex items-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#1b1511] px-3 py-1.5 text-xs font-medium text-[#dfbe7a] transition hover:border-[#c8a15a]/55 cursor-pointer"
+                title="Cycle board veil"
+                className="flex h-8 items-center gap-1.5 rounded-full bg-[#18201c] px-3 text-xs font-medium text-[#c5d1c9] transition hover:bg-[#2a3730] hover:text-[#e8ece6] cursor-pointer"
               >
                 {profile.calibration.vizFogMode === 'blind' ? (
-                  <EyeOff className="h-3.5 w-3.5" />
+                  <EyeOff className="h-3.5 w-3.5 text-[#d4b483]" />
                 ) : (
-                  <Eye className="h-3.5 w-3.5" />
+                  <Eye className="h-3.5 w-3.5 text-[#7fb069]" />
                 )}
                 <span>
+                  Veil:{' '}
                   {profile.calibration.vizFogMode === 'ghost'
                     ? 'Blur'
                     : profile.calibration.vizFogMode === 'blind'

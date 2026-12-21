@@ -83,32 +83,32 @@ const FAILURE_MODE_LABELS: Array<{ key: FailureMode; label: string }> = [
 const LENS_PILL: Record<AutopsyLens, { label: string; tone: string; isOppMistake: boolean }> = {
   ROLE_REVERSAL: {
     label: 'Punish Yourself',
-    tone: 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]',
+    tone: 'bg-[#d96b52]/20 text-[#f08c75]',
     isOppMistake: false,
   },
   MISSED_PUNISHMENT: {
     label: 'Missed Win',
-    tone: 'border-[#c8a15a]/45 bg-[#c8a15a]/15 text-[#dfbe7a]',
+    tone: 'bg-[#d4b483]/20 text-[#d4b483]',
     isOppMistake: true,
   },
   STEELMAN_DUEL: {
     label: 'Tough Reply',
-    tone: 'border-[#9a7861]/45 bg-[#9a7861]/15 text-[#e0c8b4]',
+    tone: 'bg-[#d4b483]/18 text-[#e0c8a0]',
     isOppMistake: true,
   },
   INITIATIVE_DROP: {
     label: 'Keep Attacking',
-    tone: 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]',
+    tone: 'bg-[#7fb069]/20 text-[#9ad082]',
     isOppMistake: false,
   },
   QUIET_IMPROVEMENT: {
     label: 'Quiet Position',
-    tone: 'border-[#5c9470]/45 bg-[#5c9470]/15 text-[#88c29d]',
+    tone: 'bg-[#7fb069]/18 text-[#9ad082]',
     isOppMistake: false,
   },
   TIME_BLEED: {
     label: 'Time Bleed',
-    tone: 'border-[#c8a15a]/45 bg-[#c8a15a]/15 text-[#dfbe7a]',
+    tone: 'bg-[#d4b483]/18 text-[#d4b483]',
     isOppMistake: false,
   },
 };
@@ -550,12 +550,12 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   if (!current) {
     return (
       <div className="flex h-[65vh] flex-col items-center justify-center gap-4 text-center">
-        <Crosshair className="h-8 w-8 text-[#756756]" />
-        <div className="font-serif text-lg italic text-[#9e8f7b]">No moments to review</div>
+        <Crosshair className="h-8 w-8 text-[#85948b]" />
+        <div className="text-base font-medium text-[#a8b5ac]">No moments to review</div>
         <button
           type="button"
           onClick={onGoToCommandDeck}
-          className="rounded-sm bg-[#c8a15a] px-4 py-2 text-xs font-semibold text-[#140f0b] hover:bg-[#d9b672] cursor-pointer"
+          className="rounded-full bg-[#7fb069] px-5 py-2 text-xs font-semibold text-[#111614] hover:brightness-105 cursor-pointer"
         >
           Sync games
         </button>
@@ -872,49 +872,51 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       ? 'Engine best — tap or use arrows'
       : 'Engine best — replay live';
 
+  const ringRadius = 24;
+  const ringCirc = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCirc * (1 - timerPct / 100);
+  const ringColor = secondsLeft <= 8 ? '#d96b52' : '#7fb069';
+
   return (
     <div className="space-y-4">
-      {/* Salon Top Strip */}
+      {/* Compact Queue & Filter Strip */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {hideLensContext ? (
-            <span className="rounded-sm border border-[#c8a15a]/25 bg-[#1b1511] px-2.5 py-0.5 text-xs font-medium tracking-wide text-[#b7a690]">
+            <span className="rounded-full bg-[#212c26] px-3 py-1 text-xs font-medium text-[#c5d1c9]">
               Unlabeled
             </span>
           ) : (
-            <span className={`rounded-sm border px-2.5 py-0.5 text-xs font-medium tracking-wide ${lensPill.tone}`}>
+            <span className={`rounded-full px-3 py-1 text-xs font-semibold ${lensPill.tone}`}>
               {lensPill.label}
             </span>
           )}
-          <span className="font-mono text-xs text-[#8a7a67]">Move {current.moveNumber}</span>
+          <span className="font-mono text-xs text-[#85948b]">M{current.moveNumber}</span>
           {currentGame && (
-            <span className="hidden sm:inline truncate max-w-[230px] text-xs text-[#756756]">
-              · {currentGame.white} vs {currentGame.black}
-              {currentGame.timeControl && currentGame.timeControl !== 'unknown'
-                ? ` (${currentGame.timeControl})`
-                : ''}
+            <span className="hidden max-w-[230px] truncate text-xs text-[#85948b] sm:inline">
+              {currentGame.white && currentGame.white !== '?' ? currentGame.white : 'White'} vs{' '}
+              {currentGame.black && currentGame.black !== '?' ? currentGame.black : 'Black'}
             </span>
           )}
           {solvedState && current.timePressureTag === 'IMPULSE' && (
-            <span className="rounded-sm border border-[#c8a15a]/40 bg-[#c8a15a]/12 px-2 py-0.5 font-mono text-[10px] font-medium text-[#dfbe7a]">
-              Impulse · {current.thinkSeconds ?? 0}s
+            <span className="rounded-full bg-[#d4b483]/18 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#d4b483]">
+              Impulse {current.thinkSeconds ?? 0}s
             </span>
           )}
           {solvedState && current.timePressureTag === 'TIME_TROUBLE' && (
-            <span className="rounded-sm border border-[#a6342f]/40 bg-[#a6342f]/15 px-2 py-0.5 font-mono text-[10px] font-medium text-[#e58982]">
-              Time trouble · {Math.round(current.clockRemainingSec ?? 0)}s left
+            <span className="rounded-full bg-[#d96b52]/20 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#f08c75]">
+              Low clock {Math.round(current.clockRemainingSec ?? 0)}s
             </span>
           )}
           {solvedState && current.timePressureTag === 'OVERTHINK' && (
-            <span className="rounded-sm border border-[#c8a15a]/40 bg-[#c8a15a]/15 px-2 py-0.5 font-mono text-[10px] font-medium text-[#dfbe7a]">
-              Overthink · {Math.round(current.thinkSeconds ?? 0)}s
+            <span className="rounded-full bg-[#d4b483]/18 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#d4b483]">
+              Overthink {Math.round(current.thinkSeconds ?? 0)}s
             </span>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Status & Game Filters */}
-          <div className="inline-flex rounded-sm border border-[#c8a15a]/18 bg-[#120e0b] p-0.5 text-[11px]">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex rounded-full bg-[#18201c] p-0.5 text-[11px]">
             <button
               type="button"
               onClick={() => {
@@ -924,13 +926,13 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                   setActiveMomentId(pending[0].id);
                 }
               }}
-              className={`rounded-xs px-2 py-0.5 transition cursor-pointer ${
+              className={`rounded-full px-2.5 py-1 font-medium transition cursor-pointer ${
                 statusFilter === 'pending' && pending.length > 0
-                  ? 'bg-[#2a2018] text-[#dfbe7a]'
-                  : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                  ? 'bg-[#2a3730] text-[#e8ece6]'
+                  : 'text-[#85948b] hover:text-[#e8ece6]'
               }`}
             >
-              Pending ({pending.length})
+              Pending {pending.length}
             </button>
             <button
               type="button"
@@ -938,13 +940,13 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                 sfx.play('toggle');
                 setStatusFilter('all');
               }}
-              className={`rounded-xs px-2 py-0.5 transition cursor-pointer ${
+              className={`rounded-full px-2.5 py-1 font-medium transition cursor-pointer ${
                 statusFilter === 'all' || pending.length === 0
-                  ? 'bg-[#2a2018] text-[#dfbe7a]'
-                  : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                  ? 'bg-[#2a3730] text-[#e8ece6]'
+                  : 'text-[#85948b] hover:text-[#e8ece6]'
               }`}
             >
-              All ({gameScopedMoments.length})
+              All {gameScopedMoments.length}
             </button>
           </div>
 
@@ -956,20 +958,19 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                 sfx.play('toggle');
                 onChangeGameFilter(e.target.value || null);
               }}
-              className="max-w-[160px] rounded-sm border border-[#c8a15a]/18 bg-[#16110d] px-2 py-0.5 text-[11px] text-[#d4c4ac] focus:border-[#c8a15a] focus:outline-none cursor-pointer"
+              className="h-7 max-w-[155px] rounded-full bg-[#18201c] px-2.5 text-[11px] text-[#c5d1c9] focus:outline-none cursor-pointer"
             >
-              <option value="">All games ({moments.length})</option>
+              <option value="" className="bg-[#18201c]">All games</option>
               {games.map((g) => (
-                <option key={g.id} value={g.id}>
+                <option key={g.id} value={g.id} className="bg-[#18201c]">
                   {g.white} vs {g.black}
                 </option>
               ))}
             </select>
           )}
 
-          {/* Queue Navigator */}
           {visibleMoments.length > 1 && (
-            <div className="inline-flex items-center gap-1 rounded-sm border border-[#c8a15a]/18 bg-[#16110d] px-1 py-0.5">
+            <div className="inline-flex h-7 items-center gap-0.5 rounded-full bg-[#18201c] px-1">
               <button
                 type="button"
                 aria-label="Previous moment"
@@ -978,7 +979,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                   const prevIdx = (currentIdx - 1 + visibleMoments.length) % visibleMoments.length;
                   setActiveMomentId(visibleMoments[prevIdx].id);
                 }}
-                className="rounded-xs p-0.5 text-[#8a7a67] hover:text-[#f4ead8] cursor-pointer"
+                className="flex h-6 w-6 items-center justify-center rounded-full text-[#a8b5ac] hover:bg-[#2a3730] hover:text-[#e8ece6] cursor-pointer"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </button>
@@ -989,11 +990,11 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                   sfx.play('toggle');
                   setActiveMomentId(e.target.value);
                 }}
-                className="bg-transparent font-mono text-[11px] text-[#d4c4ac] focus:outline-none cursor-pointer"
+                className="bg-transparent font-mono text-[11px] text-[#e8ece6] focus:outline-none cursor-pointer"
               >
                 {visibleMoments.map((m, idx) => (
-                  <option key={m.id} value={m.id} className="bg-[#16110d] text-[#eae0ce]">
-                    {m.solved ? '✓' : '•'} #{idx + 1} · M{m.moveNumber}
+                  <option key={m.id} value={m.id} className="bg-[#18201c] text-[#e8ece6]">
+                    {m.solved ? '✓' : '•'} #{idx + 1} M{m.moveNumber}
                   </option>
                 ))}
               </select>
@@ -1005,107 +1006,17 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                   const nextIdx = (currentIdx + 1) % visibleMoments.length;
                   setActiveMomentId(visibleMoments[nextIdx].id);
                 }}
-                className="rounded-xs p-0.5 text-[#8a7a67] hover:text-[#f4ead8] cursor-pointer"
+                className="flex h-6 w-6 items-center justify-center rounded-full text-[#a8b5ac] hover:bg-[#2a3730] hover:text-[#e8ece6] cursor-pointer"
               >
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
-
-          <button
-            type="button"
-            onClick={toggleBlindLens}
-            title={
-              blindLensMode
-                ? 'Blind mode: hides tactic labels until after you move'
-                : 'Guided mode: shows tactic labels upfront'
-            }
-            className={`flex items-center gap-1 rounded-sm border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
-              blindLensMode
-                ? 'border-[#c8a15a]/40 bg-[#c8a15a]/15 text-[#dfbe7a]'
-                : 'border-[#c8a15a]/18 bg-[#1b1511] text-[#8a7a67] hover:text-[#dfd2bc]'
-            }`}
-          >
-            {blindLensMode ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-            {blindLensMode ? 'Blind' : 'Guided'}
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleThinkLock}
-            title="Pause board for 5s before moving to stop impulse blunders"
-            className={`flex items-center gap-1 rounded-sm border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
-              thinkLockSetting > 0
-                ? 'border-[#c8a15a]/40 bg-[#c8a15a]/15 text-[#dfbe7a]'
-                : 'border-[#c8a15a]/18 bg-[#1b1511] text-[#8a7a67] hover:text-[#dfd2bc]'
-            }`}
-          >
-            {thinkLockSetting > 0 ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-            {thinkLockSetting > 0 ? `Lock ${thinkLockSetting}s` : 'No Lock'}
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleCommitMode}
-            title="Mark 2 candidate squares (or Forced) before moving"
-            className={`flex items-center gap-1 rounded-sm border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
-              commitMode
-                ? 'border-[#c8a15a]/40 bg-[#c8a15a]/15 text-[#dfbe7a]'
-                : 'border-[#c8a15a]/18 bg-[#1b1511] text-[#8a7a67] hover:text-[#dfd2bc]'
-            }`}
-          >
-            Commit
-          </button>
-
-          {/* 2-Strike Tries Indicator */}
-          <div className="flex items-center gap-1" title={`${triesLeft} tries left`}>
-            {Array.from({ length: MAX_STRIKES }).map((_, idx) => (
-              <span
-                key={idx}
-                className={`h-2 w-2 rounded-full transition ${
-                  idx < triesLeft ? 'bg-[#c8a15a]' : 'bg-[#a6342f]/40'
-                }`}
-              />
-            ))}
-          </div>
-          <span className="font-mono text-xs text-[#8a7a67]">{pending.length} left</span>
-
-          {!solvedState && (
-            <button
-              type="button"
-              onClick={resetCurrent}
-              title="Reset position"
-              aria-label="Reset position"
-              className="flex h-6 w-6 items-center justify-center rounded-sm border border-[#c8a15a]/20 bg-[#1b1511] text-[#9e8f7b] hover:border-[#c8a15a]/50 hover:text-[#f4ead8] cursor-pointer"
-            >
-              <RotateCcw className="h-3 w-3" />
-            </button>
-          )}
-
-          <div
-            className={`select-none rounded-sm border px-3 py-0.5 font-mono text-xs font-semibold ${
-              secondsLeft <= 8
-                ? 'border-[#a6342f]/60 bg-[#a6342f]/20 text-[#e58982]'
-                : 'border-[#c8a15a]/25 bg-[#1b1511] text-[#dfbe7a]'
-            }`}
-          >
-            {secondsLeft}s
-          </div>
         </div>
       </div>
 
-      {/* Hairline brass tension bar */}
-      <div className="h-[2px] w-full overflow-hidden bg-[#261d16]">
-        <div
-          className={`h-full transition-all duration-1000 ${
-            secondsLeft <= 8 ? 'bg-[#a6342f]' : 'bg-[#c8a15a]'
-          }`}
-          style={{ width: `${timerPct}%` }}
-        />
-      </div>
-
       {/* Board-First Arena */}
-      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
+      <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
         <div className="flex flex-col items-center">
           <ChessBoard
             fen={fen}
@@ -1134,55 +1045,162 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           />
         </div>
 
-        {/* Smoked Walnut Scorebook Card */}
+        {/* Calm Kyoto Review Card */}
         <div
           {...cardSwipe.bind}
-          className="salon-card swipe-surface flex flex-col justify-between gap-5 rounded-sm p-5 transition-transform duration-75"
+          className="kyoto-surface swipe-surface flex flex-col justify-between gap-5 p-5 transition-transform duration-75 sm:p-6"
           style={{
             transform: cardSwipe.dragX < 0 ? `translateX(${cardSwipe.dragX * 0.25}px)` : undefined,
           }}
         >
           <div className="space-y-4">
-            <div className="flex items-baseline justify-between gap-3 border-b border-[#c8a15a]/12 pb-3">
+            {/* Turn + Arc Timer */}
+            <div className="flex items-center justify-between gap-3">
               <div>
-                <div className="font-serif text-xl font-semibold text-[#f4ead8]">
-                  {current.sideToPlay === 'w' ? 'White to move' : 'Black to move'}
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`h-3 w-3 rounded-full ring-1 ring-white/25 ${
+                      current.sideToPlay === 'w' ? 'bg-[#e8ece6]' : 'bg-[#111614]'
+                    }`}
+                  />
+                  <span className="text-[22px] font-semibold tracking-tight text-[#e8ece6]">
+                    {current.sideToPlay === 'w' ? 'White' : 'Black'}
+                  </span>
+                  {!hideLensContext &&
+                    current.lens !== 'QUIET_IMPROVEMENT' &&
+                    current.lens !== 'TIME_BLEED' && (
+                      <span
+                        title="Win-chance swing"
+                        className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                          lensPill.isOppMistake
+                            ? 'bg-[#d4b483]/18 text-[#d4b483]'
+                            : 'bg-[#d96b52]/20 text-[#f08c75]'
+                        }`}
+                      >
+                        {lensPill.isOppMistake
+                          ? `+${current.winDropPct}%`
+                          : `-${current.winDropPct}%`}
+                      </span>
+                    )}
                 </div>
-                <div className="mt-1 text-xs text-[#9e8f7b]">
-                  {hideLensContext
-                    ? 'Find the best move — strike, defend, or improve.'
-                    : plainSummary(current, notationStyle)}
-                </div>
+                {!hideLensContext && (
+                  <div className="mt-1 text-xs text-[#a8b5ac]">
+                    {plainSummary(current, notationStyle)}
+                  </div>
+                )}
               </div>
-              {!hideLensContext &&
-                current.lens !== 'QUIET_IMPROVEMENT' &&
-                current.lens !== 'TIME_BLEED' && (
-                <span
-                  title="How much this mistake changed the chance to win"
-                  className={`shrink-0 font-mono text-xs font-semibold ${
-                    lensPill.isOppMistake ? 'text-[#dfbe7a]' : 'text-[#e58982]'
-                  }`}
+
+              {/* Circular SVG Countdown Ring */}
+              <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
+                <svg width="56" height="56" style={{ transform: 'rotate(-90deg)' }}>
+                  <circle
+                    cx="28"
+                    cy="28"
+                    r={ringRadius}
+                    fill="none"
+                    stroke="rgba(232,236,230,0.1)"
+                    strokeWidth="4"
+                  />
+                  <circle
+                    cx="28"
+                    cy="28"
+                    r={ringRadius}
+                    fill="none"
+                    stroke={ringColor}
+                    strokeWidth="4"
+                    strokeLinecap="round"
+                    strokeDasharray={ringCirc}
+                    strokeDashoffset={ringOffset}
+                    style={{ transition: 'stroke-dashoffset 0.9s linear' }}
+                  />
+                </svg>
+                <span className="absolute font-mono text-[13px] font-semibold text-[#e8ece6]">
+                  {secondsLeft}
+                </span>
+              </div>
+            </div>
+
+            {/* Compact Mode Toggle Pills */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={toggleBlindLens}
+                title={blindLensMode ? 'Blind: hides tactic labels' : 'Guided: shows tactic labels'}
+                className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition cursor-pointer ${
+                  blindLensMode
+                    ? 'bg-[#7fb069] font-semibold text-[#111614]'
+                    : 'bg-[#212c26] text-[#c5d1c9] hover:bg-[#2a3730]'
+                }`}
+              >
+                {blindLensMode ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                {blindLensMode ? 'Blind' : 'Guided'}
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleThinkLock}
+                title="Pause board for 5s before moving"
+                className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition cursor-pointer ${
+                  thinkLockSetting > 0
+                    ? 'bg-[#7fb069] font-semibold text-[#111614]'
+                    : 'bg-[#212c26] text-[#c5d1c9] hover:bg-[#2a3730]'
+                }`}
+              >
+                {thinkLockSetting > 0 ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+                {thinkLockSetting > 0 ? `${thinkLockSetting}s` : 'Off'}
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleCommitMode}
+                title="Mark 2 candidate squares before moving"
+                className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition cursor-pointer ${
+                  commitMode
+                    ? 'bg-[#7fb069] font-semibold text-[#111614]'
+                    : 'bg-[#212c26] text-[#c5d1c9] hover:bg-[#2a3730]'
+                }`}
+              >
+                Commit
+              </button>
+
+              {!solvedState && (
+                <button
+                  type="button"
+                  onClick={resetCurrent}
+                  title="Reset position"
+                  aria-label="Reset position"
+                  className="ml-auto flex h-8 w-8 items-center justify-center rounded-full bg-[#212c26] text-[#c5d1c9] transition hover:bg-[#2a3730] hover:text-[#e8ece6] cursor-pointer"
                 >
-                  {lensPill.isOppMistake
-                    ? `+${current.winDropPct}% swing`
-                    : `-${current.winDropPct}% win`}
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Tries Row */}
+            <div className="flex items-center justify-between text-xs text-[#a8b5ac]">
+              <div className="flex items-center gap-1.5" title={`${triesLeft} tries left`}>
+                {Array.from({ length: MAX_STRIKES }).map((_, idx) => (
+                  <span
+                    key={idx}
+                    className={`h-2.5 w-2.5 rounded-full transition ${
+                      idx < triesLeft ? 'bg-[#7fb069]' : 'bg-[#2a3730]'
+                    }`}
+                  />
+                ))}
+                <span className="ml-1 font-mono">{triesLeft} tries</span>
+              </div>
+              {thinkLockLeft > 0 && !solvedState && (
+                <span className="flex items-center gap-1 rounded-full bg-[#d4b483]/18 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#d4b483]">
+                  <Lock className="h-3 w-3" />
+                  {thinkLockLeft}s
                 </span>
               )}
             </div>
 
-            {!solvedState && thinkLockLeft > 0 && (
-              <div className="flex items-center justify-between gap-2 rounded-sm border border-[#c8a15a]/35 bg-[#c8a15a]/12 px-3.5 py-2.5 text-xs text-[#ebd5a7]">
-                <span>
-                  Think Lock ({thinkLockLeft}s) · Scan checks, captures &amp; threats before moving
-                </span>
-                <span className="font-mono font-semibold text-[#dfbe7a]">{thinkLockLeft}s</span>
-              </div>
-            )}
-
             {needsCandidateCommit && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#c8a15a]/35 bg-[#c8a15a]/10 px-3.5 py-2.5 text-xs text-[#ebd5a7]">
-                <span>
-                  Commit candidates ({candidateSquares.length}/2) — tap 2 target squares first
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#d4b483]/15 px-3.5 py-2 text-xs text-[#d4b483]">
+                <span className="font-mono font-semibold">
+                  Candidates {candidateSquares.length}/2
                 </span>
                 <button
                   type="button"
@@ -1190,20 +1208,20 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                     sfx.play('toggle');
                     setCandidatesCommitted(true);
                   }}
-                  className="shrink-0 rounded-xs border border-[#c8a15a]/40 bg-[#1b1511] px-2.5 py-1 text-[11px] font-medium text-[#dfbe7a] hover:border-[#c8a15a] cursor-pointer"
+                  className="rounded-full bg-[#212c26] px-3 py-1 text-[11px] font-medium text-[#e8ece6] hover:bg-[#2a3730] cursor-pointer"
                 >
-                  Only 1 forced move
+                  Forced
                 </button>
               </div>
             )}
 
             {!effectiveDiagDone && !solvedState && thinkLockLeft <= 0 && (
-              <div className="flex items-center justify-between gap-3 rounded-sm border border-[#c8a15a]/30 bg-[#c8a15a]/10 px-3.5 py-2.5 text-xs text-[#ebd5a7]">
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-[#d4b483]/15 px-3.5 py-2 text-xs text-[#d4b483]">
                 <span>{diagMessage ?? current.diagnosticPrompt}</span>
                 <button
                   type="button"
                   onClick={() => setDiagnosticDone(true)}
-                  className="shrink-0 font-medium text-[#d4c4ac] hover:text-[#f4ead8] cursor-pointer"
+                  className="shrink-0 font-semibold text-[#e8ece6] hover:text-[#7fb069] cursor-pointer"
                 >
                   Skip
                 </button>
@@ -1212,12 +1230,12 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
 
             {feedback && (
               <div
-                className={`rounded-sm border px-3.5 py-2.5 text-xs ${
+                className={`rounded-xl px-3.5 py-2.5 text-xs font-medium ${
                   feedback.type === 'error'
-                    ? 'border-[#a6342f]/40 bg-[#a6342f]/15 text-[#e58982]'
+                    ? 'bg-[#d96b52]/18 text-[#f08c75]'
                     : feedback.type === 'success'
-                      ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
-                      : 'border-[#c8a15a]/20 bg-[#140f0b]/60 text-[#d4c4ac]'
+                      ? 'bg-[#7fb069]/18 text-[#9ad082]'
+                      : 'bg-[#111614] text-[#c5d1c9]'
                 }`}
               >
                 {feedback.text}
@@ -1225,14 +1243,14 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             )}
 
             {checkingEngine && (
-              <div className="flex items-center gap-2 text-xs text-[#dfbe7a]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#c8a15a] animate-ping" />
-                Checking move...
+              <div className="flex items-center gap-2 text-xs text-[#d4b483]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#d4b483] animate-ping" />
+                Checking...
               </div>
             )}
 
             {!solvedState && (
-              <div className="flex items-center justify-between pt-2">
+              <div className="flex items-center justify-between gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -1245,19 +1263,20 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                     });
                   }}
                   title="Get a clue"
-                  className="flex h-9 w-9 items-center justify-center rounded-sm border border-[#c8a15a]/25 bg-[#140f0b]/70 text-[#dfbe7a] transition hover:border-[#c8a15a]/60 cursor-pointer"
+                  className="flex h-10 items-center gap-1.5 rounded-full bg-[#212c26] px-4 text-xs font-medium text-[#e8ece6] transition hover:bg-[#2a3730] cursor-pointer"
                 >
-                  <Lightbulb className="h-4 w-4" />
+                  <Lightbulb className="h-3.5 w-3.5 text-[#d4b483]" />
+                  Hint
                 </button>
 
                 <HoldButton
-                  label="Hold for answer"
+                  label="Hold to reveal"
                   onConfirm={async () => {
                     setWrongAttempts((w) => w + 1);
                     setHintsUsed(2);
                     setFeedback({
                       type: 'info',
-                      text: 'Answer shown — step through the moves live on the board.',
+                      text: 'Answer shown',
                     });
                     await finalizeSolve(true, 'reveal');
                   }}
@@ -1266,24 +1285,24 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             )}
 
             {solvedState && (
-              <div className="space-y-4">
+              <div className="space-y-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   {showPlayedVsBest ? (
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="whitespace-nowrap rounded-xs border border-[#a6342f]/40 bg-[#a6342f]/15 px-2 py-0.5 font-mono text-[#e58982]">
-                        Played: {playedMoveLabel}
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="whitespace-nowrap rounded-full bg-[#d96b52]/20 px-2.5 py-0.5 font-mono font-semibold text-[#f08c75]">
+                        {playedMoveLabel}
                       </span>
-                      <span className="whitespace-nowrap rounded-xs border border-[#4c8662]/40 bg-[#4c8662]/15 px-2 py-0.5 font-mono text-[#88c29d]">
-                        Best: {bestFirstLabel}
+                      <span className="whitespace-nowrap rounded-full bg-[#7fb069]/20 px-2.5 py-0.5 font-mono font-semibold text-[#9ad082]">
+                        {bestFirstLabel}
                       </span>
                     </div>
                   ) : (
-                    <span className="text-[11px] text-[#8a7a67]">Replay or drill again</span>
+                    <span className="text-[11px] text-[#85948b]">Replay</span>
                   )}
                   <button
                     type="button"
                     onClick={handleRetryMoment}
-                    className="flex items-center gap-1 rounded-sm border border-[#c8a15a]/25 bg-[#140f0b] px-2.5 py-1 text-[11px] font-medium text-[#dfbe7a] transition hover:border-[#c8a15a] cursor-pointer"
+                    className="flex items-center gap-1 rounded-full bg-[#212c26] px-3 py-1 text-[11px] font-medium text-[#e8ece6] transition hover:bg-[#2a3730] cursor-pointer"
                   >
                     <RotateCcw className="h-3 w-3" />
                     Retry
@@ -1291,38 +1310,35 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                 </div>
 
                 {branchPlan.hasDeviation && (
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] p-0.5 text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          sfx.play('toggle');
-                          setReplayBranch('yours');
-                        }}
-                        className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
-                          replayBranch === 'yours'
-                            ? 'bg-[#2a2018] text-[#dfbe7a]'
-                            : 'text-[#8a7a67] hover:text-[#dfd2bc]'
-                        }`}
-                      >
-                        Your line
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          sfx.play('toggle');
-                          setReplayBranch('best');
-                        }}
-                        className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
-                          replayBranch === 'best'
-                            ? 'bg-[#2a2018] text-[#dfbe7a]'
-                            : 'text-[#8a7a67] hover:text-[#dfd2bc]'
-                        }`}
-                      >
-                        Engine best
-                      </button>
-                    </div>
-                    <span className="text-[10px] text-[#756756]">Alternate line played</span>
+                  <div className="inline-flex rounded-full bg-[#111614] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.play('toggle');
+                        setReplayBranch('yours');
+                      }}
+                      className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
+                        replayBranch === 'yours'
+                          ? 'bg-[#2a3730] text-[#e8ece6]'
+                          : 'text-[#85948b] hover:text-[#e8ece6]'
+                      }`}
+                    >
+                      Your line
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.play('toggle');
+                        setReplayBranch('best');
+                      }}
+                      className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
+                        replayBranch === 'best'
+                          ? 'bg-[#2a3730] text-[#e8ece6]'
+                          : 'text-[#85948b] hover:text-[#e8ece6]'
+                      }`}
+                    >
+                      Best
+                    </button>
                   </div>
                 )}
 
@@ -1341,7 +1357,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                 />
 
                 {(current.causalAnalysis?.causalBreakdown ?? []).length > 0 && (
-                  <ul className="salon-inset space-y-1 rounded-sm p-3 text-xs text-[#b7a690]">
+                  <ul className="kyoto-inset space-y-1 p-3 text-xs text-[#c5d1c9]">
                     {(current.causalAnalysis?.causalBreakdown ?? []).map((line, i) => (
                       <li key={i}>{line}</li>
                     ))}
@@ -1349,27 +1365,24 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                 )}
 
                 {maiaRead && (
-                  <div className="rounded-sm border border-[#4c8662]/30 bg-[#140f0b]/60 px-3 py-1.5 text-[11px] text-[#b7a690]">
-                    Human read:{' '}
-                    <span className="font-mono font-semibold text-[#88c29d]">
-                      {maiaRead.pct}%
-                    </span>{' '}
-                    of ~{maiaRead.elo}s play {maiaRead.label} here
+                  <div className="kyoto-inset px-3 py-2 text-[11px] text-[#c5d1c9]">
+                    <span className="font-mono font-semibold text-[#7fb069]">{maiaRead.pct}%</span>{' '}
+                    of ~{maiaRead.elo}s play {maiaRead.label}
                   </div>
                 )}
 
                 <div>
-                  <div className="mb-1.5 text-[11px] text-[#8a7a67]">Why did you miss it?</div>
+                  <div className="mb-1.5 text-[11px] font-medium text-[#85948b]">Why?</div>
                   <div className="flex flex-wrap gap-1.5">
                     {FAILURE_MODE_LABELS.map((item) => (
                       <button
                         key={item.key}
                         type="button"
                         onClick={() => handleTagFailureMode(item.key)}
-                        className={`rounded-sm border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                        className={`rounded-full px-3 py-1 text-[11px] font-medium transition cursor-pointer ${
                           selectedFailureMode === item.key
-                            ? 'border-[#a6342f]/60 bg-[#a6342f]/25 text-[#f0a59f]'
-                            : 'border-[#c8a15a]/15 bg-[#140f0b]/60 text-[#9e8f7b] hover:text-[#f4ead8]'
+                            ? 'bg-[#d96b52] font-semibold text-[#111614]'
+                            : 'bg-[#212c26] text-[#c5d1c9] hover:bg-[#2a3730] hover:text-[#e8ece6]'
                         }`}
                       >
                         {item.label}
@@ -1379,23 +1392,23 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                 </div>
 
                 {(pending.length === 0 || justFinishedQueue) && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#4c8662]/40 bg-[#4c8662]/12 px-3.5 py-2.5 text-xs">
-                    <span className="flex items-center gap-1.5 font-medium text-[#88c29d]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#7fb069]/18 px-3.5 py-2.5 text-xs">
+                    <span className="flex items-center gap-1.5 font-semibold text-[#9ad082]">
                       <CheckCircle2 className="h-4 w-4" />
-                      Review queue cleared!
+                      Queue cleared
                     </span>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={onGoToRepeat}
-                        className="rounded-xs bg-[#c8a15a] px-2.5 py-1 text-[11px] font-semibold text-[#140f0b] hover:bg-[#d9b672] cursor-pointer"
+                        className="rounded-full bg-[#7fb069] px-3 py-1 text-[11px] font-semibold text-[#111614] hover:brightness-105 cursor-pointer"
                       >
-                        Open Repeat
+                        Repeat
                       </button>
                       <button
                         type="button"
                         onClick={onGoToCommandDeck}
-                        className="rounded-xs border border-[#c8a15a]/25 bg-[#140f0b] px-2.5 py-1 text-[11px] text-[#d4c4ac] hover:text-[#f4ead8] cursor-pointer"
+                        className="rounded-full bg-[#212c26] px-3 py-1 text-[11px] font-medium text-[#e8ece6] hover:bg-[#2a3730] cursor-pointer"
                       >
                         Home
                       </button>

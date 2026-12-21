@@ -272,59 +272,57 @@ export const StoplightDrill: React.FC<StoplightDrillProps> = ({
   if (boards.length === 0) {
     return (
       <div className="flex h-64 items-center justify-center">
-        <div className="h-2 w-2 rounded-full bg-[#c8a15a] animate-ping" />
+        <div className="h-2.5 w-2.5 rounded-full bg-[#7fb069] animate-ping" />
       </div>
     );
   }
 
   if (done) {
     return (
-      <div className="salon-card space-y-5 rounded-sm p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#c8a15a]/15 pb-3">
+      <div className="kyoto-surface space-y-5 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="font-serif text-2xl font-semibold text-[#f4ead8]">
-              Stoplight Scorecard
-            </h3>
-            <p className="mt-1 text-xs text-[#b7a690]">{scorecard.summary}</p>
+            <h3 className="text-xl font-semibold text-[#e8ece6]">Stoplight Scorecard</h3>
+            <p className="mt-0.5 text-xs text-[#a8b5ac]">{scorecard.summary}</p>
           </div>
           <button
             type="button"
             onClick={startNewGauntlet}
-            className="flex items-center gap-1.5 rounded-sm bg-[#c8a15a] px-4 py-2 text-xs font-semibold text-[#140f0b] transition hover:bg-[#d9b672] cursor-pointer"
+            className="flex items-center gap-1.5 rounded-full bg-[#7fb069] px-4 py-2 text-xs font-semibold text-[#111614] transition hover:brightness-105 cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            New Gauntlet
+            New Run
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-          <div className="salon-inset rounded-sm p-3">
-            <div className="text-[10px] text-[#8a7a67]">Accuracy</div>
-            <div className="mt-0.5 font-mono text-xl font-semibold text-[#f4ead8]">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+          <div className="kyoto-inset p-3">
+            <div className="text-[10px] text-[#85948b]">Accuracy</div>
+            <div className="mt-0.5 font-mono text-xl font-semibold text-[#e8ece6]">
               {scorecard.accuracyPct}%
             </div>
           </div>
-          <div className="salon-inset rounded-sm p-3">
-            <div className="text-[10px] text-[#8a7a67]">Clock IQ</div>
-            <div className="mt-0.5 font-mono text-xl font-semibold text-[#dfbe7a]">
+          <div className="kyoto-inset p-3">
+            <div className="text-[10px] text-[#85948b]">Clock IQ</div>
+            <div className="mt-0.5 font-mono text-xl font-semibold text-[#d4b483]">
               {scorecard.clockIq}
             </div>
           </div>
-          <div className="salon-inset rounded-sm p-3">
-            <div className="text-[10px] text-[#88c29d]">Avg Green</div>
-            <div className="mt-0.5 font-mono text-lg font-semibold text-[#88c29d]">
+          <div className="kyoto-inset p-3">
+            <div className="text-[10px] text-[#9ad082]">Routine</div>
+            <div className="mt-0.5 font-mono text-lg font-semibold text-[#7fb069]">
               {scorecard.avgGreenSec}s
             </div>
           </div>
-          <div className="salon-inset rounded-sm p-3">
-            <div className="text-[10px] text-[#dfbe7a]">Avg Yellow</div>
-            <div className="mt-0.5 font-mono text-lg font-semibold text-[#dfbe7a]">
+          <div className="kyoto-inset p-3">
+            <div className="text-[10px] text-[#d4b483]">Quiet</div>
+            <div className="mt-0.5 font-mono text-lg font-semibold text-[#d4b483]">
               {scorecard.avgYellowSec}s
             </div>
           </div>
-          <div className="salon-inset rounded-sm p-3">
-            <div className="text-[10px] text-[#e58982]">Avg Red</div>
-            <div className="mt-0.5 font-mono text-lg font-semibold text-[#e58982]">
+          <div className="kyoto-inset p-3">
+            <div className="text-[10px] text-[#f08c75]">Critical</div>
+            <div className="mt-0.5 font-mono text-lg font-semibold text-[#d96b52]">
               {scorecard.avgRedSec}s
             </div>
           </div>
@@ -334,18 +332,26 @@ export const StoplightDrill: React.FC<StoplightDrillProps> = ({
           {results.map((r, i) => (
             <div
               key={`${r.boardId}-${i}`}
-              className="flex items-center justify-between gap-2 rounded-xs border border-[#c8a15a]/12 bg-[#140f0b]/60 px-3 py-2 text-xs"
+              className="kyoto-inset flex items-center justify-between gap-2 px-3.5 py-2 text-xs"
             >
               <div className="flex min-w-0 items-center gap-2.5">
-                <span className="font-mono text-[#756756]">#{i + 1}</span>
-                <span className={`shrink-0 rounded-xs border px-2 py-0.5 text-[10px] font-medium ${ZONE_META[r.zone].badge}`}>
+                <span className="font-mono text-[#85948b]">#{i + 1}</span>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    r.zone === 'GREEN'
+                      ? 'bg-[#7fb069]/18 text-[#9ad082]'
+                      : r.zone === 'YELLOW'
+                        ? 'bg-[#d4b483]/18 text-[#d4b483]'
+                        : 'bg-[#d96b52]/18 text-[#f08c75]'
+                  }`}
+                >
                   {ZONE_META[r.zone].label}
                 </span>
-                <span className="truncate text-[#d4c4ac]">{r.title}</span>
+                <span className="truncate text-[#e8ece6]">{r.title}</span>
               </div>
               <div className="flex shrink-0 items-center gap-3 font-mono text-[11px]">
-                <span className="text-[#9e8f7b]">{r.thinkSec.toFixed(1)}s</span>
-                <span className={r.solved ? 'text-[#88c29d]' : 'text-[#e58982]'}>
+                <span className="text-[#a8b5ac]">{r.thinkSec.toFixed(1)}s</span>
+                <span className={r.solved ? 'font-semibold text-[#7fb069]' : 'font-semibold text-[#d96b52]'}>
                   {r.solved ? 'HIT' : 'MISS'}
                 </span>
               </div>
@@ -359,7 +365,7 @@ export const StoplightDrill: React.FC<StoplightDrillProps> = ({
   const lowTime = clockMs < 10_000;
 
   return (
-    <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(320px,540px)_1fr]">
+    <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
       <div className="flex flex-col items-center">
         <ChessBoard
           fen={fen}
@@ -374,25 +380,23 @@ export const StoplightDrill: React.FC<StoplightDrillProps> = ({
         />
       </div>
 
-      <div className="salon-card space-y-4 rounded-sm p-5">
-        <div className="flex items-center justify-between gap-2 border-b border-[#c8a15a]/12 pb-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <Timer className="h-4 w-4 text-[#c8a15a]" />
-              <span className="font-serif text-xl font-semibold text-[#f4ead8]">
-                Board {boardIdx + 1} / {boards.length}
-              </span>
-            </div>
-            <div className="mt-1 text-xs text-[#9e8f7b]">
-              Unlabeled — decide fast if it&apos;s routine, quiet, or critical.
-            </div>
+      <div className="kyoto-surface space-y-4 p-5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Timer className="h-4 w-4 text-[#7fb069]" />
+            <span className="text-lg font-semibold text-[#e8ece6]">
+              {boardIdx + 1} / {boards.length}
+            </span>
+            <span className="rounded-full bg-[#212c26] px-2 py-0.5 font-mono text-[10px] text-[#d4b483]">
+              +3s
+            </span>
           </div>
 
           <span
-            className={`shrink-0 rounded-sm border px-3 py-1 font-mono text-sm font-semibold ${
+            className={`shrink-0 rounded-full px-3 py-1 font-mono text-sm font-semibold ${
               lowTime
-                ? 'border-[#a6342f]/60 bg-[#a6342f]/20 text-[#e58982]'
-                : 'border-[#c8a15a]/30 bg-[#1b1511] text-[#dfbe7a]'
+                ? 'bg-[#d96b52]/20 text-[#f08c75]'
+                : 'bg-[#111614] text-[#d4b483]'
             }`}
           >
             {formatRapidClock(clockMs)}
@@ -403,31 +407,36 @@ export const StoplightDrill: React.FC<StoplightDrillProps> = ({
           {boards.map((b, i) => (
             <span
               key={b.id}
-              className={`h-1.5 flex-1 rounded-xs transition ${
+              className={`h-2 flex-1 rounded-full transition ${
                 i < results.length
                   ? results[i].solved
-                    ? 'bg-[#69a37e]'
-                    : 'bg-[#a6342f]'
+                    ? 'bg-[#7fb069]'
+                    : 'bg-[#d96b52]'
                   : i === boardIdx
-                    ? 'bg-[#c8a15a]'
-                    : 'bg-[#2b2119]'
+                    ? 'bg-[#d4b483]'
+                    : 'bg-[#212c26]'
               }`}
             />
           ))}
         </div>
 
-        <div className="text-xs text-[#8a7a67]">
-          {current.orientation === 'w' ? 'White to move' : 'Black to move'} · +3s on each solve
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#a8b5ac]">
+          <span>{current.orientation === 'w' ? 'White' : 'Black'}</span>
+          <div className="flex items-center gap-2 text-[11px]">
+            <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-[#7fb069]" />Routine</span>
+            <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-[#d4b483]" />Quiet</span>
+            <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-[#d96b52]" />Critical</span>
+          </div>
         </div>
 
         {toast && (
           <div
-            className={`rounded-sm border px-3.5 py-2 text-xs ${
+            className={`rounded-xl px-3.5 py-2 text-xs font-medium ${
               toast.type === 'ok'
-                ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
+                ? 'bg-[#7fb069]/18 text-[#9ad082]'
                 : toast.type === 'err'
-                  ? 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]'
-                  : 'border-[#c8a15a]/30 bg-[#c8a15a]/10 text-[#dfbe7a]'
+                  ? 'bg-[#d96b52]/18 text-[#f08c75]'
+                  : 'bg-[#d4b483]/18 text-[#d4b483]'
             }`}
           >
             {toast.text}
@@ -435,20 +444,20 @@ export const StoplightDrill: React.FC<StoplightDrillProps> = ({
         )}
 
         {checkingEngine && (
-          <div className="flex items-center gap-2 text-xs text-[#dfbe7a]">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#c8a15a] animate-ping" />
-            Checking (clock paused)...
+          <div className="flex items-center gap-2 text-xs text-[#d4b483]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#d4b483] animate-ping" />
+            Checking...
           </div>
         )}
 
-        <div className="pt-2">
+        <div className="pt-1">
           <button
             type="button"
             onClick={startNewGauntlet}
-            className="flex items-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#140f0b] px-3 py-1.5 text-xs font-medium text-[#d4c4ac] transition hover:border-[#c8a15a]/55 hover:text-[#f4ead8] cursor-pointer"
+            className="flex items-center gap-1.5 rounded-full bg-[#212c26] px-4 py-1.5 text-xs font-medium text-[#e8ece6] transition hover:bg-[#2a3730] cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            Restart Gauntlet
+            Restart
           </button>
         </div>
       </div>
