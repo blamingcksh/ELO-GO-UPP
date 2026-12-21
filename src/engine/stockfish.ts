@@ -126,6 +126,37 @@ export function parseInfoLine(raw: string): EngineLine | null {
   return { multipv, depth, scoreCp, mate, wdl, pv, winProbStm };
 }
 
+export interface StockfishStrengthConfig {
+  limitStrength: boolean;
+  uciElo?: number;
+  skillLevel: number;
+}
+
+/**
+ * Maps a target sparring rating onto Stockfish 18's UCI_LimitStrength / UCI_Elo / Skill Level options.
+ * Below 1320 (Stockfish's UCI_Elo floor), disables UCI_LimitStrength and maps linearly to Skill Level 0..6.
+ */
+export function computeStockfishStrengthConfig(targetElo?: number): StockfishStrengthConfig {
+  if (typeof targetElo !== 'number' || !Number.isFinite(targetElo)) {
+    return { limitStrength: false, skillLevel: 20 };
+  }
+  const elo = Math.round(targetElo);
+  if (elo >= 1320) {
+    return {
+      limitStrength: true,
+      uciElo: Math.min(3190, elo),
+      skillLevel: 20,
+    };
+  }
+  const clamped = Math.max(600, elo);
+  const ratio = (clamped - 600) / (1319 - 600);
+  const skillLevel = Math.max(0, Math.min(6, Math.round(ratio * 6)));
+  return {
+    limitStrength: false,
+    skillLevel,
+  };
+}
+
 class StockfishEngine {
   private worker: Worker | null = null;
   private initPromise: Promise<void> | null = null;
@@ -136,6 +167,33 @@ class StockfishEngine {
   private activeReject: ((err: Error) => void) | null = null;
   private activeCleanup: (() => void) | null = null;
   private current960 = false;
+  private limitedStrength = false;
+  private lastUciElo: number | null = null;
+  private lastSkillLevel = 20;
+  private visibilityBound = false;
+
+  constructor() {
+    this.bindVisibilityRecovery();
+  }
+
+  private bindVisibilityRecovery(): void {
+    if (this.visibilityBound || typeof document === 'undefined') return;
+    this.visibilityBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && this.worker && this.state === 'ready') {
+        this.ping().catch(() => undefined);
+      }
+    });
+  }
+
+  private ensureStandardStrength(worker: Worker): void {
+    if (!this.limitedStrength && this.lastSkillLevel === 20 && this.lastUciElo === null) return;
+    worker.postMessage('setoption name UCI_LimitStrength value false');
+    worker.postMessage('setoption name Skill Level value 20');
+    this.limitedStrength = false;
+    this.lastUciElo = null;
+    this.lastSkillLevel = 20;
+  }
 
   getState(): EngineState {
     return this.state;
@@ -247,11 +305,54 @@ class StockfishEngine {
     this.activeReject = null;
     this.activeCleanup = null;
     this.current960 = false;
+    this.limitedStrength = false;
+    this.lastUciElo = null;
+    this.lastSkillLevel = 20;
     if (errorMsg) {
       this.setState('error', errorMsg);
     } else {
       this.setState('idle');
     }
+  }
+
+  async ping(timeoutMs = 2000): Promise<boolean> {
+    if (!this.worker || this.state === 'error' || this.state === 'idle') return false;
+    return this.enqueue(
+      () =>
+        new Promise<boolean>((resolve) => {
+          const worker = this.worker;
+          if (!worker) return resolve(false);
+          let settled = false;
+          const timer = window.setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              this.activeHandler = null;
+              this.resetWorker();
+              this.init().catch(() => undefined);
+              resolve(false);
+            }
+          }, timeoutMs);
+          this.activeHandler = (line) => {
+            if (line === 'readyok' && !settled) {
+              settled = true;
+              window.clearTimeout(timer);
+              this.activeHandler = null;
+              resolve(true);
+            }
+          };
+          try {
+            worker.postMessage('isready');
+          } catch {
+            if (!settled) {
+              settled = true;
+              window.clearTimeout(timer);
+              this.activeHandler = null;
+              this.resetWorker();
+              resolve(false);
+            }
+          }
+        })
+    );
   }
 
   async setChess960(enabled: boolean): Promise<void> {
@@ -266,6 +367,7 @@ class StockfishEngine {
             if (!settled) {
               settled = true;
               this.activeHandler = null;
+              this.resetWorker('Worker timed out switching mode');
               resolve();
             }
           }, 5000);
@@ -377,7 +479,7 @@ class StockfishEngine {
             this.resetWorker(errMsg);
             reject(new Error(errMsg));
           }
-        }, safetyMs + 3000);
+        }, safetyMs + 1800);
 
         this.activeHandler = (raw) => {
           if (raw.startsWith('info ')) {
@@ -414,7 +516,142 @@ class StockfishEngine {
           worker.postMessage('ucinewgame');
           this.current960 = want960;
         }
+        this.ensureStandardStrength(worker);
         worker.postMessage(`setoption name MultiPV value ${multiPv}`);
+        worker.postMessage(`position fen ${fen}`);
+        worker.postMessage(buildGoCommand({ depth, movetime }));
+      });
+    });
+  }
+
+  async getSparringMove(
+    fen: string,
+    opts: { targetElo?: number; movetime?: number; depth?: number; is960?: boolean; signal?: AbortSignal } = {}
+  ): Promise<string> {
+    if (opts.signal?.aborted) {
+      throw new DOMException('Analysis aborted', 'AbortError');
+    }
+    await this.init();
+    const movetime = opts.movetime ?? 250;
+    const depth = opts.depth !== undefined ? Math.min(10, opts.depth) : undefined;
+    const want960 = opts.is960 ?? false;
+    const signal = opts.signal;
+    const strength = computeStockfishStrengthConfig(opts.targetElo);
+
+    return this.enqueue(async () => {
+      if (signal?.aborted) {
+        throw new DOMException('Analysis aborted', 'AbortError');
+      }
+      if (!this.worker || this.state === 'error') {
+        await this.init();
+      }
+      return new Promise<string>((resolve, reject) => {
+        const worker = this.worker;
+        if (!worker) {
+          reject(new Error('Stockfish worker unavailable'));
+          return;
+        }
+        this.setState('analyzing');
+        let settled = false;
+        let aborted = false;
+
+        const cleanup = () => {
+          window.clearTimeout(safetyTimer);
+          window.clearTimeout(hardTimer);
+          if (abortFallbackTimer !== null) window.clearTimeout(abortFallbackTimer);
+          if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+          if (this.activeCleanup === cleanup) this.activeCleanup = null;
+          if (this.activeReject === reject) this.activeReject = null;
+        };
+
+        let abortFallbackTimer: number | null = null;
+        this.activeCleanup = cleanup;
+        this.activeReject = reject;
+
+        const onAbort = () => {
+          if (settled || aborted) return;
+          aborted = true;
+          try {
+            worker.postMessage('stop');
+          } catch {
+            // ignore
+          }
+          abortFallbackTimer = window.setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              cleanup();
+              this.resetWorker();
+              reject(new DOMException('Analysis aborted', 'AbortError'));
+            }
+          }, 600);
+        };
+
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+        const safetyMs = Math.max(movetime, 1000) + 1500;
+        const safetyTimer = window.setTimeout(() => {
+          if (!settled) {
+            try {
+              worker.postMessage('stop');
+            } catch {
+              // ignore
+            }
+          }
+        }, safetyMs);
+
+        const hardTimer = window.setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            cleanup();
+            const errMsg = 'Stockfish sparring worker stopped responding';
+            this.resetWorker(errMsg);
+            reject(new Error(errMsg));
+          }
+        }, safetyMs + 1500);
+
+        this.activeHandler = (raw) => {
+          if (raw.startsWith('bestmove ')) {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            this.activeHandler = null;
+            this.setState('ready');
+            if (aborted || signal?.aborted) {
+              reject(new DOMException('Analysis aborted', 'AbortError'));
+              return;
+            }
+            const parts = raw.trim().split(/\s+/);
+            const bestMove = parts[1] && parts[1] !== '(none)' ? parts[1] : '';
+            resolve(bestMove);
+          }
+        };
+
+        if (want960 !== this.current960) {
+          worker.postMessage(`setoption name UCI_Chess960 value ${want960 ? 'true' : 'false'}`);
+          worker.postMessage('ucinewgame');
+          this.current960 = want960;
+        }
+        if (strength.limitStrength && strength.uciElo !== undefined) {
+          if (!this.limitedStrength || this.lastUciElo !== strength.uciElo || this.lastSkillLevel !== 20) {
+            worker.postMessage('setoption name UCI_LimitStrength value true');
+            worker.postMessage(`setoption name UCI_Elo value ${strength.uciElo}`);
+            worker.postMessage('setoption name Skill Level value 20');
+            this.limitedStrength = true;
+            this.lastUciElo = strength.uciElo;
+            this.lastSkillLevel = 20;
+          }
+        } else if (typeof opts.targetElo === 'number') {
+          if (this.lastUciElo !== null || this.lastSkillLevel !== strength.skillLevel) {
+            worker.postMessage('setoption name UCI_LimitStrength value false');
+            worker.postMessage(`setoption name Skill Level value ${strength.skillLevel}`);
+            this.limitedStrength = strength.skillLevel < 20;
+            this.lastUciElo = null;
+            this.lastSkillLevel = strength.skillLevel;
+          }
+        } else {
+          this.ensureStandardStrength(worker);
+        }
+        worker.postMessage('setoption name MultiPV value 1');
         worker.postMessage(`position fen ${fen}`);
         worker.postMessage(buildGoCommand({ depth, movetime }));
       });

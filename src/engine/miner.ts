@@ -6,9 +6,14 @@ import type {
   GameRecord,
   MiningMode,
   MomentRecord,
+  SparringPositionRecord,
   StructureDepthRecord,
 } from '../types';
-import { computePlyClockMetrics, type PlyClockMetric } from './clockParser';
+import {
+  computeGameClockSummary,
+  computePlyClockMetrics,
+  type PlyClockMetric,
+} from './clockParser';
 import { extractFingerprint } from './isomorphism';
 import {
   analyzeCausalDiff,
@@ -184,6 +189,7 @@ export async function mineGamesDeepAutopsy(
     };
 
     const plyClocks = computePlyClockMetrics(game.pgn);
+    const clockSummary = computeGameClockSummary(game.pgn, game.userColor);
     const clockFieldsForPly = (targetPly: number): Partial<MomentRecord> => {
       const m: PlyClockMetric | undefined = plyClocks[targetPly];
       if (!m) return {};
@@ -194,9 +200,34 @@ export async function mineGamesDeepAutopsy(
       };
     };
 
+    const userOutcome =
+      game.result === '1-0'
+        ? game.userColor === 'w'
+          ? 'win'
+          : 'loss'
+        : game.result === '0-1'
+          ? game.userColor === 'b'
+            ? 'win'
+            : 'loss'
+          : game.result === '1/2-1/2'
+            ? 'draw'
+            : 'unknown';
+
     const gameMoments: MomentRecord[] = [];
     const missedPunishmentPlies = new Set<number>();
     let quietCandidate: { moment: MomentRecord; balanceScore: number } | null = null;
+    const phaseBlunders = { opening: 0, middlegame: 0, endgame: 0 };
+    let blunderCount = 0;
+    let cascadeBlunders = 0;
+    let lastBlunderPly = -999;
+    let peakWinProb = 0;
+    let peakWinPly = -1;
+    let peakWinFen = '';
+    let minWinProb = 100;
+    let collapseCandidate: { ply: number; fen: string; startWin: number } | null = null;
+    const userWinHistory: Array<{ ply: number; win: number; fen: string }> = [];
+    let hadLateTimeTrouble = game.termination === 'time_forfeit';
+
     let biggestFallback: {
       ply: number;
       swing: number;
@@ -236,7 +267,46 @@ export async function mineGamesDeepAutopsy(
       const moveNumber = Math.floor(ply / 2) + 1;
 
       if (turnBefore === game.userColor) {
+        if (ply >= 24 && plyClocks[ply]?.timePressureTag === 'TIME_TROUBLE') {
+          hadLateTimeTrouble = true;
+        }
+        if (ply >= 10) {
+          userWinHistory.push({ ply, win: winBeforeUser, fen: fenBefore });
+          if (winBeforeUser > peakWinProb && !new Chess(fenBefore).isGameOver()) {
+            peakWinProb = winBeforeUser;
+            peakWinPly = ply;
+            peakWinFen = fenBefore;
+          }
+          if (winAfterUser < minWinProb) {
+            minWinProb = winAfterUser;
+          }
+          // Detect rapid collapse from holdable (28..48%) down to <=14% within 4 plies
+          if (!collapseCandidate && winAfterUser <= 14) {
+            const recentHoldable = [...userWinHistory]
+              .reverse()
+              .find((h) => ply - h.ply <= 4 && h.win >= 28 && h.win <= 48);
+            if (recentHoldable) {
+              collapseCandidate = {
+                ply: recentHoldable.ply,
+                fen: recentHoldable.fen,
+                startWin: recentHoldable.win,
+              };
+            }
+          }
+        }
+
         const drop = -userDelta;
+        if (drop >= 12 && (!missedPunishmentPlies.has(ply) || winAfterUser <= 45)) {
+          blunderCount++;
+          if (moveNumber <= 12) phaseBlunders.opening++;
+          else if (moveNumber <= 30) phaseBlunders.middlegame++;
+          else phaseBlunders.endgame++;
+          if (ply - lastBlunderPly <= 6) {
+            cascadeBlunders++;
+          }
+          lastBlunderPly = ply;
+        }
+
         const canEmitRoleReversal =
           drop >= 12 &&
           winAfterUser <= 45 &&
@@ -519,6 +589,64 @@ export async function mineGamesDeepAutopsy(
       }
     }
 
+    // Surgical MultiPV=2 check ONLY on up to 2 OVERTHINK plies in games that later hit time trouble
+    if (hadLateTimeTrouble && clockSummary.overthinkPlies.length > 0 && !signal?.aborted) {
+      const candidates = clockSummary.overthinkPlies.filter((p) => p >= startPly && p < history.length).slice(0, 2);
+      for (const p of candidates) {
+        if (signal?.aborted) throw new DOMException('Scan cancelled', 'AbortError');
+        try {
+          const multi = await stockfish.analyze(fens[p], {
+            depth: preset.scanDepth,
+            multiPv: 2,
+            movetime: preset.refineMovetime,
+            signal,
+          });
+          if (multi.lines.length >= 2) {
+            const gap = Math.abs(multi.lines[0].winProbStm - multi.lines[1].winProbStm);
+            const pv = multi.lines[0].pv.slice(0, 3);
+            if (gap <= 4.5 && pv.length > 0) {
+              const thinkSec = Math.round(plyClocks[p]?.thinkSeconds ?? 0);
+              const moveNum = Math.floor(p / 2) + 1;
+              gameMoments.push({
+                id: `${game.id}-tb-${p}`,
+                gameId: game.id,
+                moveNumber: moveNum,
+                fen: fens[p],
+                lens: 'TIME_BLEED',
+                sideToPlay: game.userColor,
+                userPlayedUci: ucis[p],
+                playedMoveSan: history[p].san,
+                opponentLastMoveUci: p > 0 ? ucis[p - 1] : undefined,
+                bestPvUci: pv,
+                winDropPct: 0,
+                isQuietPosition: true,
+                causalSummary: `You spent ${thinkSec}s on Move ${moveNum} when several moves were equal — draining clock you needed later. Pick a clean move fast.`,
+                causalAnalysis: {
+                  hint1: 'Low-stakes position — avoid burning >20% of your clock here.',
+                  hint2: 'Pick any solid, safe developing or consolidating move quickly.',
+                  causalBreakdown: [
+                    `Top 2 engine moves were within ${gap.toFixed(1)}% win chance of each other`,
+                    `Spending ${thinkSec}s here left you short on time later in the game`,
+                  ],
+                },
+                diagnosticPrompt: '',
+                diagnosticTargetSquares: [],
+                solved: false,
+                attempts: 0,
+                due: Date.now(),
+                depthLayer: depthRec.depthLayer,
+                fingerprint: extractFingerprint(fens[p], pv),
+                ...clockFieldsForPly(p),
+              });
+              break;
+            }
+          }
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') throw err;
+        }
+      }
+    }
+
     // Guarantee at least 1 moment per game, and cap at 4 highest-leverage per game (12 total across 3 games)
     if (gameMoments.length === 0 && biggestFallback && biggestFallback.pv.length > 0) {
       const causal = analyzeCausalDiff(biggestFallback.fen, biggestFallback.playedUci, biggestFallback.pv);
@@ -548,7 +676,18 @@ export async function mineGamesDeepAutopsy(
 
     // Prioritize diverse lenses and Fractal Depth priority, plus up to 1 quiet decoy per game
     const tacticalLimit = quietCandidate && gameMoments.length >= 1 ? 3 : 4;
-    const selected = pickDiverseTopMoments(gameMoments, tacticalLimit, depthRec.depthLayer);
+    // Ensure up to 1 TIME_BLEED moment survives diversity selection when found
+    const timeBleedMoment = gameMoments.find((m) => m.lens === 'TIME_BLEED');
+    const selected = pickDiverseTopMoments(
+      gameMoments.filter((m) => m.lens !== 'TIME_BLEED'),
+      tacticalLimit,
+      depthRec.depthLayer
+    );
+    if (timeBleedMoment && selected.length < 4) {
+      selected.push(timeBleedMoment);
+    } else if (timeBleedMoment && selected.length >= 4) {
+      selected[selected.length - 1] = timeBleedMoment;
+    }
     if (quietCandidate && selected.length >= 1 && selected.length < 4) {
       selected.push(quietCandidate.moment);
     }
@@ -584,14 +723,104 @@ export async function mineGamesDeepAutopsy(
       allExtracted.push(merged);
     }
 
-    await db.games.update(game.id, { analyzed: true });
+    // Auto-extract BLOWN_WIN & SURVIVAL sparring positions for Live-Clock Conversion Arena
+    if (typeof db.sparringPositions?.put === 'function') {
+      const opponent = game.userColor === 'w' ? game.black : game.white;
+      const defaultBaseSec = clockSummary.baseSec ?? 600;
+      const defaultIncSec = clockSummary.incSec ?? 5;
+      const sparCandidates: SparringPositionRecord[] = [];
+
+      if (
+        peakWinProb >= 80 &&
+        peakWinPly >= 12 &&
+        peakWinFen &&
+        (userOutcome === 'draw' || userOutcome === 'loss')
+      ) {
+        const rawClock = plyClocks[peakWinPly]?.clockRemainingSec;
+        const initialClockSec =
+          rawClock !== null && rawClock !== undefined
+            ? Math.max(45, Math.min(180, Math.round(rawClock)))
+            : Math.max(60, Math.min(120, Math.round(defaultBaseSec * 0.2)));
+        sparCandidates.push({
+          id: `spar-win-${game.id}`,
+          kind: 'BLOWN_WIN',
+          gameId: game.id,
+          title: `Convert vs ${opponent}`,
+          subtitle: `Reached ${Math.round(peakWinProb)}% win chance on Move ${Math.floor(peakWinPly / 2) + 1} (${game.result})`,
+          fen: peakWinFen,
+          userColor: game.userColor,
+          initialClockSec,
+          incrementSec: Math.max(3, defaultIncSec),
+          startWinProb: Math.round(peakWinProb),
+          targetElo: game.oppElo ?? game.userElo,
+          goal: 'win',
+          moveNumber: Math.floor(peakWinPly / 2) + 1,
+          attempts: 0,
+          solvedCount: 0,
+          createdAt: Date.now(),
+        });
+      }
+
+      if (collapseCandidate && collapseCandidate.fen) {
+        const rawClock = plyClocks[collapseCandidate.ply]?.clockRemainingSec;
+        const initialClockSec =
+          rawClock !== null && rawClock !== undefined
+            ? Math.max(45, Math.min(150, Math.round(rawClock)))
+            : 75;
+        sparCandidates.push({
+          id: `spar-surv-${game.id}`,
+          kind: 'SURVIVAL',
+          gameId: game.id,
+          title: `Hold vs ${opponent}`,
+          subtitle: `Collapsed from ${Math.round(collapseCandidate.startWin)}% on Move ${Math.floor(collapseCandidate.ply / 2) + 1}`,
+          fen: collapseCandidate.fen,
+          userColor: game.userColor,
+          initialClockSec,
+          incrementSec: Math.max(3, defaultIncSec),
+          startWinProb: Math.round(collapseCandidate.startWin),
+          targetElo: game.oppElo ?? game.userElo,
+          goal: 'hold',
+          moveNumber: Math.floor(collapseCandidate.ply / 2) + 1,
+          attempts: 0,
+          solvedCount: 0,
+          createdAt: Date.now(),
+        });
+      }
+
+      for (const rec of sparCandidates) {
+        const existing =
+          typeof db.sparringPositions.get === 'function'
+            ? await db.sparringPositions.get(rec.id)
+            : undefined;
+        await db.sparringPositions.put(
+          existing
+            ? {
+                ...rec,
+                attempts: existing.attempts,
+                solvedCount: existing.solvedCount,
+                lastPlayedAt: existing.lastPlayedAt,
+              }
+            : rec
+        );
+      }
+    }
+
+    await db.games.update(game.id, {
+      analyzed: true,
+      ...(peakWinPly >= 0 ? { peakWinProb: Math.round(peakWinProb) } : {}),
+      ...(minWinProb < 100 ? { minWinProb: Math.round(minWinProb) } : {}),
+      ...(clockSummary.move15ClockPct !== null ? { move15ClockPct: clockSummary.move15ClockPct } : {}),
+      blunderCount,
+      cascadeBlunders,
+      phaseBlunders,
+    });
   }
 
   return allExtracted;
 }
 
 function lensPriorityBoost(lens: AutopsyLens, depthLayer: 1 | 2 | 3 | 4): number {
-  if (lens === 'QUIET_IMPROVEMENT') return 0;
+  if (lens === 'QUIET_IMPROVEMENT' || lens === 'TIME_BLEED') return 0;
   if (depthLayer === 1) {
     return lens === 'ROLE_REVERSAL' ? 12 : lens === 'MISSED_PUNISHMENT' ? 8 : 0;
   }

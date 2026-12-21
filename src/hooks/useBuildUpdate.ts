@@ -104,7 +104,18 @@ export function useBuildUpdate() {
     try {
       if ('caches' in window) {
         const keys = await window.caches.keys();
-        await Promise.all(keys.map((k) => window.caches.delete(k)));
+        await Promise.all(
+          keys
+            .filter((k) => !k.startsWith('elo-go-upp-maia'))
+            .map((k) => window.caches.delete(k))
+        );
+      }
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) {
+          await reg.update().catch(() => undefined);
+          reg.waiting?.postMessage({ type: 'SKIP_WAITING' });
+        }
       }
     } catch {
       // Ignore storage access errors

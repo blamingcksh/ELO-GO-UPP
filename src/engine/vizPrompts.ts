@@ -1,8 +1,8 @@
-import { Chess, type PieceSymbol, type Square } from 'chess.js';
+import { Chess, type Move, type PieceSymbol, type Square } from 'chess.js';
 import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
-import type { Color } from '../types';
-import { computeBoardPhysics, oppositeColor, PIECE_VALUES } from './physics';
+import type { Color, CorpusItem } from '../types';
+import { applyUciMove, computeBoardPhysics, moveToUci, oppositeColor, PIECE_VALUES } from './physics';
 
 export type VizPromptKind =
   | 'CHECK_ESCAPE'
@@ -11,7 +11,8 @@ export type VizPromptKind =
   | 'NEWLY_UNDEFENDED'
   | 'HANGING_PIECE'
   | 'DEFENDER_OF_PIECE'
-  | 'ATTACKER_OF_PIECE';
+  | 'ATTACKER_OF_PIECE'
+  | 'VACATED_RAY_ATTACK';
 
 export interface VizPromptResult {
   kind: VizPromptKind;
@@ -51,6 +52,101 @@ function filterOutLastIfExtra(targets: Square[], lastMovedTo?: Square): Square[]
   if (!lastMovedTo || targets.length <= 1) return targets;
   const withoutLast = targets.filter((sq) => sq !== lastMovedTo);
   return withoutLast.length > 0 ? withoutLast : targets;
+}
+
+function isOnRayThrough(
+  sliderSq: Square,
+  vacatedSq: Square,
+  targetSq: Square,
+  pieceType: PieceSymbol
+): boolean {
+  const sf = FILES.indexOf(sliderSq[0] as (typeof FILES)[number]);
+  const sr = RANKS.indexOf(sliderSq[1] as (typeof RANKS)[number]);
+  const vf = FILES.indexOf(vacatedSq[0] as (typeof FILES)[number]);
+  const vr = RANKS.indexOf(vacatedSq[1] as (typeof RANKS)[number]);
+  const tf = FILES.indexOf(targetSq[0] as (typeof FILES)[number]);
+  const tr = RANKS.indexOf(targetSq[1] as (typeof RANKS)[number]);
+
+  const df1 = vf - sf;
+  const dr1 = vr - sr;
+  const df2 = tf - sf;
+  const dr2 = tr - sr;
+
+  if (df1 === 0 && dr1 === 0) return false;
+  if (df2 === 0 && dr2 === 0) return false;
+
+  const isOrtho = df1 === 0 || dr1 === 0;
+  const isDiag = Math.abs(df1) === Math.abs(dr1);
+  if (pieceType === 'r' && !isOrtho) return false;
+  if (pieceType === 'b' && !isDiag) return false;
+  if (pieceType === 'q' && !isOrtho && !isDiag) return false;
+
+  const stepF1 = Math.sign(df1);
+  const stepR1 = Math.sign(dr1);
+  const stepF2 = Math.sign(df2);
+  const stepR2 = Math.sign(dr2);
+
+  if (stepF1 !== stepF2 || stepR1 !== stepR2) return false;
+  if (stepF2 !== 0 && stepR2 !== 0 && Math.abs(df2) !== Math.abs(dr2)) return false;
+
+  const distV = Math.max(Math.abs(df1), Math.abs(dr1));
+  const distT = Math.max(Math.abs(df2), Math.abs(dr2));
+  return distV < distT;
+}
+
+/**
+ * Detects newly opened slider rays caused by pieces vacating squares during pvUci.
+ */
+export function findVacatedRayTargets(
+  startFen: string,
+  finalFen: string,
+  pvUci: string[]
+): Array<{ slider: Square; vacated: Square; target: Square }> {
+  const vacatedSquares = uniqueSquares(
+    pvUci
+      .filter((u) => u.length >= 4)
+      .map((u) => u.slice(0, 2) as Square)
+  );
+  if (vacatedSquares.length === 0) return [];
+
+  let startChess: Chess;
+  let finalChess: Chess;
+  try {
+    startChess = new Chess(startFen);
+    finalChess = new Chess(finalFen);
+  } catch {
+    return [];
+  }
+
+  const hits: Array<{ slider: Square; vacated: Square; target: Square }> = [];
+  for (const sq of ALL_SQUARES) {
+    const slider = finalChess.get(sq);
+    if (!slider || (slider.type !== 'b' && slider.type !== 'r' && slider.type !== 'q')) {
+      continue;
+    }
+    const opp = oppositeColor(slider.color);
+    for (const targetSq of ALL_SQUARES) {
+      const targetPiece = finalChess.get(targetSq);
+      if (!targetPiece || targetPiece.color !== opp || targetPiece.type === 'p') continue;
+      if (!finalChess.attackers(targetSq, slider.color).includes(sq)) continue;
+
+      const startSlider = startChess.get(sq);
+      const alreadyAttackedInStart =
+        startSlider &&
+        startSlider.color === slider.color &&
+        startSlider.type === slider.type &&
+        startChess.attackers(targetSq, slider.color).includes(sq);
+      if (alreadyAttackedInStart) continue;
+
+      const vac = vacatedSquares.find(
+        (vSq) => !finalChess.get(vSq) && isOnRayThrough(sq, vSq, targetSq, slider.type)
+      );
+      if (vac) {
+        hits.push({ slider: sq, vacated: vac, target: targetSq });
+      }
+    }
+  }
+  return hits;
 }
 
 export function buildVizPrompt(params: {
@@ -166,6 +262,25 @@ export function buildVizPrompt(params: {
       targetSquares: newlyUndef,
       proofShapes: [],
       revealNote: `Newly unprotected: ${newlyUndef.join(', ')}`,
+    });
+  }
+
+  // D2. Vacated-ray / residual-image attack (piece moved off a square, opening a slider line)
+  const vacatedHits = findVacatedRayTargets(startFen, finalFen, pvUci);
+  if (vacatedHits.length >= 1) {
+    const targets = uniqueSquares(vacatedHits.map((h) => h.target)).slice(0, 4);
+    const proofShapes: DrawShape[] = vacatedHits.slice(0, 3).map((h) => ({
+      orig: h.slider as Key,
+      dest: h.target as Key,
+      brush: 'green',
+    }));
+    candidates.push({
+      kind: 'VACATED_RAY_ATTACK',
+      prompt:
+        'After these moves, a vacated square opened a line — tap the piece now attacked along that newly opened ray',
+      targetSquares: targets,
+      proofShapes,
+      revealNote: `Opened ray hits: ${targets.join(', ')}`,
     });
   }
 
@@ -367,5 +482,87 @@ export function buildVizPrompt(params: {
       .slice(0, 4)
       .map((m) => ({ orig: m.from as Key, dest: m.to as Key, brush: 'green' as const })),
     revealNote: `Valid squares: ${fallbackTargets.join(', ')}`,
+  };
+}
+
+export interface BlindFinishChallenge {
+  startFen: string;
+  orientation: Color;
+  prefixUci: string[];
+  expectedFinishPv: string[];
+  hiddenFen: string;
+  hiddenTurn: Color;
+  moveLabels: Array<{
+    prefix: string;
+    san: string;
+    move: Move;
+    inCheck: boolean;
+    isCheckmate: boolean;
+  }>;
+  sourceMeta?: CorpusItem['gameMeta'];
+}
+
+/**
+ * Builds a Stepping-Stone Blind Finish challenge: user visualizes an even prefix (2 or 4 plies)
+ * on the unchanged starting board and plays the decisive continuation move blind.
+ */
+export function buildBlindFinishChallenge(
+  item: CorpusItem,
+  targetPrefixPlies = 2
+): BlindFinishChallenge | null {
+  if (!item.fen || item.pvUci.length < 3) return null;
+
+  let startChess: Chess;
+  try {
+    startChess = new Chess(item.fen);
+  } catch {
+    return null;
+  }
+  const orientation = startChess.turn() as Color;
+
+  // Choose an even prefix strictly shorter than item.pvUci so hiddenTurn === startTurn
+  let maxEven = item.pvUci.length - 1;
+  if (maxEven % 2 === 1) maxEven -= 1;
+  if (maxEven < 2) return null;
+
+  const desiredEven = Math.max(2, targetPrefixPlies % 2 === 0 ? targetPrefixPlies : targetPrefixPlies - 1);
+  const prefixPlies = Math.min(maxEven, desiredEven);
+
+  const sim = new Chess(item.fen);
+  const prefixUci: string[] = [];
+  const moveLabels: BlindFinishChallenge['moveLabels'] = [];
+
+  for (let i = 0; i < prefixPlies; i++) {
+    const uci = item.pvUci[i];
+    const moveNum = sim.moveNumber();
+    const mv = applyUciMove(sim, uci);
+    if (!mv) return null;
+    moveLabels.push({
+      prefix: mv.color === 'w' ? `${moveNum}.` : i === 0 ? `${moveNum}...` : '',
+      san: mv.san,
+      move: mv,
+      inCheck: sim.inCheck(),
+      isCheckmate: sim.isCheckmate(),
+    });
+    prefixUci.push(moveToUci(mv));
+  }
+
+  if (sim.isGameOver()) return null;
+  const expectedFinishPv = item.pvUci.slice(prefixPlies);
+  if (expectedFinishPv.length === 0) return null;
+
+  // Verify first expected finish move is legal on hiddenFen
+  const checkFinish = new Chess(sim.fen());
+  if (!applyUciMove(checkFinish, expectedFinishPv[0])) return null;
+
+  return {
+    startFen: item.fen,
+    orientation,
+    prefixUci,
+    expectedFinishPv,
+    hiddenFen: sim.fen(),
+    hiddenTurn: sim.turn() as Color,
+    moveLabels,
+    sourceMeta: item.gameMeta,
   };
 }

@@ -33,6 +33,7 @@ import {
   summarizeClockDiscipline,
   type OpeningLeakNode,
 } from '../engine/openingLeaks';
+import type { RapidForensicsSummary } from '../engine/rapidForensics';
 import { sfx } from '../engine/soundHaptics';
 import type {
   Color,
@@ -51,6 +52,7 @@ interface CommandDeckProps {
   profile: SkillProfileRecord;
   games: GameRecord[];
   moments: MomentRecord[];
+  forensics: RapidForensicsSummary;
   noveltiesCount: number;
   pendingMomentsCount: number;
   dueFsrsCount: number;
@@ -59,6 +61,7 @@ interface CommandDeckProps {
   onNavigate: (tab: NavTab) => void;
   onOpenLeakInLab: (leak: OpeningLeakNode) => void;
   onOpenGameInReview: (gameId: string) => void;
+  onOpenConvert?: () => void;
 }
 
 const DNA_LABELS: Array<{ key: keyof SkillProfileRecord['dna']; label: string }> = [
@@ -92,6 +95,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
   profile,
   games,
   moments,
+  forensics,
   noveltiesCount,
   pendingMomentsCount,
   dueFsrsCount,
@@ -100,6 +104,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
   onNavigate,
   onOpenLeakInLab,
   onOpenGameInReview,
+  onOpenConvert,
 }) => {
   const notationStyle = useNotationStyle();
   const [source, setSource] = useState<SyncSource>('lichess');
@@ -694,6 +699,85 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                     </span>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {(forensics.decidedGames > 0 || forensics.worstPhase) && (
+              <div>
+                <div className="mb-2 flex items-center justify-between text-xs text-[#9e8f7b]">
+                  <span>Rapid Forensics</span>
+                  {forensics.estimatedUserElo && (
+                    <span className="font-mono text-[11px] text-[#dfbe7a]">
+                      ~{forensics.estimatedUserElo} Elo
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className="salon-inset rounded-sm px-2.5 py-2">
+                    <div className="text-[10px] text-[#8a7a67]">Flag Rate</div>
+                    <div
+                      className={`mt-0.5 font-mono text-sm font-semibold ${
+                        forensics.flagRatePct >= 15 ? 'text-[#e58982]' : 'text-[#f4ead8]'
+                      }`}
+                    >
+                      {forensics.flagRatePct}%
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onOpenConvert) {
+                        sfx.play('toggle');
+                        onOpenConvert();
+                      }
+                    }}
+                    title="Open Live-Clock Conversion Arena"
+                    className="salon-inset rounded-sm px-2.5 py-2 text-left transition hover:border-[#c8a15a]/40 cursor-pointer"
+                  >
+                    <div className="text-[10px] text-[#8a7a67]">Convert</div>
+                    <div
+                      className={`mt-0.5 font-mono text-sm font-semibold ${
+                        forensics.conversionRatePct !== null && forensics.conversionRatePct < 70
+                          ? 'text-[#e58982]'
+                          : 'text-[#88c29d]'
+                      }`}
+                    >
+                      {forensics.conversionRatePct !== null ? `${forensics.conversionRatePct}%` : '—'}
+                    </div>
+                  </button>
+                  <div className="salon-inset rounded-sm px-2.5 py-2">
+                    <div className="text-[10px] text-[#8a7a67]">M15 Clock</div>
+                    <div
+                      className={`mt-0.5 font-mono text-sm font-semibold ${
+                        forensics.avgMove15ClockPct !== null && forensics.avgMove15ClockPct < 65
+                          ? 'text-[#dfbe7a]'
+                          : 'text-[#f4ead8]'
+                      }`}
+                    >
+                      {forensics.avgMove15ClockPct !== null ? `${forensics.avgMove15ClockPct}%` : '—'}
+                    </div>
+                  </div>
+                  <div className="salon-inset rounded-sm px-2.5 py-2">
+                    <div className="text-[10px] text-[#8a7a67]">Phase Leak</div>
+                    <div className="mt-0.5 font-mono text-xs font-semibold capitalize text-[#e58982]">
+                      {forensics.worstPhase ?? '—'}
+                    </div>
+                  </div>
+                </div>
+                {(forensics.tiltRematchLosses > 0 || forensics.cascadeBlunders > 0) && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {forensics.tiltRematchLosses > 0 && (
+                      <span className="rounded-sm border border-[#a6342f]/40 bg-[#a6342f]/15 px-2 py-0.5 text-[11px] text-[#e58982]">
+                        Tilt streaks <span className="ml-1 font-mono font-semibold">{forensics.tiltRematchLosses}</span>
+                      </span>
+                    )}
+                    {forensics.cascadeBlunders > 0 && (
+                      <span className="rounded-sm border border-[#c8a15a]/35 bg-[#c8a15a]/12 px-2 py-0.5 text-[11px] text-[#dfbe7a]">
+                        Cascade blunders <span className="ml-1 font-mono font-semibold">{forensics.cascadeBlunders}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

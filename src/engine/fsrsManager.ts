@@ -41,7 +41,7 @@ export interface ResolvedFsrsDrill {
 export async function queueMomentToFsrs(
   moment: MomentRecord,
   failureMode?: FailureMode,
-  opts?: { skipAnchor?: boolean }
+  opts?: { skipAnchor?: boolean; userElo?: number }
 ): Promise<FsrsCardRecord> {
   const existing = await db.fsrsCards.where('originMomentId').equals(moment.id).first();
   if (existing) {
@@ -69,12 +69,19 @@ export async function queueMomentToFsrs(
   await db.fsrsCards.put(record);
 
   // Also add tactical moments to corpus as user_mined so future mistakes can match against them
-  if (moment.lens !== 'QUIET_IMPROVEMENT' && moment.lens !== 'STEELMAN_DUEL') {
+  if (
+    moment.lens !== 'QUIET_IMPROVEMENT' &&
+    moment.lens !== 'STEELMAN_DUEL' &&
+    moment.lens !== 'TIME_BLEED'
+  ) {
     const minedCorpusItem: CorpusItem = {
       id: `mined-${moment.id}`,
       fen: moment.fen,
       pvUci: moment.bestPvUci,
-      rating: 1300 + moment.depthLayer * 150,
+      rating:
+        typeof opts?.userElo === 'number' && Number.isFinite(opts.userElo)
+          ? Math.round(opts.userElo)
+          : 1300 + moment.depthLayer * 150,
       motifs: moment.fingerprint.motifs,
       title: `${moment.lens.replace(/_/g, ' ')} (Move ${moment.moveNumber})`,
       fingerprint: moment.fingerprint,

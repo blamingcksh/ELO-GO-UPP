@@ -7,7 +7,9 @@ import type {
   MomentRecord,
   NoveltyRecord,
   SkillProfileRecord,
+  SparringPositionRecord,
   StructureDepthRecord,
+  WoodpeckerSetRecord,
 } from '../types';
 
 export class CrucibleDatabase extends Dexie {
@@ -18,6 +20,8 @@ export class CrucibleDatabase extends Dexie {
   skillProfile!: Table<SkillProfileRecord, string>;
   structureDepth!: Table<StructureDepthRecord, string>;
   novelties!: Table<NoveltyRecord, string>;
+  sparringPositions!: Table<SparringPositionRecord, string>;
+  woodpeckerSets!: Table<WoodpeckerSetRecord, string>;
 
   constructor() {
     super('CrucibleDB');
@@ -29,6 +33,17 @@ export class CrucibleDatabase extends Dexie {
       skillProfile: 'id',
       structureDepth: 'structureHash',
       novelties: 'id, createdAt',
+    });
+    this.version(2).stores({
+      games: 'id, source, playedAt, analyzed',
+      moments: 'id, gameId, lens, solved, due',
+      fsrsCards: 'id, originMomentId, due, stage',
+      corpus: 'id, rating, *motifs',
+      skillProfile: 'id',
+      structureDepth: 'structureHash',
+      novelties: 'id, createdAt',
+      sparringPositions: 'id, kind, gameId, createdAt',
+      woodpeckerSets: 'id, updatedAt',
     });
   }
 }
@@ -67,6 +82,7 @@ export const DEFAULT_SKILL_PROFILE: SkillProfileRecord = {
     miningMode: 'fast',
     blindLensMode: true,
     thinkLockSeconds: 0,
+    commitMode: false,
   },
   sessionsCompleted: 0,
   totalSolved: 0,
@@ -81,7 +97,8 @@ export async function ensureSkillProfile(): Promise<SkillProfileRecord> {
       existing.calibration.miningMode === undefined ||
       existing.calibration.blindLensMode === undefined ||
       existing.calibration.thinkLockSeconds === undefined ||
-      existing.calibration.repeatSeconds === undefined
+      existing.calibration.repeatSeconds === undefined ||
+      existing.calibration.commitMode === undefined
     ) {
       const patched: SkillProfileRecord = {
         ...existing,
@@ -165,10 +182,11 @@ export async function incrementSessionsCompleted(): Promise<SkillProfileRecord> 
 }
 
 export async function deleteGameAndMoments(gameId: string): Promise<void> {
-  await db.transaction('rw', [db.games, db.moments], async () => {
+  await db.transaction('rw', [db.games, db.moments, db.sparringPositions], async () => {
     await Promise.all([
       db.games.delete(gameId),
       db.moments.where('gameId').equals(gameId).delete(),
+      db.sparringPositions.where('gameId').equals(gameId).delete(),
     ]);
   });
 }
@@ -184,6 +202,8 @@ export async function clearAllUserData(): Promise<void> {
       db.skillProfile,
       db.structureDepth,
       db.novelties,
+      db.sparringPositions,
+      db.woodpeckerSets,
     ],
     async () => {
       await Promise.all([
@@ -193,6 +213,8 @@ export async function clearAllUserData(): Promise<void> {
         db.skillProfile.clear(),
         db.structureDepth.clear(),
         db.novelties.clear(),
+        db.sparringPositions.clear(),
+        db.woodpeckerSets.clear(),
         db.corpus.filter((c) => c.source === 'user_mined').delete(),
       ]);
       await db.skillProfile.put({ ...DEFAULT_SKILL_PROFILE, lastUpdated: Date.now() });
@@ -202,7 +224,7 @@ export async function clearAllUserData(): Promise<void> {
 
 export interface CrucibleBackupV1 {
   app: 'ELO-GO-UPP';
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   exportedAt: string;
   data: {
     games: GameRecord[];
@@ -212,6 +234,8 @@ export interface CrucibleBackupV1 {
     skillProfile: SkillProfileRecord[];
     structureDepth: StructureDepthRecord[];
     novelties: NoveltyRecord[];
+    sparringPositions?: SparringPositionRecord[];
+    woodpeckerSets?: WoodpeckerSetRecord[];
   };
 }
 
@@ -223,20 +247,31 @@ export interface RestoreSummary {
 }
 
 export async function exportDatabaseBackup(): Promise<CrucibleBackupV1> {
-  const [games, moments, fsrsCards, allCorpus, skillProfile, structureDepth, novelties] =
-    await Promise.all([
-      db.games.toArray(),
-      db.moments.toArray(),
-      db.fsrsCards.toArray(),
-      db.corpus.toArray(),
-      db.skillProfile.toArray(),
-      db.structureDepth.toArray(),
-      db.novelties.toArray(),
-    ]);
+  const [
+    games,
+    moments,
+    fsrsCards,
+    allCorpus,
+    skillProfile,
+    structureDepth,
+    novelties,
+    sparringPositions,
+    woodpeckerSets,
+  ] = await Promise.all([
+    db.games.toArray(),
+    db.moments.toArray(),
+    db.fsrsCards.toArray(),
+    db.corpus.toArray(),
+    db.skillProfile.toArray(),
+    db.structureDepth.toArray(),
+    db.novelties.toArray(),
+    db.sparringPositions.toArray(),
+    db.woodpeckerSets.toArray(),
+  ]);
 
   return {
     app: 'ELO-GO-UPP',
-    schemaVersion: 1,
+    schemaVersion: 2,
     exportedAt: new Date().toISOString(),
     data: {
       games,
@@ -246,6 +281,8 @@ export async function exportDatabaseBackup(): Promise<CrucibleBackupV1> {
       skillProfile,
       structureDepth,
       novelties,
+      sparringPositions,
+      woodpeckerSets,
     },
   };
 }
@@ -263,7 +300,11 @@ export function parseAndValidateBackup(rawJson: string): CrucibleBackupV1 {
   }
 
   const obj = parsed as Partial<CrucibleBackupV1>;
-  if (obj.app !== 'ELO-GO-UPP' || obj.schemaVersion !== 1 || !obj.data) {
+  if (
+    obj.app !== 'ELO-GO-UPP' ||
+    (obj.schemaVersion !== 1 && obj.schemaVersion !== 2) ||
+    !obj.data
+  ) {
     throw new Error('Not a valid ELO GO UPP backup file.');
   }
 
@@ -317,7 +358,7 @@ export function parseAndValidateBackup(rawJson: string): CrucibleBackupV1 {
 
   return {
     app: 'ELO-GO-UPP',
-    schemaVersion: 1,
+    schemaVersion: obj.schemaVersion,
     exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : new Date().toISOString(),
     data: {
       games: d.games,
@@ -327,14 +368,25 @@ export function parseAndValidateBackup(rawJson: string): CrucibleBackupV1 {
       skillProfile: d.skillProfile,
       structureDepth: d.structureDepth,
       novelties: d.novelties,
+      sparringPositions: Array.isArray(d.sparringPositions) ? d.sparringPositions : [],
+      woodpeckerSets: Array.isArray(d.woodpeckerSets) ? d.woodpeckerSets : [],
     },
   };
 }
 
 export async function importDatabaseBackup(rawJson: string): Promise<RestoreSummary> {
   const backup = parseAndValidateBackup(rawJson);
-  const { games, moments, fsrsCards, userCorpus, skillProfile, structureDepth, novelties } =
-    backup.data;
+  const {
+    games,
+    moments,
+    fsrsCards,
+    userCorpus,
+    skillProfile,
+    structureDepth,
+    novelties,
+    sparringPositions = [],
+    woodpeckerSets = [],
+  } = backup.data;
 
   await db.transaction(
     'rw',
@@ -346,6 +398,8 @@ export async function importDatabaseBackup(rawJson: string): Promise<RestoreSumm
       db.skillProfile,
       db.structureDepth,
       db.novelties,
+      db.sparringPositions,
+      db.woodpeckerSets,
     ],
     async () => {
       await Promise.all([
@@ -355,6 +409,8 @@ export async function importDatabaseBackup(rawJson: string): Promise<RestoreSumm
         db.skillProfile.clear(),
         db.structureDepth.clear(),
         db.novelties.clear(),
+        db.sparringPositions.clear(),
+        db.woodpeckerSets.clear(),
         db.corpus.filter((c) => c.source === 'user_mined').delete(),
       ]);
 
@@ -373,6 +429,8 @@ export async function importDatabaseBackup(rawJson: string): Promise<RestoreSumm
       }
       if (structureDepth.length > 0) await db.structureDepth.bulkPut(structureDepth);
       if (novelties.length > 0) await db.novelties.bulkPut(novelties);
+      if (sparringPositions.length > 0) await db.sparringPositions.bulkPut(sparringPositions);
+      if (woodpeckerSets.length > 0) await db.woodpeckerSets.bulkPut(woodpeckerSets);
     }
   );
 

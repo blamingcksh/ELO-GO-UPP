@@ -2,7 +2,13 @@ import { Chess } from 'chess.js';
 import { db } from '../db/database';
 import { CORE_CORPUS } from '../data/tacticsCorpus';
 import { SAMPLE_GAMES } from '../data/sampleGames';
-import type { Color, GameRecord, TimeControlClass, TimeControlFilter } from '../types';
+import type {
+  Color,
+  GameRecord,
+  GameTermination,
+  TimeControlClass,
+  TimeControlFilter,
+} from '../types';
 import {
   classifyTimeControl,
   matchesTimeControlFilter,
@@ -37,6 +43,66 @@ export async function seedCoreCorpus(): Promise<void> {
   await db.corpus.bulkPut(CORE_CORPUS);
 }
 
+function parseElo(raw: string | number | undefined): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 100 && raw <= 3600) {
+    return Math.round(raw);
+  }
+  if (typeof raw === 'string') {
+    const parsed = parseInt(raw.trim(), 10);
+    if (Number.isFinite(parsed) && parsed >= 100 && parsed <= 3600) {
+      return parsed;
+    }
+  }
+  return undefined;
+}
+
+export function classifyTermination(
+  rawTermination?: string,
+  statusHint?: string,
+  result?: string
+): GameTermination {
+  const combined = `${rawTermination ?? ''} ${statusHint ?? ''}`.trim().toLowerCase();
+  if (
+    combined.includes('time forfeit') ||
+    combined.includes('outoftime') ||
+    combined.includes('timeout') ||
+    combined.includes('won on time')
+  ) {
+    return 'time_forfeit';
+  }
+  if (combined.includes('checkmate') || /\bmate\b/.test(combined)) {
+    return 'checkmate';
+  }
+  if (combined.includes('resign')) {
+    return 'resign';
+  }
+  if (combined.includes('abandoned')) {
+    return 'abandoned';
+  }
+  if (
+    combined.includes('draw') ||
+    combined.includes('stalemate') ||
+    combined.includes('agreed') ||
+    combined.includes('repetition') ||
+    combined.includes('insufficient') ||
+    combined.includes('50move') ||
+    result === '1/2-1/2'
+  ) {
+    return 'draw';
+  }
+  return 'unknown';
+}
+
+function parseUtcPlayedAt(headers: Record<string, string | undefined>): number | undefined {
+  const dateStr = headers.UTCDate ?? headers.Date;
+  if (!dateStr || dateStr.includes('?')) return undefined;
+  const isoDate = dateStr.trim().replace(/\./g, '-');
+  const timeStr =
+    headers.UTCTime && !headers.UTCTime.includes('?') ? headers.UTCTime.trim() : '00:00:00';
+  const ts = Date.parse(`${isoDate}T${timeStr}Z`);
+  return Number.isFinite(ts) ? ts : undefined;
+}
+
 function extractStructureFromPgn(pgn: string): {
   structureHash: string;
   plyCount: number;
@@ -47,6 +113,11 @@ function extractStructureFromPgn(pgn: string): {
   timeControl: TimeControlClass;
   rawTimeControl?: string;
   openingName?: string;
+  whiteElo?: number;
+  blackElo?: number;
+  termination: GameTermination;
+  rawTermination?: string;
+  playedAt?: number;
 } {
   const chess = new Chess();
   chess.loadPgn(pgn);
@@ -65,17 +136,25 @@ function extractStructureFromPgn(pgn: string): {
   const tcParsed = parseTimeControlHeader(pgn);
   const rawOpening = headers.Opening && headers.Opening !== '?' ? headers.Opening.trim() : undefined;
   const rawEco = headers.ECO && headers.ECO !== '?' ? headers.ECO.trim() : undefined;
+  const result = headers.Result || '*';
+  const rawTermination =
+    headers.Termination && headers.Termination !== '?' ? headers.Termination.trim() : undefined;
 
   return {
     structureHash: computePawnStructureHash(sim.fen()),
     plyCount: history.length,
     white: cleanHeader(headers.White, 'White'),
     black: cleanHeader(headers.Black, 'Black'),
-    result: headers.Result || '*',
+    result,
     movesKey: history.map((m) => m.san).join(' '),
     timeControl: classifyTimeControl(pgn),
     rawTimeControl: tcParsed.raw,
     openingName: rawOpening ?? rawEco,
+    whiteElo: parseElo(headers.WhiteElo),
+    blackElo: parseElo(headers.BlackElo),
+    termination: classifyTermination(rawTermination, undefined, result),
+    rawTermination,
+    playedAt: parseUtcPlayedAt(headers),
   };
 }
 
@@ -187,21 +266,25 @@ export async function importFromPgnText(
     }
 
     const stableId = `pgn-${hashString(`${meta.white}|${meta.black}|${meta.movesKey}`)}`;
+    const userColor = userColorHint ?? 'w';
     const rec: GameRecord = {
       id: stableId,
       source: 'pgn',
       pgn,
       white: meta.white,
       black: meta.black,
-      userColor: userColorHint ?? 'w',
+      userColor,
       result: meta.result,
-      playedAt: Date.now() - i * 1000,
+      playedAt: meta.playedAt ?? Date.now() - i * 1000,
       analyzed: false,
       structureHash: meta.structureHash,
       summary: `${meta.white} vs ${meta.black} (${Math.ceil(meta.plyCount / 2)} moves)`,
       timeControl: meta.timeControl,
       rawTimeControl: meta.rawTimeControl,
       openingName: meta.openingName,
+      userElo: userColor === 'w' ? meta.whiteElo : meta.blackElo,
+      oppElo: userColor === 'w' ? meta.blackElo : meta.whiteElo,
+      termination: meta.termination,
     };
 
     const res = await upsertIfNew(rec);
@@ -273,11 +356,12 @@ export async function importFromLichess(
       pgn?: string;
       speed?: string;
       variant?: string;
+      status?: string;
       opening?: { name?: string };
       createdAt?: number;
       players?: {
-        white?: { user?: { name?: string } };
-        black?: { user?: { name?: string } };
+        white?: { user?: { name?: string }; rating?: number };
+        black?: { user?: { name?: string }; rating?: number };
       };
     };
     if (!data.pgn) {
@@ -312,6 +396,10 @@ export async function importFromLichess(
     const userColor: Color =
       blackName.toLowerCase() === cleanUser.toLowerCase() ? 'b' : 'w';
 
+    const whiteElo = parseElo(data.players?.white?.rating) ?? meta.whiteElo;
+    const blackElo = parseElo(data.players?.black?.rating) ?? meta.blackElo;
+    const termination = classifyTermination(meta.rawTermination, data.status, meta.result);
+
     const rec: GameRecord = {
       id: `lichess-${data.id}`,
       source: 'lichess',
@@ -320,13 +408,16 @@ export async function importFromLichess(
       black: blackName,
       userColor,
       result: meta.result,
-      playedAt: data.createdAt ?? Date.now(),
+      playedAt: data.createdAt ?? meta.playedAt ?? Date.now(),
       analyzed: false,
       structureHash: meta.structureHash,
       summary: `Lichess ${whiteName} vs ${blackName} (${Math.ceil(meta.plyCount / 2)} moves)`,
       timeControl: tc,
       rawTimeControl: meta.rawTimeControl,
       openingName: data.opening?.name ?? meta.openingName,
+      userElo: userColor === 'w' ? whiteElo : blackElo,
+      oppElo: userColor === 'w' ? blackElo : whiteElo,
+      termination,
     };
 
     const up = await upsertIfNew(rec);
@@ -401,8 +492,8 @@ export async function importFromChessCom(
         rules?: string;
         time_class?: string;
         end_time?: number;
-        white?: { username?: string };
-        black?: { username?: string };
+        white?: { username?: string; rating?: number; result?: string };
+        black?: { username?: string; rating?: number; result?: string };
       }>;
     };
 
@@ -442,6 +533,11 @@ export async function importFromChessCom(
       const userColor: Color = blackName.toLowerCase() === cleanUser ? 'b' : 'w';
       const stableId = `chesscom-${g.uuid ?? hashString(`${g.end_time ?? ''}|${whiteName}|${blackName}|${meta.movesKey}`)}`;
 
+      const whiteElo = parseElo(g.white?.rating) ?? meta.whiteElo;
+      const blackElo = parseElo(g.black?.rating) ?? meta.blackElo;
+      const statusHint = `${g.white?.result ?? ''} ${g.black?.result ?? ''}`.trim();
+      const termination = classifyTermination(meta.rawTermination, statusHint, meta.result);
+
       const rec: GameRecord = {
         id: stableId,
         source: 'chesscom',
@@ -450,13 +546,16 @@ export async function importFromChessCom(
         black: blackName,
         userColor,
         result: meta.result,
-        playedAt: (g.end_time ?? Math.floor(Date.now() / 1000)) * 1000,
+        playedAt: (g.end_time ?? 0) * 1000 || meta.playedAt || Date.now(),
         analyzed: false,
         structureHash: meta.structureHash,
         summary: `Chess.com ${whiteName} vs ${blackName} (${Math.ceil(meta.plyCount / 2)} moves)`,
         timeControl: tc,
         rawTimeControl: meta.rawTimeControl,
         openingName: meta.openingName,
+        userElo: userColor === 'w' ? whiteElo : blackElo,
+        oppElo: userColor === 'w' ? blackElo : whiteElo,
+        termination,
       };
 
       const up = await upsertIfNew(rec);

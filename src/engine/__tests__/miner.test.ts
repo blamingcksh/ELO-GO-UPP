@@ -1,14 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Chess } from 'chess.js';
-import type { GameRecord, MomentRecord, StructureDepthRecord } from '../../types';
+import type {
+  GameRecord,
+  MomentRecord,
+  SparringPositionRecord,
+  StructureDepthRecord,
+} from '../../types';
 import type { AnalysisResult } from '../stockfish';
 
 const mockMoments: MomentRecord[] = [];
 const mockStructureMap = new Map<string, StructureDepthRecord>();
+const mockSparringMap = new Map<string, SparringPositionRecord>();
 const mockGameUpdates: Array<{ id: string; patch: Partial<GameRecord> }> = [];
-const mockAnalyzeCalls: Array<{ fen: string; opts?: { depth?: number; movetime?: number } }> = [];
+const mockAnalyzeCalls: Array<{
+  fen: string;
+  opts?: { depth?: number; movetime?: number; multiPv?: number };
+}> = [];
 
-let analyzeImpl: (fen: string, opts?: { depth?: number; movetime?: number }) => AnalysisResult =
+let analyzeImpl: (
+  fen: string,
+  opts?: { depth?: number; movetime?: number; multiPv?: number }
+) => AnalysisResult =
   () => ({
     bestMove: '',
     lines: [{ multipv: 1, depth: 10, scoreCp: 0, mate: null, pv: [], winProbStm: 50 }],
@@ -48,6 +60,13 @@ vi.mock('../../db/database', () => ({
       update: vi.fn(async (id: string, patch: Partial<GameRecord>) => {
         mockGameUpdates.push({ id, patch });
         return 1;
+      }),
+    },
+    sparringPositions: {
+      get: vi.fn(async (id: string) => mockSparringMap.get(id)),
+      put: vi.fn(async (rec: SparringPositionRecord) => {
+        mockSparringMap.set(rec.id, rec);
+        return rec.id;
       }),
     },
   },
@@ -113,6 +132,7 @@ function firstLegalUci(fen: string, skip?: string): string {
 beforeEach(() => {
   mockMoments.length = 0;
   mockStructureMap.clear();
+  mockSparringMap.clear();
   mockGameUpdates.length = 0;
   mockAnalyzeCalls.length = 0;
 });
@@ -149,7 +169,9 @@ describe('miner: 4-lens autopsy extraction', () => {
     expect(rr).toBeDefined();
     expect(rr!.sideToPlay).toBe('b'); // Flipped so user punishes their own White blunder
     expect(rr!.winDropPct).toBe(35);
-    expect(mockGameUpdates).toEqual([{ id: 'test-game-1', patch: { analyzed: true } }]);
+    expect(mockGameUpdates).toHaveLength(1);
+    expect(mockGameUpdates[0].id).toBe('test-game-1');
+    expect(mockGameUpdates[0].patch).toEqual(expect.objectContaining({ analyzed: true }));
   });
 
   it('extracts both MISSED_PUNISHMENT and decoupled STEELMAN_DUEL on opponent blunder', async () => {
@@ -405,6 +427,100 @@ describe('miner: 4-lens autopsy extraction', () => {
 
     const moments = await mineGamesDeepAutopsy([buildGame(fenPgn, 'w')], undefined, 'fast');
     expect(moments.length).toBeGreaterThanOrEqual(1);
-    expect(mockGameUpdates).toEqual([{ id: 'test-game-1', patch: { analyzed: true } }]);
+    expect(mockGameUpdates).toHaveLength(1);
+    expect(mockGameUpdates[0].id).toBe('test-game-1');
+    expect(mockGameUpdates[0].patch).toEqual(expect.objectContaining({ analyzed: true }));
+  });
+
+  it('extracts TIME_BLEED via surgical MultiPV=2 on OVERTHINK ply in time-trouble game', async () => {
+    const pgn = `[TimeControl "600+0"]
+[Termination "Time forfeit"]
+1. e4 { [%clk 0:10:00] } 1... e5 { [%clk 0:10:00] }
+2. Nf3 { [%clk 0:09:55] } 2... Nc6 { [%clk 0:09:55] }
+3. Bc4 { [%clk 0:09:50] } 3... Bc5 { [%clk 0:09:50] }
+4. O-O { [%clk 0:09:45] } 4... Nf6 { [%clk 0:09:45] }
+5. d3 { [%clk 0:09:40] } 5... d6 { [%clk 0:09:40] }
+6. c3 { [%clk 0:06:00] } 6... a6 { [%clk 0:09:30] }
+7. Bb3 { [%clk 0:05:55] } 7... Ba7 { [%clk 0:09:20] } 0-1`;
+    const fens = getFensForPgn(pgn);
+    analyzeImpl = (fen, opts) => {
+      const c = new Chess(fen);
+      const legal = c.moves({ verbose: true }).map((m) => `${m.from}${m.to}`);
+      if (opts?.multiPv === 2 && fen === fens[10]) {
+        return {
+          bestMove: legal[0],
+          lines: [
+            { multipv: 1, depth: 10, scoreCp: 20, mate: null, pv: [legal[0]], winProbStm: 52 },
+            { multipv: 2, depth: 10, scoreCp: 10, mate: null, pv: [legal[1] ?? legal[0]], winProbStm: 50 },
+          ],
+        };
+      }
+      return {
+        bestMove: legal[0],
+        lines: [{ multipv: 1, depth: 10, scoreCp: 15, mate: null, pv: [legal[0]], winProbStm: 51 }],
+      };
+    };
+
+    const g: GameRecord = { ...buildGame(pgn, 'w'), result: '0-1', termination: 'time_forfeit' };
+    const moments = await mineGamesDeepAutopsy([g], undefined, 'fast');
+    const tb = moments.find((m) => m.lens === 'TIME_BLEED');
+    expect(tb).toBeDefined();
+    expect(tb!.timePressureTag).toBe('OVERTHINK');
+    expect(tb!.isQuietPosition).toBe(true);
+    expect(mockAnalyzeCalls.filter((c) => c.opts?.multiPv === 2)).toHaveLength(1);
+  });
+
+  it('auto-extracts BLOWN_WIN sparring position when peak win prob >= 80% in non-won game', async () => {
+    const pgn = `[TimeControl "600+5"]
+1. e4 { [%clk 0:10:00] } 1... e5 { [%clk 0:10:00] }
+2. Nf3 { [%clk 0:09:58] } 2... Nc6 { [%clk 0:09:58] }
+3. Bc4 { [%clk 0:09:55] } 3... Bc5 { [%clk 0:09:55] }
+4. O-O { [%clk 0:09:52] } 4... Nf6 { [%clk 0:09:52] }
+5. d3 { [%clk 0:09:50] } 5... d6 { [%clk 0:09:50] }
+6. c3 { [%clk 0:09:45] } 6... a6 { [%clk 0:09:45] }
+7. Bb3 { [%clk 0:09:40] } 7... Ba7 { [%clk 0:09:40] }
+8. h3 { [%clk 0:09:35] } 8... h6 { [%clk 0:09:35] } 0-1`;
+    const fens = getFensForPgn(pgn);
+    analyzeImpl = (fen) => {
+      const legal = firstLegalUci(fen);
+      if (fen === fens[12]) {
+        return {
+          bestMove: legal,
+          lines: [{ multipv: 1, depth: 10, scoreCp: 320, mate: null, pv: [legal], winProbStm: 86 }],
+        };
+      }
+      if (fen === fens[13]) {
+        return {
+          bestMove: legal,
+          lines: [{ multipv: 1, depth: 10, scoreCp: 100, mate: null, pv: [legal], winProbStm: 65 }],
+        };
+      }
+      if (fen === fens[14]) {
+        return {
+          bestMove: legal,
+          lines: [{ multipv: 1, depth: 10, scoreCp: -100, mate: null, pv: [legal], winProbStm: 35 }],
+        };
+      }
+      if (fen === fens[15]) {
+        return {
+          bestMove: legal,
+          lines: [{ multipv: 1, depth: 10, scoreCp: 240, mate: null, pv: [legal], winProbStm: 82 }],
+        };
+      }
+      return {
+        bestMove: legal,
+        lines: [{ multipv: 1, depth: 10, scoreCp: 0, mate: null, pv: [legal], winProbStm: 50 }],
+      };
+    };
+
+    const g: GameRecord = { ...buildGame(pgn, 'w'), result: '0-1' };
+    await mineGamesDeepAutopsy([g], undefined, 'fast');
+    const blownWin = mockSparringMap.get(`spar-win-${g.id}`);
+    expect(blownWin).toBeDefined();
+    expect(blownWin!.kind).toBe('BLOWN_WIN');
+    expect(blownWin!.goal).toBe('win');
+    expect(blownWin!.startWinProb).toBe(86);
+    expect(mockGameUpdates[0].patch.phaseBlunders?.opening).toBeGreaterThanOrEqual(1);
+    expect(mockGameUpdates[0].patch.cascadeBlunders).toBeGreaterThanOrEqual(1);
   });
 });

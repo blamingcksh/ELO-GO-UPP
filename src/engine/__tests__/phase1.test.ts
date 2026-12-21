@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   classifyTimeControl,
+  computeGameClockSummary,
   computePlyClockMetrics,
   extractPlyClocks,
   matchesTimeControlFilter,
@@ -62,22 +63,38 @@ describe('clockParser', () => {
     expect(clocks).toEqual([600, 600, 598, 595, 596, 550, 40, 530]);
   });
 
-  it('computes think times and flags IMPULSE vs TIME_TROUBLE vs NORMAL', () => {
+  it('computes relative think times and flags IMPULSE, TIME_TROUBLE, OVERTHINK, and NORMAL across speeds', () => {
     const metrics = computePlyClockMetrics(SAMPLE_CLK_PGN);
     // Ply 2 (2. Nf3): White had 600s, ended with 598s -> 2s think with 600s left => IMPULSE
     expect(metrics[2].thinkSeconds).toBe(2);
     expect(metrics[2].timePressureTag).toBe('IMPULSE');
 
-    // Ply 5 (3...Bc5): Black had 595s, ended with 550s -> 45s think => NORMAL
+    // Ply 5 (3...Bc5): Black had 595s, ended with 550s -> 45s think (<20% of 595s) => NORMAL
     expect(metrics[5].thinkSeconds).toBe(45);
     expect(metrics[5].timePressureTag).toBe('NORMAL');
 
-    // Ply 6 (4. Qh5): White dropped to 40s? Wait: before ply 6, White had 596s -> normal,
-    // wait on ply 7 if White had <=45s it's TIME_TROUBLE. Check a ply where prevClock <= 45s:
-    const lowClockPgn = `[TimeControl "60+0"]\n1. e4 { [%clk 0:00:40] } 1... e5 { [%clk 0:00:55] } 2. Nf3 { [%clk 0:00:35] } 1-0`;
-    const lowMetrics = computePlyClockMetrics(lowClockPgn);
-    expect(lowMetrics[2].clockRemainingSec).toBe(40);
-    expect(lowMetrics[2].timePressureTag).toBe('TIME_TROUBLE');
+    // Relative threshold on bullet 60+0: 10% baseSec = 6s -> 40s left is NOT time trouble, 9s left IS
+    const bulletPgn = `[TimeControl "60+0"]\n1. e4 { [%clk 0:00:55] } 1... e5 { [%clk 0:00:55] } 2. Nf3 { [%clk 0:00:53] } 2... Nc6 { [%clk 0:00:09] } 3. Bc4 { [%clk 0:00:48] } 3... Bc5 { [%clk 0:00:07] } 1-0`;
+    const bulletMetrics = computePlyClockMetrics(bulletPgn);
+    expect(bulletMetrics[2].timePressureTag).toBe('IMPULSE'); // 2s think with 55s left (>= 35% of 60s)
+    expect(bulletMetrics[5].timePressureTag).toBe('TIME_TROUBLE'); // 9s left (<= 10s floor on 60+0)
+
+    // Relative threshold on rapid 900+10: timeTrouble = max(20, min(60, max(90, 30))) = 60s
+    // Note: +10s inc means ending at 15:08 after 15:00 = 2s think -> IMPULSE
+    const rapidIncPgn = `[TimeControl "900+10"]\n1. e4 { [%clk 0:15:00] } 1... e5 { [%clk 0:15:00] } 2. Nf3 { [%clk 0:15:08] } 2... Nc6 { [%clk 0:00:58] } 3. Bc4 { [%clk 0:11:30] } 3... Bc5 { [%clk 0:00:50] } 1-0`;
+    const rapidMetrics = computePlyClockMetrics(rapidIncPgn);
+    expect(rapidMetrics[2].thinkSeconds).toBe(2);
+    expect(rapidMetrics[2].timePressureTag).toBe('IMPULSE');
+    expect(rapidMetrics[5].timePressureTag).toBe('TIME_TROUBLE'); // 58s left <= 60s threshold
+    // Ply 4 (3. Bc4): White had 908s, +10s inc = 918s, ended 690s -> 228s think (> 20% of 908s) => OVERTHINK
+    expect(rapidMetrics[4].thinkSeconds).toBe(228);
+    expect(rapidMetrics[4].timePressureTag).toBe('OVERTHINK');
+
+    const summary = computeGameClockSummary(
+      `[TimeControl "600+0"]\n1. e4 { [%clk 0:10:00] } 1... e5 { [%clk 0:10:00] } 2. Nf3 { [%clk 0:09:50] } 2... Nc6 { [%clk 0:09:50] } 3. Bc4 { [%clk 0:09:40] } 3... Bc5 { [%clk 0:09:40] } 4. O-O { [%clk 0:09:30] } 4... Nf6 { [%clk 0:09:30] } 5. d3 { [%clk 0:09:20] } 5... d6 { [%clk 0:09:20] } 6. c3 { [%clk 0:07:00] } 6... O-O { [%clk 0:09:10] } 1-0`,
+      'w'
+    );
+    expect(summary.overthinkPlies).toEqual([10]);
   });
 });
 

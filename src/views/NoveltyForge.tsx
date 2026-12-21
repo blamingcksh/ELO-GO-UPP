@@ -19,6 +19,8 @@ import { ChessBoard } from '../components/ChessBoard';
 import { InteractiveLinePlayer, type ReplayStep } from '../components/InteractiveLinePlayer';
 import { db, updateSkillDna } from '../db/database';
 import { queueOpeningLeakToFsrs } from '../engine/fsrsManager';
+import { normalizeEloForMaia } from '../engine/maiaAdapter';
+import { maiaEngine } from '../engine/maiaEngine';
 import {
   formatMoveSequence,
   formatOpeningLeakLine,
@@ -42,6 +44,8 @@ interface NoveltyForgeProps {
   novelties: NoveltyRecord[];
   games: GameRecord[];
   moments: MomentRecord[];
+  userElo?: number | null;
+  eloSource?: GameRecord['source'] | null;
   pendingLeak?: OpeningLeakNode | null;
   onClearPendingLeak?: () => void;
   onRefreshData: () => Promise<void>;
@@ -85,6 +89,8 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   novelties,
   games,
   moments,
+  userElo,
+  eloSource,
   pendingLeak,
   onClearPendingLeak,
   onRefreshData,
@@ -96,6 +102,18 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   const [movesUci, setMovesUci] = useState<string[]>([]);
   const [lastMove, setLastMove] = useState<[Key, Key] | undefined>(undefined);
   const [sparMode, setSparMode] = useState(false);
+  const [sparEngine, setSparEngine] = useState<'stockfish' | 'maia'>(() =>
+    maiaEngine.isReady() ? 'maia' : 'stockfish'
+  );
+  const [maiaReady, setMaiaReady] = useState(() => maiaEngine.isReady());
+
+  useEffect(() => {
+    return maiaEngine.onStatusChange((st) => {
+      const ready = st.enabled && st.state === 'ready';
+      setMaiaReady(ready);
+      if (!ready) setSparEngine('stockfish');
+    });
+  }, []);
   const [userColor, setUserColor] = useState<Color>('w');
   const [boardOrientation, setBoardOrientation] = useState<Color>('w');
   const [snapVersion, setSnapVersion] = useState(0);
@@ -243,7 +261,13 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
       try {
         const chess = new Chess(startFen);
         if (chess.turn() !== 'w') return;
-        const reply = await stockfish.getBestMove(startFen, 10, is960);
+        let reply: string | null = null;
+        if (!is960 && sparEngine === 'maia' && maiaEngine.isReady()) {
+          reply = await maiaEngine.pickHumanMove(startFen, normalizeEloForMaia(userElo, eloSource));
+        }
+        if (!reply) {
+          reply = await stockfish.getBestMove(startFen, 10, is960);
+        }
         if (cancelled || seqAtStart !== evalSeqRef.current || !reply) return;
         const replyMv = applyUciMove(chess, reply);
         if (replyMv) {
@@ -294,7 +318,13 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
       const seqAtStart = evalSeqRef.current;
       setAnalyzing(true);
       try {
-        const reply = await stockfish.getBestMove(nextFen, 10, is960);
+        let reply: string | null = null;
+        if (!is960 && sparEngine === 'maia' && maiaEngine.isReady()) {
+          reply = await maiaEngine.pickHumanMove(nextFen, normalizeEloForMaia(userElo, eloSource));
+        }
+        if (!reply) {
+          reply = await stockfish.getBestMove(nextFen, 10, is960);
+        }
         if (seqAtStart !== evalSeqRef.current) return;
         const replyMv = reply ? applyUciMove(chess, reply) : null;
         if (reply && replyMv) {
@@ -599,6 +629,35 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
             <Swords className="h-3.5 w-3.5" />
             vs Engine
           </button>
+
+          {sparMode && maiaReady && !is960 && (
+            <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] p-0.5 text-[10px]">
+              <button
+                type="button"
+                onClick={() => {
+                  if (sparEngine !== 'stockfish') sfx.play('toggle');
+                  setSparEngine('stockfish');
+                }}
+                className={`rounded-xs px-2 py-1 font-medium transition cursor-pointer ${
+                  sparEngine === 'stockfish' ? 'bg-[#2a2018] text-[#dfbe7a]' : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                }`}
+              >
+                Stockfish
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (sparEngine !== 'maia') sfx.play('toggle');
+                  setSparEngine('maia');
+                }}
+                className={`rounded-xs px-2 py-1 font-medium transition cursor-pointer ${
+                  sparEngine === 'maia' ? 'bg-[#2a2018] text-[#88c29d]' : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                }`}
+              >
+                Human (Maia)
+              </button>
+            </div>
+          )}
 
           <button
             type="button"

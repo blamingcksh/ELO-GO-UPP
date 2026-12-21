@@ -11,6 +11,7 @@ import {
   generateBaitChallenge,
   type DynamicBaitChallenge,
 } from '../../engine/baitGenerator';
+import { maiaEngine } from '../../engine/maiaEngine';
 import {
   formatMove,
   formatUciMove,
@@ -18,11 +19,11 @@ import {
   useNotationStyle,
 } from '../../engine/notation';
 import { applyUciMove, oppositeColor } from '../../engine/physics';
-import { judgeBaitRefutationMove } from '../../engine/puzzleJudge';
+import { judgeBaitRefutationMove, judgeStandardPuzzleMove } from '../../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../../engine/soundHaptics';
 import type { GymPoolSource } from '../../engine/userGymPool';
 import { useSwipe } from '../../hooks/useGestures';
-import type { Color, CorpusItem, SkillProfileRecord } from '../../types';
+import type { Color, CorpusItem, GameRecord, SkillProfileRecord } from '../../types';
 
 interface BaitDrillProps {
   libraryPool: CorpusItem[];
@@ -30,6 +31,8 @@ interface BaitDrillProps {
   userBaits: DynamicBaitChallenge[];
   poolSource: GymPoolSource;
   profile: SkillProfileRecord;
+  userElo?: number | null;
+  eloSource?: GameRecord['source'] | null;
   onRefreshData: () => Promise<void>;
 }
 
@@ -44,6 +47,8 @@ type BaitStatusState =
   | { kind: 'out_of_tries' }
   | { kind: 'wrong_move'; move: Move }
   | { kind: 'refuted' }
+  | { kind: 'beat_nudge'; move: Move }
+  | { kind: 'beat_solved' }
   | { kind: 'continue'; move: Move; inCheck: boolean };
 
 export const BaitDrill: React.FC<BaitDrillProps> = ({
@@ -52,12 +57,16 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
   userBaits,
   poolSource,
   profile,
+  userElo,
+  eloSource,
   onRefreshData,
 }) => {
   const notationStyle = useNotationStyle();
   const [bait, setBait] = useState<DynamicBaitChallenge | null>(null);
   const [loading, setLoading] = useState(false);
   const [roundCount, setRoundCount] = useState(1);
+  const [modeFilter, setModeFilter] = useState<'all' | 'trap_or_real' | 'beat_good_move'>('all');
+  const [beatNudged, setBeatNudged] = useState(false);
 
   const [baitPhase, setBaitPhase] = useState<'VERDICT' | 'PROVE_REFUTE' | 'DONE'>('VERDICT');
   const [baitFen, setBaitFen] = useState<string>(new Chess().fen());
@@ -89,13 +98,17 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
     };
   }, []);
 
-  const loadNextBait = async (sourceOverride: GymPoolSource = poolSource) => {
+  const loadNextBait = async (
+    sourceOverride: GymPoolSource = poolSource,
+    filterOverride: 'all' | 'trap_or_real' | 'beat_good_move' = modeFilter
+  ) => {
     loadedSourceRef.current = sourceOverride;
     setLoading(true);
     finishedRef.current = false;
     verdictLockedRef.current = false;
     lastTickRef.current = null;
     setCheckingEngine(false);
+    setBeatNudged(false);
     setBaitPhase('VERDICT');
     setBaitLastMove(undefined);
     setBaitReplayShapes(EMPTY_SHAPES);
@@ -114,11 +127,20 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
         source: sourceOverride,
         roundIdx: idx,
         seenIds: seenIdsRef.current,
+        modeFilter: filterOverride,
+        userElo,
+        eloSource,
+        maiaPredictor: maiaEngine.isReady()
+          ? (fen, eloSelf, eloOppo) => maiaEngine.predict(fen, eloSelf, eloOppo)
+          : undefined,
       });
       setBait(next);
       setBaitFen(next.fen);
       setBoardOrientation(new Chess(next.fen).turn() as Color);
-      setExpectedPv(next.refutationPvUci);
+      setExpectedPv(next.betterPvUci ?? next.refutationPvUci);
+      if (next.kind === 'beat_good_move') {
+        setBaitPhase('PROVE_REFUTE');
+      }
       setRoundCount(idx + 1);
     } finally {
       setLoading(false);
@@ -222,6 +244,71 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
 
     setCheckingEngine(true);
     try {
+      if (bait.kind === 'beat_good_move') {
+        const beatPv = bait.betterPvUci ?? bait.refutationPvUci;
+        const attemptedUci = `${from}${to}${promotion ?? ''}`;
+        if (attemptedUci === bait.temptingUci && !beatNudged) {
+          const tempC = new Chess(baitFen);
+          let tm: Move | null = null;
+          try {
+            tm = tempC.move(promotion ? { from, to, promotion } : { from, to });
+          } catch {
+            tm = null;
+          }
+          if (tm) {
+            sfx.play('toggle');
+            setSnapVersion((v) => v + 1);
+            setBeatNudged(true);
+            setBaitStatusState({ kind: 'beat_nudge', move: tm });
+            return;
+          }
+        }
+        const res = await judgeStandardPuzzleMove({
+          fen: baitFen,
+          from,
+          to,
+          promotion,
+          sideToPlay: boardOrientation,
+          activePv: beatPv,
+          pvStep: 0,
+          pliesProved: 0,
+          targetUserPlies: 1,
+          toleranceWinPct: 2.5,
+          startFen: bait.fen,
+          canNudge: false,
+        });
+        if (res.outcome === 'illegal') {
+          setSnapVersion((v) => v + 1);
+          return;
+        }
+        if (res.outcome === 'wrong' || res.outcome === 'playable') {
+          sfx.play('wrong');
+          setSnapVersion((v) => v + 1);
+          const nextWrong = baitWrongCount + 1;
+          setBaitWrongCount(nextWrong);
+          if (nextWrong >= 2) {
+            finishedRef.current = true;
+            setBaitStreak(0);
+            setBaitPhase('DONE');
+            setBaitStatusState({ kind: 'out_of_tries' });
+          } else {
+            setBaitStatusState({ kind: 'wrong_move', move: res.move });
+          }
+          return;
+        }
+        finishedRef.current = true;
+        playChessMoveSound(res.move, res.inCheck);
+        window.setTimeout(() => sfx.play('solve'), 120);
+        setBaitStreak((s) => s + 1);
+        setBaitFen(res.nextFen);
+        setBaitLastMove(res.lastMove);
+        setBaitPhase('DONE');
+        setBaitStatusState({ kind: 'beat_solved' });
+        await updateSkillDna('baitResistance', 26, true);
+        await onRefreshData();
+        return;
+      }
+
       const res = await judgeBaitRefutationMove({
         fen: baitFen,
         from,
@@ -380,12 +467,20 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
                 ? `${formatMove(baitStatusState.move, { style: notationStyle })} is wrong (1 try left)`
                 : baitStatusState.kind === 'refuted'
                   ? `Punished! · ${displayExplanation}`
-                  : `${formatMove(baitStatusState.move, { style: notationStyle, inCheck: baitStatusState.inCheck })} · finish line`;
+                  : baitStatusState.kind === 'beat_nudge'
+                    ? `${formatMove(baitStatusState.move, { style: notationStyle })} works, but don't settle — find the stronger move!`
+                    : baitStatusState.kind === 'beat_solved'
+                      ? `Found the crushing move! · ${displayExplanation}`
+                      : `${formatMove(baitStatusState.move, { style: notationStyle, inCheck: baitStatusState.inCheck })} · finish line`;
 
   const baitStatusTone =
-    baitStatusState?.kind === 'real' || baitStatusState?.kind === 'refuted'
+    baitStatusState?.kind === 'real' ||
+    baitStatusState?.kind === 'refuted' ||
+    baitStatusState?.kind === 'beat_solved'
       ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
-      : baitStatusState?.kind === 'right_trap' || baitStatusState?.kind === 'continue'
+      : baitStatusState?.kind === 'right_trap' ||
+          baitStatusState?.kind === 'continue' ||
+          baitStatusState?.kind === 'beat_nudge'
         ? 'border-[#c8a15a]/35 bg-[#c8a15a]/12 text-[#ebd5a7]'
         : 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]';
 
@@ -398,7 +493,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
           mode={baitPhase === 'PROVE_REFUTE' && !checkingEngine ? 'play' : 'viewOnly'}
           lastMove={baitPhase === 'VERDICT' ? undefined : baitLastMove}
           shapes={
-            baitPhase === 'VERDICT'
+            baitPhase === 'VERDICT' || (bait.kind === 'beat_good_move' && baitPhase === 'PROVE_REFUTE')
               ? baitArrow
               : baitPhase === 'DONE'
                 ? baitReplayShapes
@@ -418,6 +513,32 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
         }}
       >
         <div className="space-y-4">
+          <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#120e0b] p-0.5 text-[11px]">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'trap_or_real', label: 'Trap / Real' },
+                { id: 'beat_good_move', label: 'Beat Good' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  if (modeFilter === opt.id) return;
+                  sfx.play('toggle');
+                  setModeFilter(opt.id);
+                  loadNextBait(poolSource, opt.id);
+                }}
+                className={`rounded-xs px-2.5 py-1 font-medium transition cursor-pointer ${
+                  modeFilter === opt.id ? 'bg-[#2a2018] text-[#dfbe7a]' : 'text-[#8a7a67] hover:text-[#dfd2bc]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
           <div className="flex items-baseline justify-between gap-2 border-b border-[#c8a15a]/12 pb-3">
             <div>
               <div className="flex flex-wrap items-baseline gap-2">

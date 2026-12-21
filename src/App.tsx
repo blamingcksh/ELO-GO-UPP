@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Brain,
   Crosshair,
@@ -9,13 +9,16 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { SettingsModal } from './components/SettingsModal';
 import { UpdatePrompt } from './components/UpdatePrompt';
 import { DEFAULT_SKILL_PROFILE, db, ensureSkillProfile } from './db/database';
 import { hashString } from './engine/hash';
 import { seedCoreCorpus } from './engine/importer';
+import { maiaEngine } from './engine/maiaEngine';
 import { notation, useNotationStyle } from './engine/notation';
 import type { OpeningLeakNode } from './engine/openingLeaks';
+import { computeRapidForensics } from './engine/rapidForensics';
 import { sfx } from './engine/soundHaptics';
 import { stockfish, type EngineState } from './engine/stockfish';
 import type {
@@ -24,10 +27,12 @@ import type {
   MomentRecord,
   NoveltyRecord,
   SkillProfileRecord,
+  SparringPositionRecord,
   StructureDepthRecord,
+  WoodpeckerSetRecord,
 } from './types';
 import { AutopsyArena } from './views/AutopsyArena';
-import { CognitiveGym } from './views/CognitiveGym';
+import { CognitiveGym, type GymMode } from './views/CognitiveGym';
 import { CommandDeck, type NavTab } from './views/CommandDeck';
 import { IsomorphicQueue } from './views/IsomorphicQueue';
 import { NoveltyForge } from './views/NoveltyForge';
@@ -43,6 +48,8 @@ export function App() {
   const [fsrsCards, setFsrsCards] = useState<FsrsCardRecord[]>([]);
   const [structures, setStructures] = useState<StructureDepthRecord[]>([]);
   const [novelties, setNovelties] = useState<NoveltyRecord[]>([]);
+  const [sparringPositions, setSparringPositions] = useState<SparringPositionRecord[]>([]);
+  const [woodpeckerSets, setWoodpeckerSets] = useState<WoodpeckerSetRecord[]>([]);
   const [booted, setBooted] = useState(false);
   const [soundOn, setSoundOn] = useState(() => sfx.isEnabled());
   const notationStyle = useNotationStyle();
@@ -50,15 +57,18 @@ export function App() {
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [pendingLeak, setPendingLeak] = useState<OpeningLeakNode | null>(null);
   const [reviewGameFilter, setReviewGameFilter] = useState<string | null>(null);
+  const [gymInitialMode, setGymInitialMode] = useState<GymMode | undefined>(undefined);
 
   const refreshData = useCallback(async () => {
-    const [p, g, m, f, s, n] = await Promise.all([
+    const [p, g, m, f, s, n, sp, wp] = await Promise.all([
       ensureSkillProfile(),
       db.games.orderBy('playedAt').reverse().toArray(),
       db.moments.toArray(),
       db.fsrsCards.toArray(),
       db.structureDepth.toArray(),
       db.novelties.orderBy('createdAt').reverse().toArray(),
+      db.sparringPositions.orderBy('createdAt').reverse().toArray(),
+      db.woodpeckerSets.orderBy('updatedAt').reverse().toArray(),
     ]);
     const gameTime = new Map(g.map((rec) => [rec.id, rec.playedAt]));
     const sortedMoments = [...m].sort((a, b) => {
@@ -72,6 +82,8 @@ export function App() {
     setFsrsCards(f);
     setStructures(s.sort((a, b) => b.visits - a.visits));
     setNovelties(n);
+    setSparringPositions(sp);
+    setWoodpeckerSets(wp);
     setNowTick(Date.now());
   }, []);
 
@@ -87,6 +99,7 @@ export function App() {
       await refreshData();
       setBooted(true);
       stockfish.init().catch(() => undefined);
+      void maiaEngine.checkCached();
     })();
 
     return () => {
@@ -108,6 +121,8 @@ export function App() {
   const avgDna = Math.round(
     Object.values(profile.dna).reduce((sum, v) => sum + v, 0) / Object.values(profile.dna).length
   );
+  const forensics = useMemo(() => computeRapidForensics(games, moments), [games, moments]);
+  const targetRating = forensics.estimatedUserElo ?? avgDna;
 
   const navItems: Array<{
     id: NavTab;
@@ -349,12 +364,13 @@ export function App() {
             <div className="h-2 w-2 rounded-full bg-[#c8a15a] animate-ping" />
           </div>
         ) : (
-          <>
+          <ErrorBoundary inline scopeName={navItems.find((i) => i.id === tab)?.label} resetKey={tab}>
             {tab === 'deck' && (
               <CommandDeck
                 profile={profile}
                 games={games}
                 moments={moments}
+                forensics={forensics}
                 noveltiesCount={novelties.length}
                 pendingMomentsCount={pendingMomentsCount}
                 dueFsrsCount={dueFsrsCount}
@@ -369,6 +385,10 @@ export function App() {
                   setReviewGameFilter(gameId);
                   setTab('autopsy');
                 }}
+                onOpenConvert={() => {
+                  setGymInitialMode('convert');
+                  setTab('gym');
+                }}
               />
             )}
             {tab === 'autopsy' && (
@@ -376,6 +396,8 @@ export function App() {
                 moments={moments}
                 games={games}
                 profile={profile}
+                userElo={forensics.estimatedUserElo ?? undefined}
+                eloSource={forensics.eloSource}
                 gameFilterId={reviewGameFilter}
                 onChangeGameFilter={setReviewGameFilter}
                 onRefreshData={refreshData}
@@ -386,11 +408,13 @@ export function App() {
             {tab === 'fsrs' && (
               <IsomorphicQueue
                 allCards={fsrsCards}
+                moments={moments}
+                woodpeckerSets={woodpeckerSets}
                 now={nowTick}
                 blindLensMode={profile.calibration.blindLensMode ?? true}
                 repeatSeconds={profile.calibration.repeatSeconds ?? 25}
                 thinkLockSeconds={profile.calibration.thinkLockSeconds ?? 0}
-                targetRating={avgDna}
+                targetRating={targetRating}
                 onRefreshData={refreshData}
                 onGoToAutopsy={() => setTab('autopsy')}
               />
@@ -400,6 +424,10 @@ export function App() {
                 profile={profile}
                 games={games}
                 moments={moments}
+                sparringPositions={sparringPositions}
+                userElo={forensics.estimatedUserElo}
+                eloSource={forensics.eloSource}
+                initialMode={gymInitialMode}
                 onRefreshData={refreshData}
               />
             )}
@@ -408,12 +436,14 @@ export function App() {
                 novelties={novelties}
                 games={games}
                 moments={moments}
+                userElo={forensics.estimatedUserElo}
+                eloSource={forensics.eloSource}
                 pendingLeak={pendingLeak}
                 onClearPendingLeak={() => setPendingLeak(null)}
                 onRefreshData={refreshData}
               />
             )}
-          </>
+          </ErrorBoundary>
         )}
       </main>
 

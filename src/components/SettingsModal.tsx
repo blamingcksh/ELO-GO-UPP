@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react';
+import { BrainCircuit, Download, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react';
 import { exportBackupToFile, restoreBackupFromFile } from '../db/backupHelpers';
 import {
   clearAllUserData,
   updateCalibration,
 } from '../db/database';
+import { maiaEngine, type MaiaStatus } from '../engine/maiaEngine';
 import { notation, useNotationStyle } from '../engine/notation';
 import { sfx } from '../engine/soundHaptics';
 import type { BrutalCalibration, MiningMode, SkillProfileRecord } from '../types';
@@ -24,8 +25,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [confirmReset, setConfirmReset] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [maiaStatus, setMaiaStatus] = useState<MaiaStatus>(() => maiaEngine.getStatus());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const maiaFileInputRef = useRef<HTMLInputElement | null>(null);
   const notationStyle = useNotationStyle();
+
+  useEffect(() => {
+    if (!open) return;
+    void maiaEngine.checkCached();
+    return maiaEngine.onStatusChange(setMaiaStatus);
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -97,6 +106,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     sfx.play('holdConfirm');
     setConfirmReset(false);
     setNotice({ type: 'ok', text: 'All local games, cards, and stats cleared.' });
+  };
+
+  const handleMaiaFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    sfx.play('toggle');
+    await maiaEngine.loadFromLocalFile(file);
   };
 
   return (
@@ -255,6 +272,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <div className="flex items-center justify-between gap-3">
               <div>
+                <div className="text-[#eae0ce]">2-Candidate Commit</div>
+                <div className="text-[11px] text-[#8a7a67]">
+                  Mark 2 candidate squares (or Forced) before moving to curb impulse
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => patchCal({ commitMode: !(cal.commitMode ?? false) })}
+                className={`rounded-sm border px-3 py-1 font-medium transition cursor-pointer ${
+                  (cal.commitMode ?? false)
+                    ? 'border-[#c8a15a]/45 bg-[#c8a15a]/15 text-[#dfbe7a]'
+                    : 'border-[#c8a15a]/20 bg-[#120e0b] text-[#8a7a67]'
+                }`}
+              >
+                {(cal.commitMode ?? false) ? 'On' : 'Off'}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
                 <div className="text-[#eae0ce]">Stockfish scan depth</div>
                 <div className="text-[11px] text-[#8a7a67]">Fast for mobile, Deep for multi-move lines</div>
               </div>
@@ -366,6 +403,128 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="w-24 accent-[#c8a15a] cursor-pointer"
                 />
                 <span className="w-9 text-right font-mono text-[#dfbe7a]">{cal.baitSeconds}s</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Human AI Pack (Maia-2) */}
+          <div className="space-y-3 border-t border-[#c8a15a]/12 pt-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-medium tracking-wide text-[#c8a15a]">
+                <BrainCircuit className="h-3.5 w-3.5" />
+                <span>Human AI Pack (Maia-2)</span>
+              </div>
+              <span
+                className={`rounded-xs border px-2 py-0.5 text-[10px] font-medium ${
+                  maiaStatus.state === 'ready'
+                    ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
+                    : maiaStatus.state === 'error'
+                      ? 'border-[#a6342f]/45 bg-[#a6342f]/15 text-[#e58982]'
+                      : maiaStatus.state === 'downloading' || maiaStatus.state === 'loading'
+                        ? 'border-[#c8a15a]/45 bg-[#c8a15a]/15 text-[#dfbe7a]'
+                        : 'border-[#c8a15a]/20 bg-[#120e0b] text-[#8a7a67]'
+                }`}
+              >
+                {maiaStatus.state === 'ready'
+                  ? maiaStatus.enabled
+                    ? 'Ready'
+                    : 'Paused'
+                  : maiaStatus.state === 'downloading'
+                    ? `Downloading ${maiaStatus.progressPct}%`
+                    : maiaStatus.state === 'loading'
+                      ? 'Initializing...'
+                      : maiaStatus.state === 'error'
+                        ? 'Error'
+                        : 'Not installed'}
+              </span>
+            </div>
+
+            <div className="text-[11px] text-[#8a7a67]">
+              Optional offline neural model (~81 MB, cached in browser) for human-like sparring,
+              realistic traps, and post-solve human move odds. Never downloads automatically.
+            </div>
+
+            {(maiaStatus.state === 'downloading' || maiaStatus.state === 'loading') && (
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#120e0b]">
+                <div
+                  className="h-full bg-[#c8a15a] transition-all duration-200"
+                  style={{ width: `${Math.max(4, maiaStatus.progressPct)}%` }}
+                />
+              </div>
+            )}
+
+            {maiaStatus.errorMsg && (
+              <div className="rounded-sm border border-[#a6342f]/40 bg-[#a6342f]/12 px-2.5 py-1.5 text-[11px] text-[#e58982]">
+                {maiaStatus.errorMsg}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {maiaStatus.state !== 'ready' && (
+                  <button
+                    type="button"
+                    disabled={maiaStatus.state === 'downloading' || maiaStatus.state === 'loading'}
+                    onClick={() => {
+                      sfx.play('toggle');
+                      void maiaEngine.downloadAndInit();
+                    }}
+                    className="flex items-center gap-1.5 rounded-sm border border-[#c8a15a]/35 bg-[#c8a15a]/15 px-3 py-1.5 text-xs font-medium text-[#dfbe7a] transition hover:bg-[#c8a15a]/25 disabled:opacity-45 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Download (~81 MB)
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={maiaStatus.state === 'downloading' || maiaStatus.state === 'loading'}
+                  onClick={() => maiaFileInputRef.current?.click()}
+                  className="flex items-center gap-1.5 rounded-sm border border-[#c8a15a]/25 bg-[#140f0b] px-3 py-1.5 text-xs font-medium text-[#d4c4ac] hover:border-[#c8a15a]/50 hover:text-[#f4ead8] disabled:opacity-45 cursor-pointer"
+                >
+                  <Upload className="h-3.5 w-3.5 text-[#c8a15a]" />
+                  Load .onnx
+                </button>
+                <input
+                  ref={maiaFileInputRef}
+                  type="file"
+                  accept=".onnx,application/octet-stream"
+                  onChange={handleMaiaFile}
+                  className="hidden"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                {maiaStatus.cached && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sfx.play('toggle');
+                      maiaEngine.setEnabled(!maiaStatus.enabled);
+                    }}
+                    className={`rounded-sm border px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                      maiaStatus.enabled
+                        ? 'border-[#4c8662]/45 bg-[#4c8662]/15 text-[#88c29d]'
+                        : 'border-[#c8a15a]/20 bg-[#120e0b] text-[#8a7a67]'
+                    }`}
+                  >
+                    {maiaStatus.enabled ? 'Enabled' : 'Disabled'}
+                  </button>
+                )}
+
+                {(maiaStatus.cached || maiaStatus.state === 'ready' || maiaStatus.state === 'error') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sfx.play('toggle');
+                      void maiaEngine.deleteCachedModel();
+                    }}
+                    className="flex items-center gap-1 rounded-sm border border-[#a6342f]/35 bg-[#a6342f]/12 px-2.5 py-1.5 text-xs font-medium text-[#e58982] hover:bg-[#a6342f]/25 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete Cache
+                  </button>
+                )}
               </div>
             </div>
           </div>

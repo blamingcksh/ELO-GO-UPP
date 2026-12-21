@@ -5,6 +5,7 @@ import type { GameRecord, MomentRecord, TacticalFingerprint } from '../../types'
 import {
   buildNeutralBaitPrompt,
   extractUserGameBaits,
+  forgeAntiEinstellungFromItem,
   generateBaitChallenge,
 } from '../baitGenerator';
 import { applyUciMove } from '../physics';
@@ -201,5 +202,52 @@ describe('baitGenerator — unlimited zero-tell Trap or Real', () => {
     expect(trap.isSound).toBe(false);
     expect(trap.refutationPvUci.length).toBeGreaterThanOrEqual(1);
     expect(applyUciMove(new Chess(trap.fen), trap.temptingUci)).toBeTruthy();
+  });
+
+  it('forges Anti-Einstellung Beat Good Move challenges only when move 2 is good and move 1 crushes', async () => {
+    const sample = CORE_CORPUS[0];
+    const c = new Chess(sample.fen);
+    const legals = c.moves({ verbose: true }).map((m) => `${m.from}${m.to}${m.promotion ?? ''}`);
+    const m1 = legals[0];
+    const m2 = legals[1];
+
+    const crushingAnalyzer: EngineAnalyzer = {
+      analyze: async () => ({
+        bestMove: m1,
+        lines: [
+          { multipv: 1, depth: 10, scoreCp: 480, mate: null, pv: [m1], winProbStm: 86 },
+          { multipv: 2, depth: 10, scoreCp: 90, mate: null, pv: [m2], winProbStm: 62 },
+        ],
+      }),
+    };
+    const res = await forgeAntiEinstellungFromItem(sample, crushingAnalyzer);
+    expect(res).not.toBeNull();
+    expect(res!.kind).toBe('beat_good_move');
+    expect(res!.temptingUci).toBe(m2);
+    expect(res!.betterPvUci?.[0]).toBe(m1);
+
+    // Equal lines must be rejected
+    const equalAnalyzer: EngineAnalyzer = {
+      analyze: async () => ({
+        bestMove: m1,
+        lines: [
+          { multipv: 1, depth: 10, scoreCp: 100, mate: null, pv: [m1], winProbStm: 63 },
+          { multipv: 2, depth: 10, scoreCp: 85, mate: null, pv: [m2], winProbStm: 61 },
+        ],
+      }),
+    };
+    expect(await forgeAntiEinstellungFromItem(sample, equalAnalyzer)).toBeNull();
+
+    // Losing move 2 must be rejected (that's a Trap, not Anti-Einstellung)
+    const losingSecondAnalyzer: EngineAnalyzer = {
+      analyze: async () => ({
+        bestMove: m1,
+        lines: [
+          { multipv: 1, depth: 10, scoreCp: 480, mate: null, pv: [m1], winProbStm: 86 },
+          { multipv: 2, depth: 10, scoreCp: -250, mate: null, pv: [m2], winProbStm: 28 },
+        ],
+      }),
+    };
+    expect(await forgeAntiEinstellungFromItem(sample, losingSecondAnalyzer)).toBeNull();
   });
 });

@@ -3,7 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { CORE_CORPUS } from '../../data/tacticsCorpus';
 import type { Color } from '../../types';
 import { applyUciMove } from '../physics';
-import { buildVizPrompt, type VizPromptKind } from '../vizPrompts';
+import {
+  buildBlindFinishChallenge,
+  buildVizPrompt,
+  findVacatedRayTargets,
+  type VizPromptKind,
+} from '../vizPrompts';
 
 describe('vizPrompts — non-giveaway geometry visualization questions', () => {
   it('generates valid non-giveaway prompts across all 52 CORE_CORPUS seeds with variety', () => {
@@ -98,5 +103,33 @@ describe('vizPrompts — non-giveaway geometry visualization questions', () => {
       }
     }
     expect(kinds.size).toBeGreaterThanOrEqual(3);
+  });
+
+  it('detects VACATED_RAY_ATTACK when a moving piece opens a slider ray onto a non-pawn target', () => {
+    // White Rook on e1, White Knight on e4 blocking Black Queen on e8. Moving Ne4->f6 opens Re1->Qe8!
+    const startFen = '4q2k/8/8/8/4N3/8/8/4R2K w - - 0 1';
+    const sim = new Chess(startFen);
+    applyUciMove(sim, 'e4f6');
+    const finalFen = sim.fen();
+
+    const hits = findVacatedRayTargets(startFen, finalFen, ['e4f6']);
+    expect(hits.some((h) => h.slider === 'e1' && h.vacated === 'e4' && h.target === 'e8')).toBe(true);
+  });
+
+  it('builds valid Stepping-Stone Blind Finish challenges across CORE_CORPUS', () => {
+    let builtCount = 0;
+    for (const item of CORE_CORPUS) {
+      if (item.pvUci.length < 3) continue;
+      const ch = buildBlindFinishChallenge(item, 2);
+      if (!ch) continue;
+      builtCount++;
+      expect(ch.prefixUci.length % 2).toBe(0);
+      expect(ch.hiddenTurn).toBe(ch.orientation);
+      expect(ch.expectedFinishPv.length).toBeGreaterThanOrEqual(1);
+      const check = new Chess(ch.hiddenFen);
+      expect(check.isGameOver()).toBe(false);
+      expect(applyUciMove(check, ch.expectedFinishPv[0])).not.toBeNull();
+    }
+    expect(builtCount).toBeGreaterThanOrEqual(15);
   });
 });

@@ -30,10 +30,13 @@ import {
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
 import { stockfish } from '../engine/stockfish';
 import { useSwipe } from '../hooks/useGestures';
-import type { Color, FsrsCardRecord, FsrsStage } from '../types';
+import type { Color, FsrsCardRecord, FsrsStage, MomentRecord, WoodpeckerSetRecord } from '../types';
+import { WoodpeckerSprint } from './WoodpeckerSprint';
 
 interface IsomorphicQueueProps {
   allCards: FsrsCardRecord[];
+  moments?: MomentRecord[];
+  woodpeckerSets?: WoodpeckerSetRecord[];
   now?: number;
   blindLensMode?: boolean;
   repeatSeconds?: number;
@@ -62,6 +65,8 @@ const TRANSFORM_BADGE: Record<ResolvedFsrsDrill['transformApplied'], string | nu
 
 export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   allCards,
+  moments = [],
+  woodpeckerSets = [],
   now: nowProp,
   blindLensMode = true,
   repeatSeconds = 25,
@@ -70,6 +75,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   onRefreshData,
   onGoToAutopsy,
 }) => {
+  const [repeatMode, setRepeatMode] = useState<'fsrs' | 'woodpecker'>('fsrs');
   const notationStyle = useNotationStyle();
   const [practiceEarly, setPracticeEarly] = useState(false);
   const [earlyIdx, setEarlyIdx] = useState(0);
@@ -462,57 +468,115 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
     }
   };
 
-  if (allCards.length === 0) {
-    return (
-      <div className="flex h-[65vh] flex-col items-center justify-center gap-4 text-center">
-        <Layers className="h-8 w-8 text-[#756756]" />
-        <div className="font-serif text-lg italic text-[#9e8f7b]">Nothing to repeat yet</div>
+  const modeBar = (
+    <div className="mb-4 flex items-center justify-between gap-2">
+      <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#16110d] p-0.5 text-xs">
         <button
           type="button"
-          onClick={onGoToAutopsy}
-          className="rounded-sm bg-[#c8a15a] px-4 py-2 text-xs font-semibold text-[#140f0b] hover:bg-[#d9b672] cursor-pointer"
+          onClick={() => {
+            if (repeatMode !== 'fsrs') sfx.play('toggle');
+            setRepeatMode('fsrs');
+          }}
+          className={`rounded-xs px-3 py-1 font-medium transition cursor-pointer ${
+            repeatMode === 'fsrs'
+              ? 'bg-[#2a2018] text-[#f4ead8]'
+              : 'text-[#8c7b67] hover:text-[#dfd2bc]'
+          }`}
         >
-          Open Review
+          FSRS Transfer
         </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (repeatMode !== 'woodpecker') sfx.play('toggle');
+            setRepeatMode('woodpecker');
+          }}
+          className={`rounded-xs px-3 py-1 font-medium transition cursor-pointer ${
+            repeatMode === 'woodpecker'
+              ? 'bg-[#2a2018] text-[#dfbe7a]'
+              : 'text-[#8c7b67] hover:text-[#dfd2bc]'
+          }`}
+        >
+          Woodpecker Sprint
+        </button>
+      </div>
+    </div>
+  );
+
+  if (repeatMode === 'woodpecker') {
+    return (
+      <div>
+        {modeBar}
+        <WoodpeckerSprint
+          moments={moments}
+          woodpeckerSets={woodpeckerSets}
+          targetRating={targetRating ?? 1400}
+          onRefreshData={onRefreshData}
+        />
+      </div>
+    );
+  }
+
+  if (allCards.length === 0) {
+    return (
+      <div>
+        {modeBar}
+        <div className="flex h-[58vh] flex-col items-center justify-center gap-4 text-center">
+          <Layers className="h-8 w-8 text-[#756756]" />
+          <div className="font-serif text-lg italic text-[#9e8f7b]">Nothing to repeat yet</div>
+          <button
+            type="button"
+            onClick={onGoToAutopsy}
+            className="rounded-sm bg-[#c8a15a] px-4 py-2 text-xs font-semibold text-[#140f0b] hover:bg-[#d9b672] cursor-pointer"
+          >
+            Open Review
+          </button>
+        </div>
       </div>
     );
   }
 
   if (activeCard && (loadingDrill || !drill)) {
     return (
-      <div className="flex h-[65vh] flex-col items-center justify-center gap-3 text-center">
-        <div className="h-2.5 w-2.5 rounded-full bg-[#c8a15a] animate-ping" />
-        <div className="text-xs text-[#9e8f7b]">Finding matching puzzle board...</div>
+      <div>
+        {modeBar}
+        <div className="flex h-[58vh] flex-col items-center justify-center gap-3 text-center">
+          <div className="h-2.5 w-2.5 rounded-full bg-[#c8a15a] animate-ping" />
+          <div className="text-xs text-[#9e8f7b]">Finding matching puzzle board...</div>
+        </div>
       </div>
     );
   }
 
   if (!activeCard || !drill) {
     return (
-      <div className="flex h-[65vh] flex-col items-center justify-center gap-4 text-center">
-        <Check className="h-8 w-8 text-[#69a37e]" />
-        <div className="font-serif text-xl italic text-[#d4c4ac]">All caught up</div>
-        {earliestFutureDue && (
-          <div className="font-mono text-xs text-[#8a7a67]">
-            Next card due {formatNextDue(earliestFutureDue, now)}
+      <div>
+        {modeBar}
+        <div className="flex h-[58vh] flex-col items-center justify-center gap-4 text-center">
+          <Check className="h-8 w-8 text-[#69a37e]" />
+          <div className="font-serif text-xl italic text-[#d4c4ac]">All caught up</div>
+          {earliestFutureDue && (
+            <div className="font-mono text-xs text-[#8a7a67]">
+              Next card due {formatNextDue(earliestFutureDue, now)}
+            </div>
+          )}
+          <div className="flex flex-wrap justify-center gap-2 text-[11px] text-[#9e8f7b]">
+            <span className="salon-inset rounded-sm px-2.5 py-1">Exact: {stageCounts.ANCHOR}</span>
+            <span className="salon-inset rounded-sm px-2.5 py-1">Board 1: {stageCounts.ISOMORPHIC_1}</span>
+            <span className="salon-inset rounded-sm px-2.5 py-1">Board 2: {stageCounts.ISOMORPHIC_2}</span>
+            <span className="salon-inset rounded-sm px-2.5 py-1">Mastered: {stageCounts.MASTERED}</span>
           </div>
-        )}
-        <div className="flex flex-wrap justify-center gap-2 text-[11px] text-[#9e8f7b]">
-          <span className="salon-inset rounded-sm px-2.5 py-1">Exact: {stageCounts.ANCHOR}</span>
-          <span className="salon-inset rounded-sm px-2.5 py-1">Board 1: {stageCounts.ISOMORPHIC_1}</span>
-          <span className="salon-inset rounded-sm px-2.5 py-1">Board 2: {stageCounts.ISOMORPHIC_2}</span>
-          <span className="salon-inset rounded-sm px-2.5 py-1">Mastered: {stageCounts.MASTERED}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setPracticeEarly(true);
+              setPinnedCardId(allCards[0]?.id ?? null);
+            }}
+            className="rounded-sm border border-[#c8a15a]/30 bg-[#1b1511] px-4 py-2 text-xs font-medium text-[#dfbe7a] hover:border-[#c8a15a] cursor-pointer"
+          >
+            Practice early ({allCards.length})
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setPracticeEarly(true);
-            setPinnedCardId(allCards[0]?.id ?? null);
-          }}
-          className="rounded-sm border border-[#c8a15a]/30 bg-[#1b1511] px-4 py-2 text-xs font-medium text-[#dfbe7a] hover:border-[#c8a15a] cursor-pointer"
-        >
-          Practice early ({allCards.length})
-        </button>
       </div>
     );
   }
@@ -538,6 +602,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
 
   return (
     <div className="space-y-4">
+      {modeBar}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2.5">
           <span

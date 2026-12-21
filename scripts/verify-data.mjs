@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Chess } from 'chess.js';
 import { RAW_CORPUS_SEEDS, BAIT_DRILLS } from '../src/data/corpusSeeds.ts';
+import { CORE_ENDGAMES } from '../src/data/coreEndgames.ts';
 import { SAMPLE_GAMES } from '../src/data/sampleGames.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -176,10 +177,32 @@ if (!fs.existsSync(poolPath)) {
   }
 }
 
+console.log(`Verifying ${CORE_ENDGAMES.length} core endgames...`);
+for (const eg of CORE_ENDGAMES) {
+  try {
+    const chess = new Chess(eg.fen);
+    if (chess.turn() !== eg.userColor) {
+      console.error(`[ENDGAME FAIL] ${eg.id} turn mismatch: ${chess.turn()} !== ${eg.userColor}`);
+      errors++;
+    }
+    if (chess.inCheck()) {
+      console.error(`[ENDGAME FAIL] ${eg.id} starts in check`);
+      errors++;
+    }
+    if (chess.isGameOver()) {
+      console.error(`[ENDGAME FAIL] ${eg.id} starts already game over`);
+      errors++;
+    }
+  } catch (err) {
+    console.error(`[ENDGAME FAIL] ${eg.id}:`, err instanceof Error ? err.message : err);
+    errors++;
+  }
+}
+
 if (errors > 0) {
   console.error(`Verification FAILED with ${errors} error(s).`);
   process.exit(1);
 }
 console.log(
-  `ALL DATA VERIFIED SUCCESSFULLY: ${RAW_CORPUS_SEEDS.length} core seeds, ${poolCount} Lichess isomorphic puzzles, ${BAIT_DRILLS.length} bait drills, ${SAMPLE_GAMES.length} sample games.`
+  `ALL DATA VERIFIED SUCCESSFULLY: ${RAW_CORPUS_SEEDS.length} core seeds, ${poolCount} Lichess isomorphic puzzles, ${BAIT_DRILLS.length} bait drills, ${CORE_ENDGAMES.length} core endgames, ${SAMPLE_GAMES.length} sample games.`
 );

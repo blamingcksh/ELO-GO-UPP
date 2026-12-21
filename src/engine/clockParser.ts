@@ -1,4 +1,4 @@
-import type { TimeControlClass, TimeControlFilter, TimePressureTag } from '../types';
+import type { Color, TimeControlClass, TimeControlFilter, TimePressureTag } from '../types';
 
 export interface ParsedTimeControl {
   raw?: string;
@@ -204,18 +204,49 @@ export function extractPlyClocks(pgn: string): Array<number | null> {
 }
 
 /**
- * Classifies per-ply time pressure based on think duration and remaining clock before moving.
+ * Classifies per-ply time pressure relative to the game's base time and increment.
  */
 export function classifyTimePressure(
   thinkSeconds: number | null,
-  clockRemainingSec: number | null
+  clockRemainingSec: number | null,
+  tc?: ParsedTimeControl
 ): TimePressureTag | undefined {
-  if (clockRemainingSec !== null && clockRemainingSec <= 45) {
+  const base = tc?.baseSec ?? null;
+  const inc = tc?.incSec ?? 0;
+
+  const timeTroubleThreshold =
+    base === null
+      ? 45
+      : inc > 0
+        ? Math.max(20, Math.min(60, Math.max(base * 0.1, inc * 3)))
+        : Math.max(10, Math.min(60, base * 0.1));
+
+  if (clockRemainingSec !== null && clockRemainingSec <= timeTroubleThreshold) {
     return 'TIME_TROUBLE';
   }
-  if (thinkSeconds !== null && thinkSeconds <= 5 && clockRemainingSec !== null && clockRemainingSec >= 180) {
+
+  const overthinkMinClock = base !== null ? Math.min(60, base * 0.25) : 60;
+  if (
+    thinkSeconds !== null &&
+    clockRemainingSec !== null &&
+    clockRemainingSec >= overthinkMinClock &&
+    thinkSeconds > clockRemainingSec * 0.2 &&
+    thinkSeconds >= 25
+  ) {
+    return 'OVERTHINK';
+  }
+
+  const impulseMaxThink = inc > 0 ? Math.max(4, Math.min(6, inc * 0.5)) : 5;
+  const impulseMinClock = base !== null ? Math.max(30, base * 0.35) : 180;
+  if (
+    thinkSeconds !== null &&
+    thinkSeconds <= impulseMaxThink &&
+    clockRemainingSec !== null &&
+    clockRemainingSec >= impulseMinClock
+  ) {
     return 'IMPULSE';
   }
+
   if (thinkSeconds !== null) {
     return 'NORMAL';
   }
@@ -223,11 +254,12 @@ export function classifyTimePressure(
 }
 
 /**
- * Computes per-ply remaining clock, think time, and time-pressure tag from a PGN.
+ * Computes per-ply remaining clock, think time, and relative time-pressure tag from a PGN.
  */
 export function computePlyClockMetrics(pgn: string): PlyClockMetric[] {
   const clocks = extractPlyClocks(pgn);
-  const { baseSec, incSec } = parseTimeControlHeader(pgn);
+  const tc = parseTimeControlHeader(pgn);
+  const { baseSec, incSec } = tc;
 
   return clocks.map((afterClock, idx) => {
     const prevClock = idx >= 2 ? clocks[idx - 2] : baseSec;
@@ -236,7 +268,7 @@ export function computePlyClockMetrics(pgn: string): PlyClockMetric[] {
       prevClock !== null && afterClock !== null
         ? Math.max(0, Math.round((prevClock + incSec - afterClock) * 10) / 10)
         : null;
-    const timePressureTag = classifyTimePressure(thinkSeconds, clockRemainingSec);
+    const timePressureTag = classifyTimePressure(thinkSeconds, clockRemainingSec, tc);
 
     return {
       clockRemainingSec,
@@ -244,4 +276,53 @@ export function computePlyClockMetrics(pgn: string): PlyClockMetric[] {
       timePressureTag,
     };
   });
+}
+
+export interface GameClockSummary {
+  move15ClockPct: number | null;
+  baseSec: number | null;
+  incSec: number;
+  overthinkPlies: number[];
+}
+
+/**
+ * Summarizes Move-15 clock health and non-opening OVERTHINK (>20% remaining clock) user plies.
+ */
+export function computeGameClockSummary(pgn: string, userColor: Color): GameClockSummary {
+  const tc = parseTimeControlHeader(pgn);
+  const metrics = computePlyClockMetrics(pgn);
+  const userParity = userColor === 'w' ? 0 : 1;
+
+  let move15ClockPct: number | null = null;
+  if (tc.baseSec && tc.baseSec > 0 && metrics.length >= 28) {
+    const candidatePlies = userColor === 'w' ? [28, 30, 26] : [29, 27, 31];
+    for (const p of candidatePlies) {
+      const m = metrics[p];
+      if (m && m.clockRemainingSec !== null) {
+        const rawPct = Math.round((m.clockRemainingSec / tc.baseSec) * 100);
+        move15ClockPct = Math.max(0, Math.min(120, rawPct));
+        break;
+      }
+    }
+  }
+
+  const overthinkPlies: number[] = [];
+  for (let ply = 10; ply < metrics.length; ply++) {
+    if (ply % 2 !== userParity) continue;
+    if (metrics[ply]?.timePressureTag === 'OVERTHINK') {
+      overthinkPlies.push(ply);
+    }
+  }
+
+  // Sort longest thinks first so surgical MultiPV=2 checks focus on the biggest drains
+  overthinkPlies.sort(
+    (a, b) => (metrics[b]?.thinkSeconds ?? 0) - (metrics[a]?.thinkSeconds ?? 0)
+  );
+
+  return {
+    move15ClockPct,
+    baseSec: tc.baseSec,
+    incSec: tc.incSec,
+    overthinkPlies,
+  };
 }

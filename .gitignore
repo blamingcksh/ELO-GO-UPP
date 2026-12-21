@@ -1,6 +1,7 @@
 node_modules/
 dist/
 public/stockfish/
+public/ort/
 public/version.json
 src/generated/
 .DS_Store

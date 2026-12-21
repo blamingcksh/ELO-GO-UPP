@@ -7,11 +7,19 @@ export type AutopsyLens =
   | 'MISSED_PUNISHMENT'
   | 'STEELMAN_DUEL'
   | 'INITIATIVE_DROP'
-  | 'QUIET_IMPROVEMENT';
+  | 'QUIET_IMPROVEMENT'
+  | 'TIME_BLEED';
 
 export type TimeControlClass = 'bullet' | 'blitz' | 'rapid' | 'classical' | 'unknown';
 export type TimeControlFilter = 'all' | 'rapid_plus' | 'blitz_plus';
-export type TimePressureTag = 'IMPULSE' | 'TIME_TROUBLE' | 'NORMAL';
+export type TimePressureTag = 'IMPULSE' | 'TIME_TROUBLE' | 'OVERTHINK' | 'NORMAL';
+export type GameTermination =
+  | 'checkmate'
+  | 'resign'
+  | 'time_forfeit'
+  | 'draw'
+  | 'abandoned'
+  | 'unknown';
 
 export type FailureMode =
   | 'Tunnel Vision'
@@ -62,6 +70,15 @@ export interface GameRecord {
   timeControl?: TimeControlClass;
   rawTimeControl?: string;
   openingName?: string;
+  userElo?: number;
+  oppElo?: number;
+  termination?: GameTermination;
+  peakWinProb?: number;
+  minWinProb?: number;
+  move15ClockPct?: number;
+  blunderCount?: number;
+  cascadeBlunders?: number;
+  phaseBlunders?: { opening: number; middlegame: number; endgame: number };
 }
 
 export interface CausalAnalysis {
@@ -138,6 +155,8 @@ export interface BaitDrillItem {
   refutationPvUci: string[]; // if isSound is false, opponent's killer refutation; if true, best continuation
   explanation: string;
   rating: number;
+  kind?: 'trap_or_real' | 'beat_good_move';
+  betterPvUci?: string[];
 }
 
 export interface SkillDna {
@@ -162,6 +181,7 @@ export interface BrutalCalibration {
   blindLensMode?: boolean;
   thinkLockSeconds?: number;
   repeatSeconds?: number;
+  commitMode?: boolean;
 }
 
 export interface SkillProfileRecord {
@@ -202,4 +222,55 @@ export interface NoveltyRecord {
   telemetry: NoveltyTelemetry;
   refutationPv?: string[];
   createdAt: number;
+}
+
+export type SparringKind = 'BLOWN_WIN' | 'SURVIVAL' | 'CORE_ENDGAME';
+
+export interface SparringPositionRecord {
+  id: string;
+  kind: SparringKind;
+  gameId?: string;
+  title: string;
+  subtitle: string;
+  fen: string;
+  userColor: Color;
+  initialClockSec: number;
+  incrementSec: number;
+  startWinProb: number;
+  targetElo?: number;
+  goal: 'win' | 'hold';
+  moveNumber?: number;
+  attempts: number;
+  solvedCount: number;
+  lastPlayedAt?: number;
+  createdAt: number;
+}
+
+export interface WoodpeckerCycleStat {
+  cycle: 1 | 2 | 3;
+  completedAt: number;
+  total: number;
+  correct: number;
+  medianSec: number;
+  accuracyPct: number;
+}
+
+export interface WoodpeckerSetRecord {
+  id: string;
+  name: string;
+  items: Array<{
+    id: string;
+    fen: string;
+    pvUci: string[];
+    motifs: Motif[];
+    rating: number;
+    title: string;
+  }>;
+  currentCycle: 1 | 2 | 3;
+  currentIndex: number;
+  currentTimesSec: number[];
+  currentCorrect: number;
+  cycleHistory: WoodpeckerCycleStat[];
+  createdAt: number;
+  updatedAt: number;
 }

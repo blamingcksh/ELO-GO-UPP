@@ -1,5 +1,6 @@
 import { Chess, type Move } from 'chess.js';
 import type { BaitDrillItem, Color, CorpusItem, GameRecord, MomentRecord } from '../types';
+import { normalizeEloForMaia } from './maiaAdapter';
 import { formatMotifLabel } from './notation';
 import { normalizePositionFen } from './openingLeaks';
 import {
@@ -219,19 +220,59 @@ export function extractUserGameBaits(
   return out;
 }
 
-function getForcingTrapCandidates(fen: string, bestUci: string): Move[] {
+export type MaiaMovePredictor = (
+  fen: string,
+  eloSelf: number,
+  eloOppo?: number
+) => Promise<{ moves: Array<{ uci: string; prob: number }> } | null>;
+
+async function getTrapCandidates(
+  fen: string,
+  bestUci: string,
+  opts?: { userElo?: number | null; eloSource?: GameRecord['source'] | null; maiaPredictor?: MaiaMovePredictor }
+): Promise<Move[]> {
   try {
     const chess = new Chess(fen);
     const moves = chess.moves({ verbose: true });
-    const candidates = moves.filter(
+    const byUci = new Map<string, Move>();
+    for (const mv of moves) {
+      byUci.set(moveToUci(mv), mv);
+    }
+
+    const forcing = moves.filter(
       (mv) => moveToUci(mv) !== bestUci && (Boolean(mv.captured) || mv.san.includes('+'))
     );
-    candidates.sort((a, b) => {
+    forcing.sort((a, b) => {
       const aCapVal = a.captured ? PIECE_VALUES[a.captured] : 0;
       const bCapVal = b.captured ? PIECE_VALUES[b.captured] : 0;
       return bCapVal - aCapVal || Number(b.san.includes('+')) - Number(a.san.includes('+'));
     });
-    return candidates;
+
+    if (opts?.maiaPredictor) {
+      const normElo = normalizeEloForMaia(opts.userElo, opts.eloSource);
+      const pred = await opts.maiaPredictor(fen, normElo, normElo).catch(() => null);
+      if (pred && Array.isArray(pred.moves)) {
+        const humanTraps: Move[] = [];
+        const seen = new Set<string>();
+        for (const cand of pred.moves) {
+          if (cand.prob < 0.18 || cand.uci === bestUci || seen.has(cand.uci)) continue;
+          const legal = byUci.get(cand.uci);
+          if (legal) {
+            seen.add(cand.uci);
+            humanTraps.push(legal);
+          }
+        }
+        if (humanTraps.length > 0) {
+          for (const f of forcing) {
+            const u = moveToUci(f);
+            if (!seen.has(u)) humanTraps.push(f);
+          }
+          return humanTraps;
+        }
+      }
+    }
+
+    return forcing;
   } catch {
     return [];
   }
@@ -239,9 +280,10 @@ function getForcingTrapCandidates(fen: string, bestUci: string): Move[] {
 
 async function forgeTrapFromItem(
   item: CorpusItem,
-  analyzer: EngineAnalyzer
+  analyzer: EngineAnalyzer,
+  maiaOpts?: { userElo?: number | null; eloSource?: GameRecord['source'] | null; maiaPredictor?: MaiaMovePredictor }
 ): Promise<DynamicBaitChallenge | null> {
-  const candidates = getForcingTrapCandidates(item.fen, item.pvUci[0] ?? '');
+  const candidates = await getTrapCandidates(item.fen, item.pvUci[0] ?? '', maiaOpts);
   if (candidates.length === 0) return null;
 
   let beforeWinMover: number | null = null;
@@ -387,6 +429,60 @@ async function forgeRealFromUserPosition(
   }
 }
 
+export async function forgeAntiEinstellungFromItem(
+  item: CorpusItem,
+  analyzer: EngineAnalyzer = stockfish
+): Promise<DynamicBaitChallenge | null> {
+  if (item.pvUci.length < 2) return null;
+  try {
+    const res = await analyzer.analyze(item.fen, { depth: 10, multiPv: 2, movetime: 110 });
+    if (res.lines.length < 2) return null;
+    const [line1, line2] = res.lines;
+    const bestUci = line1.pv[0];
+    const goodUci = line2.pv[0];
+    if (!bestUci || !goodUci || bestUci === goodUci) return null;
+
+    const chess = new Chess(item.fen);
+    const turn = chess.turn() as Color;
+    const win1 = winProbForColor(line1, turn, turn);
+    const win2 = winProbForColor(line2, turn, turn);
+    const mate1 = line1.mate !== null ? line1.mate : null;
+    const mate2 = line2.mate !== null ? line2.mate : null;
+
+    // Move 2 must be genuinely good/playable (avoiding losing traps)
+    const move2IsGood = win2 >= 58 || (mate2 !== null && mate2 >= 3);
+    if (!move2IsGood) return null;
+
+    // Move 1 must be decisively stronger (big win% gap or much shorter forced mate)
+    const shortMateGap =
+      mate1 !== null && mate1 > 0 && mate1 <= 2 && (mate2 === null || mate2 >= 4);
+    const winGap = win1 - win2 >= 14;
+    if (!shortMateGap && !winGap) return null;
+
+    const goodSan = uciToSan(item.fen, goodUci);
+    const bestSan = uciToSan(item.fen, bestUci);
+    const bestPv = line1.pv.slice(0, 5);
+    return {
+      id: `anti-einst-${item.id}-${goodUci}`,
+      fen: item.fen,
+      kind: 'beat_good_move',
+      title: `Beat ${goodSan} with ${bestSan}`,
+      neutralPrompt: 'Good move shown — find the CRUSHING move!',
+      temptingUci: goodUci,
+      isSound: true,
+      refutationPvUci: bestPv,
+      betterPvUci: bestPv,
+      explanation: `${goodSan} is playable, but ${bestSan} is far stronger${
+        shortMateGap ? ` (mate in ${mate1}!)` : ` (+${Math.round(win1 - win2)}% better)`
+      }.`,
+      rating: item.rating,
+      sourceMeta: item.gameMeta,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function generateBaitChallenge(params: {
   libraryPool: CorpusItem[];
   userPool: CorpusItem[];
@@ -396,6 +492,10 @@ export async function generateBaitChallenge(params: {
   roundIdx: number;
   seenIds: Set<string>;
   wantSound?: boolean;
+  modeFilter?: 'all' | 'trap_or_real' | 'beat_good_move';
+  userElo?: number | null;
+  eloSource?: GameRecord['source'] | null;
+  maiaPredictor?: MaiaMovePredictor;
   analyzer?: EngineAnalyzer;
 }): Promise<DynamicBaitChallenge> {
   const {
@@ -407,8 +507,28 @@ export async function generateBaitChallenge(params: {
     roundIdx,
     seenIds,
     wantSound = Math.random() < 0.5,
+    modeFilter = 'all',
+    userElo,
+    eloSource,
+    maiaPredictor,
     analyzer = stockfish,
   } = params;
+  const maiaOpts = maiaPredictor ? { userElo, eloSource, maiaPredictor } : undefined;
+
+  const tryAntiEinstellung =
+    modeFilter === 'beat_good_move' || (modeFilter === 'all' && roundIdx % 4 === 2);
+
+  if (tryAntiEinstellung && libraryPool.length > 0) {
+    const shuffled = shuffleCopy(libraryPool.filter((c) => c.pvUci.length >= 2));
+    const maxTries = modeFilter === 'beat_good_move' ? 8 : 4;
+    for (const item of shuffled.slice(0, maxTries)) {
+      const forged = await forgeAntiEinstellungFromItem(item, analyzer);
+      if (forged && !seenIds.has(forged.id)) {
+        seenIds.add(forged.id);
+        return forged;
+      }
+    }
+  }
 
   const tryUserGames = source === 'my_games' || (source === 'mix' && roundIdx % 3 === 0);
 
@@ -428,7 +548,7 @@ export async function generateBaitChallenge(params: {
     for (const uItem of unseenUserPositions.slice(0, 4)) {
       const forged = wantSound
         ? await forgeRealFromUserPosition(uItem, analyzer)
-        : await forgeTrapFromItem(uItem, analyzer);
+        : await forgeTrapFromItem(uItem, analyzer, maiaOpts);
       if (forged && !seenIds.has(forged.id)) {
         seenIds.add(forged.id);
         return forged;
@@ -452,7 +572,7 @@ export async function generateBaitChallenge(params: {
     } else {
       const shuffledLib = shuffleCopy(libraryPool);
       for (const libItem of shuffledLib.slice(0, 5)) {
-        const forgedTrap = await forgeTrapFromItem(libItem, analyzer);
+        const forgedTrap = await forgeTrapFromItem(libItem, analyzer, maiaOpts);
         if (forgedTrap && !seenIds.has(forgedTrap.id)) {
           seenIds.add(forgedTrap.id);
           return forgedTrap;

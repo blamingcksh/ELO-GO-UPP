@@ -6,17 +6,29 @@ import { updateCalibration } from '../db/database';
 import { extractUserGameBaits } from '../engine/baitGenerator';
 import { sfx } from '../engine/soundHaptics';
 import { extractUserGameGymPositions, type GymPoolSource } from '../engine/userGymPool';
-import type { CorpusItem, GameRecord, MomentRecord, SkillProfileRecord } from '../types';
+import type {
+  CorpusItem,
+  GameRecord,
+  MomentRecord,
+  SkillProfileRecord,
+  SparringPositionRecord,
+} from '../types';
 import { BaitDrill } from './gym/BaitDrill';
+import { ConversionDrill } from './gym/ConversionDrill';
 import { RadarDrill } from './gym/RadarDrill';
+import { StoplightDrill } from './gym/StoplightDrill';
 import { VizDrill } from './gym/VizDrill';
 
-type GymMode = 'viz' | 'radar' | 'bait';
+export type GymMode = 'viz' | 'radar' | 'bait' | 'convert' | 'stoplight';
 
 interface CognitiveGymProps {
   profile: SkillProfileRecord;
   games: GameRecord[];
   moments: MomentRecord[];
+  sparringPositions?: SparringPositionRecord[];
+  userElo?: number | null;
+  eloSource?: GameRecord['source'] | null;
+  initialMode?: GymMode;
   onRefreshData: () => Promise<void>;
 }
 
@@ -24,9 +36,19 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
   profile,
   games,
   moments,
+  sparringPositions = [],
+  userElo = null,
+  eloSource = null,
+  initialMode,
   onRefreshData,
 }) => {
-  const [mode, setMode] = useState<GymMode>('viz');
+  const [mode, setMode] = useState<GymMode>(initialMode ?? 'viz');
+
+  useEffect(() => {
+    if (initialMode) {
+      setMode(initialMode);
+    }
+  }, [initialMode]);
   const [pool, setPool] = useState<CorpusItem[]>(CORE_CORPUS);
   const [poolSource, setPoolSource] = useState<GymPoolSource>('mix');
   const userPool = useMemo(() => extractUserGameGymPositions(games, moments), [games, moments]);
@@ -74,12 +96,20 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
     <div className="space-y-5">
       {/* Mode Switch */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex rounded-sm border border-[#c8a15a]/20 bg-[#16110d] p-0.5">
+        <div className="inline-flex flex-wrap rounded-sm border border-[#c8a15a]/20 bg-[#16110d] p-0.5">
           {(
             [
               { id: 'viz', label: `Look Ahead · ${profile.calibration.vizPlyDepth}` },
               { id: 'radar', label: `Spot Loose · ${profile.calibration.radarSeconds}s` },
               { id: 'bait', label: `Trap or Real · ${profile.calibration.baitSeconds}s` },
+              {
+                id: 'convert',
+                label:
+                  sparringPositions.length > 0
+                    ? `Convert · ${sparringPositions.length}`
+                    : 'Convert',
+              },
+              { id: 'stoplight', label: 'Stoplight' },
             ] as const
           ).map((tab) => (
             <button
@@ -221,6 +251,25 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
           userBaits={userBaits}
           poolSource={effectiveSource}
           profile={profile}
+          userElo={userElo}
+          eloSource={eloSource}
+          onRefreshData={onRefreshData}
+        />
+      )}
+      {mode === 'convert' && (
+        <ConversionDrill
+          sparringPositions={sparringPositions}
+          userElo={userElo}
+          eloSource={eloSource}
+          onRefreshData={onRefreshData}
+        />
+      )}
+      {mode === 'stoplight' && (
+        <StoplightDrill
+          moments={moments}
+          userPool={userPool}
+          libraryPool={pool}
+          targetRating={userElo ?? 1400}
           onRefreshData={onRefreshData}
         />
       )}

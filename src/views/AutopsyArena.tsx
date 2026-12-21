@@ -25,6 +25,8 @@ import {
   updateSkillDna,
 } from '../db/database';
 import { queueMomentToFsrs } from '../engine/fsrsManager';
+import { normalizeEloForMaia } from '../engine/maiaAdapter';
+import { maiaEngine } from '../engine/maiaEngine';
 import {
   formatMove,
   formatPostMoveUci,
@@ -56,6 +58,8 @@ interface AutopsyArenaProps {
   moments: MomentRecord[];
   games: GameRecord[];
   profile: SkillProfileRecord;
+  userElo?: number;
+  eloSource?: GameRecord['source'] | null;
   gameFilterId?: string | null;
   onChangeGameFilter?: (gameId: string | null) => void;
   onRefreshData: () => Promise<void>;
@@ -102,12 +106,20 @@ const LENS_PILL: Record<AutopsyLens, { label: string; tone: string; isOppMistake
     tone: 'border-[#5c9470]/45 bg-[#5c9470]/15 text-[#88c29d]',
     isOppMistake: false,
   },
+  TIME_BLEED: {
+    label: 'Time Bleed',
+    tone: 'border-[#c8a15a]/45 bg-[#c8a15a]/15 text-[#dfbe7a]',
+    isOppMistake: false,
+  },
 };
 
 function plainSummary(m: MomentRecord, style: NotationStyle): string {
   if (style === 'visual') {
     if (m.lens === 'QUIET_IMPROVEMENT') {
       return 'Quiet position — no tactic here. Find a solid improving move.';
+    }
+    if (m.lens === 'TIME_BLEED') {
+      return m.causalSummary;
     }
     if (m.lens === 'ROLE_REVERSAL') {
       const played = formatPostMoveUci(m.fen, m.userPlayedUci, m.playedMoveSan, 'visual');
@@ -165,6 +177,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   moments,
   games,
   profile,
+  userElo,
+  eloSource,
   gameFilterId = null,
   onChangeGameFilter,
   onRefreshData,
@@ -237,6 +251,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   const [diagnosticSolvedByClick, setDiagnosticSolvedByClick] = useState(false);
   const [confirmedDiagSquares, setConfirmedDiagSquares] = useState<string[]>(EMPTY_SQUARES);
   const [diagMessage, setDiagMessage] = useState<string | null>(null);
+  const [maiaRead, setMaiaRead] = useState<{ label: string; pct: number; elo: number } | null>(null);
 
   const [hintsUsed, setHintsUsed] = useState(0);
   const [wrongAttempts, setWrongAttempts] = useState(0);
@@ -251,6 +266,9 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
 
   const blindLensMode = profile.calibration.blindLensMode ?? true;
   const thinkLockSetting = profile.calibration.thinkLockSeconds ?? 0;
+  const commitMode = profile.calibration.commitMode ?? false;
+  const [candidateSquares, setCandidateSquares] = useState<string[]>(EMPTY_SQUARES);
+  const [candidatesCommitted, setCandidatesCommitted] = useState(false);
 
   const timeLimit = profile.calibration.autopsySeconds;
   const timeLimitRef = useRef(timeLimit);
@@ -295,6 +313,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setDiagnosticSolvedByClick(false);
     setConfirmedDiagSquares(EMPTY_SQUARES);
     setDiagMessage(null);
+    setMaiaRead(null);
     setHintsUsed(0);
     setWrongAttempts(0);
     setNudgeUsed(false);
@@ -303,11 +322,39 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setSolvedState(current.solved);
     setFailedOutcome(false);
     setSelectedFailureMode(current.failureMode);
+    setCandidateSquares(EMPTY_SQUARES);
+    setCandidatesCommitted(false);
     setSecondsLeft(timeLimitRef.current);
     setThinkLockLeft(current.solved ? 0 : thinkLockRef.current);
     flaggedRef.current = current.solved;
     setJustFinishedQueue(false);
   }, [current?.id]);
+
+  // Strictly post-solve Maia-2 human move likelihood (never runs or displays pre-solve)
+  useEffect(() => {
+    if (!current || !solvedState || !maiaEngine.isReady()) {
+      setMaiaRead(null);
+      return;
+    }
+    let cancelled = false;
+    const normElo = normalizeEloForMaia(userElo, eloSource);
+    const targetUci = current.bestPvUci[0] ?? '';
+    const playedUci = current.userPlayedUci ?? '';
+    void maiaEngine.predict(current.fen, normElo, normElo).then((pred) => {
+      if (cancelled || !pred) return;
+      const playedHit = playedUci ? pred.moves.find((m) => m.uci === playedUci) : undefined;
+      const bestHit = targetUci ? pred.moves.find((m) => m.uci === targetUci) : undefined;
+      const pick = playedHit && playedHit.prob >= 0.05 ? { label: 'your move', pct: Math.round(playedHit.prob * 100) }
+        : bestHit ? { label: 'best move', pct: Math.round(bestHit.prob * 100) }
+        : null;
+      if (pick) {
+        setMaiaRead({ label: pick.label, pct: pick.pct, elo: normElo });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [current?.id, solvedState, userElo, eloSource]);
 
   useEffect(() => {
     if (!current || solvedState || thinkLockLeft <= 0) return;
@@ -396,17 +443,20 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             ? 'prophylaxis'
             : 'plyDepth';
 
+    const isNonFsrsLens =
+      current.lens === 'QUIET_IMPROVEMENT' || current.lens === 'TIME_BLEED';
+
     if (failed) {
       await updateSkillDna(dnaKey, -14, false);
-      if (current.lens !== 'QUIET_IMPROVEMENT') {
-        await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: false });
+      if (!isNonFsrsLens) {
+        await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: false, userElo });
       }
     } else {
       sfx.play('solve');
       const clean = wrongAttempts === 0 && hintsUsed === 0 && secondsLeft > 0;
       await updateSkillDna(dnaKey, clean ? 22 : 8, true);
-      if (current.lens !== 'QUIET_IMPROVEMENT') {
-        await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: clean });
+      if (!isNonFsrsLens) {
+        await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: clean, userElo });
       }
     }
 
@@ -479,11 +529,14 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setDiagnosticSolvedByClick(false);
     setConfirmedDiagSquares(EMPTY_SQUARES);
     setDiagMessage(null);
+    setMaiaRead(null);
     setHintsUsed(0);
     setWrongAttempts(0);
     setNudgeUsed(false);
     setEvalBaseline(undefined);
     setFeedback(null);
+    setCandidateSquares(EMPTY_SQUARES);
+    setCandidatesCommitted(false);
     setSecondsLeft(timeLimitRef.current);
     setThinkLockLeft(thinkLockRef.current);
     setSnapVersion((v) => v + 1);
@@ -527,6 +580,40 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     await updateCalibration({ thinkLockSeconds: nextSec });
     if (nextSec === 0) setThinkLockLeft(0);
     await onRefreshData();
+  };
+
+  const toggleCommitMode = async () => {
+    sfx.play('toggle');
+    const next = !commitMode;
+    await updateCalibration({ commitMode: next });
+    if (!next) {
+      setCandidateSquares(EMPTY_SQUARES);
+      setCandidatesCommitted(false);
+    }
+    await onRefreshData();
+  };
+
+  const needsCandidateCommit =
+    commitMode &&
+    !solvedState &&
+    thinkLockLeft <= 0 &&
+    effectiveDiagDone &&
+    !candidatesCommitted;
+
+  const handleBoardSquareClick = (sq: string) => {
+    if (needsCandidateCommit) {
+      sfx.play('toggle');
+      setCandidateSquares((prev) => {
+        if (prev.includes(sq)) return prev.filter((s) => s !== sq);
+        const next = [...prev, sq];
+        if (next.length >= 2) {
+          setCandidatesCommitted(true);
+        }
+        return next;
+      });
+      return;
+    }
+    handleDiagnosticClick(sq);
   };
 
   const handleDiagnosticClick = (sq: string) => {
@@ -625,10 +712,11 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       return;
     }
 
-    const targetUserPlies =
-      current.lens === 'QUIET_IMPROVEMENT'
-        ? 1
-        : Math.max(1, Math.min(3, Math.ceil(current.bestPvUci.length / 2)));
+    const isQuietLike =
+      current.lens === 'QUIET_IMPROVEMENT' || current.lens === 'TIME_BLEED';
+    const targetUserPlies = isQuietLike
+      ? 1
+      : Math.max(1, Math.min(3, Math.ceil(current.bestPvUci.length / 2)));
 
     setCheckingEngine(true);
     try {
@@ -642,11 +730,11 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         pvStep,
         pliesProved,
         targetUserPlies,
-        toleranceWinPct: current.lens === 'QUIET_IMPROVEMENT' ? 5.5 : 2.5,
+        toleranceWinPct: isQuietLike ? 5.5 : 2.5,
         startFen: current.fen,
         baseline: evalBaseline,
-        isQuiet: current.lens === 'QUIET_IMPROVEMENT',
-        canNudge: !nudgeUsed && current.lens !== 'QUIET_IMPROVEMENT',
+        isQuiet: isQuietLike,
+        canNudge: !nudgeUsed && !isQuietLike,
       });
 
       if (res.outcome === 'illegal') {
@@ -707,7 +795,9 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           text:
             current.lens === 'QUIET_IMPROVEMENT'
               ? `Solid improving move (${solvedMoveLabel})`
-              : `Nice (${solvedMoveLabel})`,
+              : current.lens === 'TIME_BLEED'
+                ? `Clean rapid choice (${solvedMoveLabel})`
+                : `Nice (${solvedMoveLabel})`,
         });
         await finalizeSolve(false);
         return;
@@ -738,8 +828,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setSelectedFailureMode(mode);
     await db.moments.update(current.id, { failureMode: mode });
     await recordFailureModeTag(prev, mode);
-    if (current.lens !== 'QUIET_IMPROVEMENT') {
-      await queueMomentToFsrs(current, mode);
+    if (current.lens !== 'QUIET_IMPROVEMENT' && current.lens !== 'TIME_BLEED') {
+      await queueMomentToFsrs(current, mode, { userElo });
     }
     await onRefreshData();
   };
@@ -813,6 +903,11 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           {solvedState && current.timePressureTag === 'TIME_TROUBLE' && (
             <span className="rounded-sm border border-[#a6342f]/40 bg-[#a6342f]/15 px-2 py-0.5 font-mono text-[10px] font-medium text-[#e58982]">
               Time trouble · {Math.round(current.clockRemainingSec ?? 0)}s left
+            </span>
+          )}
+          {solvedState && current.timePressureTag === 'OVERTHINK' && (
+            <span className="rounded-sm border border-[#c8a15a]/40 bg-[#c8a15a]/15 px-2 py-0.5 font-mono text-[10px] font-medium text-[#dfbe7a]">
+              Overthink · {Math.round(current.thinkSeconds ?? 0)}s
             </span>
           )}
         </div>
@@ -949,6 +1044,19 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             {thinkLockSetting > 0 ? `Lock ${thinkLockSetting}s` : 'No Lock'}
           </button>
 
+          <button
+            type="button"
+            onClick={toggleCommitMode}
+            title="Mark 2 candidate squares (or Forced) before moving"
+            className={`flex items-center gap-1 rounded-sm border px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+              commitMode
+                ? 'border-[#c8a15a]/40 bg-[#c8a15a]/15 text-[#dfbe7a]'
+                : 'border-[#c8a15a]/18 bg-[#1b1511] text-[#8a7a67] hover:text-[#dfd2bc]'
+            }`}
+          >
+            Commit
+          </button>
+
           {/* 2-Strike Tries Indicator */}
           <div className="flex items-center gap-1" title={`${triesLeft} tries left`}>
             {Array.from({ length: MAX_STRIKES }).map((_, idx) => (
@@ -1005,15 +1113,21 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             mode={
               solvedState || thinkLockLeft > 0 || checkingEngine
                 ? 'viewOnly'
-                : !effectiveDiagDone
+                : !effectiveDiagDone || needsCandidateCommit
                   ? 'selectSquare'
                   : 'play'
             }
             interactiveColor={current.sideToPlay}
             lastMove={lastMove}
-            shapes={solvedState ? replayShapes : EMPTY_SHAPES}
+            shapes={
+              solvedState
+                ? replayShapes
+                : candidateSquares.length > 0
+                  ? candidateSquares.map((sq) => ({ orig: sq as Key, brush: 'yellow' as const }))
+                  : EMPTY_SHAPES
+            }
             highlightedSquares={diagnosticSolvedByClick ? confirmedDiagSquares : EMPTY_SQUARES}
-            onSquareClick={handleDiagnosticClick}
+            onSquareClick={handleBoardSquareClick}
             onMove={handleUserMove}
             boardSyncKey={snapVersion}
             sizeClass="w-full max-w-[540px]"
@@ -1040,7 +1154,9 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                     : plainSummary(current, notationStyle)}
                 </div>
               </div>
-              {!hideLensContext && current.lens !== 'QUIET_IMPROVEMENT' && (
+              {!hideLensContext &&
+                current.lens !== 'QUIET_IMPROVEMENT' &&
+                current.lens !== 'TIME_BLEED' && (
                 <span
                   title="How much this mistake changed the chance to win"
                   className={`shrink-0 font-mono text-xs font-semibold ${
@@ -1060,6 +1176,24 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                   Think Lock ({thinkLockLeft}s) · Scan checks, captures &amp; threats before moving
                 </span>
                 <span className="font-mono font-semibold text-[#dfbe7a]">{thinkLockLeft}s</span>
+              </div>
+            )}
+
+            {needsCandidateCommit && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#c8a15a]/35 bg-[#c8a15a]/10 px-3.5 py-2.5 text-xs text-[#ebd5a7]">
+                <span>
+                  Commit candidates ({candidateSquares.length}/2) — tap 2 target squares first
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfx.play('toggle');
+                    setCandidatesCommitted(true);
+                  }}
+                  className="shrink-0 rounded-xs border border-[#c8a15a]/40 bg-[#1b1511] px-2.5 py-1 text-[11px] font-medium text-[#dfbe7a] hover:border-[#c8a15a] cursor-pointer"
+                >
+                  Only 1 forced move
+                </button>
               </div>
             )}
 
@@ -1212,6 +1346,16 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                       <li key={i}>{line}</li>
                     ))}
                   </ul>
+                )}
+
+                {maiaRead && (
+                  <div className="rounded-sm border border-[#4c8662]/30 bg-[#140f0b]/60 px-3 py-1.5 text-[11px] text-[#b7a690]">
+                    Human read:{' '}
+                    <span className="font-mono font-semibold text-[#88c29d]">
+                      {maiaRead.pct}%
+                    </span>{' '}
+                    of ~{maiaRead.elo}s play {maiaRead.label} here
+                  </div>
                 )}
 
                 <div>

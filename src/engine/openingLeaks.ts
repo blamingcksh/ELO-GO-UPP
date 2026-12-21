@@ -127,7 +127,8 @@ export function detectOpeningLeaks(
     if (
       m.moveNumber > Math.ceil(maxPlies / 2) + 1 ||
       m.lens === 'QUIET_IMPROVEMENT' ||
-      m.lens === 'STEELMAN_DUEL'
+      m.lens === 'STEELMAN_DUEL' ||
+      m.lens === 'TIME_BLEED'
     ) {
       continue;
     }
@@ -341,7 +342,7 @@ export function summarizeClockDiscipline(moments: MomentRecord[]): ClockDiscipli
   let timeTroubleCount = 0;
 
   for (const m of moments) {
-    if (!m.timePressureTag || m.lens === 'QUIET_IMPROVEMENT') continue;
+    if (!m.timePressureTag || m.lens === 'QUIET_IMPROVEMENT' || m.lens === 'TIME_BLEED') continue;
     taggedTotal++;
     if (m.timePressureTag === 'IMPULSE') impulseCount++;
     else if (m.timePressureTag === 'TIME_TROUBLE') timeTroubleCount++;
