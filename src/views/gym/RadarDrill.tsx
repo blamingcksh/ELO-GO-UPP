@@ -528,7 +528,7 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
       : EMPTY_SQUARES;
 
   return (
-    <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
+    <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
       <div className="flex flex-col items-center">
         <ChessBoard
           fen={radarBoardFen}

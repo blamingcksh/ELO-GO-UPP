@@ -461,7 +461,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       setPvStep(res.nextPvStep);
       setFeedback({
         type: 'info',
-        text: `${formatMove(res.move, { style: notationStyle, inCheck: res.inCheck })} · keep going`,
+        text: 'Keep going',
       });
     } finally {
       setCheckingEngine(false);
@@ -607,17 +607,13 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   const activeReplayInitStep = showingYourBranch
     ? branchPlan.yourInitialStep
     : branchPlan.bestInitialStep;
-  const activeReplayLabel = showingYourBranch
-    ? failedOutcome
-      ? `${gradeLabel ? `${gradeLabel} · ` : ''}Your line`
-      : `${gradeLabel ? `${gradeLabel} · ` : ''}Your winning line`
-    : gradeLabel ?? 'Best moves — step live';
+  const activeReplayLabel = showingYourBranch ? 'Your line' : 'Best';
 
   return (
     <div className="space-y-4">
       {modeBar}
 
-      <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
+      <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
         <div className="flex flex-col items-center">
           <ChessBoard
             fen={fen}
@@ -655,6 +651,17 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
                   {solved && transformBadge && (
                     <span className="rounded-full bg-[#212c26] px-2.5 py-0.5 text-[10px] font-medium text-[#d4b483]">
                       {transformBadge}
+                    </span>
+                  )}
+                  {solved && gradeLabel && (
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                        failedOutcome
+                          ? 'bg-[#d96b52]/20 text-[#f08c75]'
+                          : 'bg-[#7fb069]/20 text-[#9ad082]'
+                      }`}
+                    >
+                      {gradeLabel}
                     </span>
                   )}
                 </div>
@@ -708,20 +715,22 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
               ))}
             </div>
 
-            <div className="flex items-center justify-between text-xs text-[#a8b5ac]">
-              <div className="flex items-center gap-1.5" title={`${triesLeft} tries left`}>
-                {Array.from({ length: MAX_STRIKES }).map((_, idx) => (
-                  <span
-                    key={idx}
-                    className={`h-2.5 w-2.5 rounded-full transition ${
-                      idx < triesLeft ? 'bg-[#7fb069]' : 'bg-[#2a3730]'
-                    }`}
-                  />
-                ))}
-                <span className="ml-1 font-mono">{triesLeft} tries</span>
+            {!solved && (
+              <div className="flex items-center justify-between text-xs text-[#a8b5ac]">
+                <div className="flex items-center gap-1.5" title={`${triesLeft} tries left`}>
+                  {Array.from({ length: MAX_STRIKES }).map((_, idx) => (
+                    <span
+                      key={idx}
+                      className={`h-2.5 w-2.5 rounded-full transition ${
+                        idx < triesLeft ? 'bg-[#7fb069]' : 'bg-[#2a3730]'
+                      }`}
+                    />
+                  ))}
+                  <span className="ml-1 font-mono">{triesLeft}</span>
+                </div>
+                <span className="font-mono text-[#85948b]">{activePool.length} due</span>
               </div>
-              <span className="font-mono text-[#85948b]">{activePool.length} due</span>
-            </div>
+            )}
 
             {!solved && thinkLockLeft > 0 && (
               <div className="flex items-center justify-between rounded-xl bg-[#d4b483]/15 px-3.5 py-2 text-xs text-[#d4b483]">
@@ -733,7 +742,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
               </div>
             )}
 
-            {feedback && (
+            {!solved && feedback && (
               <div
                 className={`rounded-xl px-3.5 py-2.5 text-xs font-medium ${
                   feedback.type === 'error'
@@ -846,10 +855,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
                   label="Hold to reveal"
                   onConfirm={async () => {
                     setWrongCount(MAX_STRIKES);
-                    setFeedback({
-                      type: 'info',
-                      text: 'Answer shown',
-                    });
+                    setFeedback(null);
                     await finishCard(2, true, 'reveal');
                   }}
                 />

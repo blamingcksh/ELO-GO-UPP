@@ -456,22 +456,22 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
     : baitStatusState.kind === 'timeout'
       ? displayExplanation
       : baitStatusState.kind === 'right_trap'
-        ? 'Right — it is a trap! Play the punishing move.'
+        ? 'Trap — punish it'
         : baitStatusState.kind === 'real'
-          ? `Real move · ${displayExplanation}`
+          ? `Real · ${displayExplanation}`
           : baitStatusState.kind === 'wrong_verdict'
             ? `Wrong · ${displayExplanation}`
             : baitStatusState.kind === 'out_of_tries'
-              ? 'Out of tries · Step through how to punish it below.'
+              ? 'Out of tries'
               : baitStatusState.kind === 'wrong_move'
-                ? `${formatMove(baitStatusState.move, { style: notationStyle })} is wrong (1 try left)`
+                ? `${formatMove(baitStatusState.move, { style: notationStyle })} (1 try left)`
                 : baitStatusState.kind === 'refuted'
-                  ? `Punished! · ${displayExplanation}`
+                  ? `Punished · ${displayExplanation}`
                   : baitStatusState.kind === 'beat_nudge'
-                    ? `${formatMove(baitStatusState.move, { style: notationStyle })} works, but don't settle — find the stronger move!`
+                    ? `${formatMove(baitStatusState.move, { style: notationStyle })} — find stronger`
                     : baitStatusState.kind === 'beat_solved'
-                      ? `Found the crushing move! · ${displayExplanation}`
-                      : `${formatMove(baitStatusState.move, { style: notationStyle, inCheck: baitStatusState.inCheck })} · finish line`;
+                      ? `Crushed · ${displayExplanation}`
+                      : `${formatMove(baitStatusState.move, { style: notationStyle, inCheck: baitStatusState.inCheck })}`;
 
   const baitStatusTone =
     baitStatusState?.kind === 'real' ||
@@ -485,7 +485,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
         : 'bg-[#d96b52]/18 text-[#f08c75]';
 
   return (
-    <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
+    <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
       <div className="flex flex-col items-center">
         <ChessBoard
           fen={baitFen}

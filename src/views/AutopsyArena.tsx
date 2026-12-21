@@ -7,9 +7,11 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  Info,
   Lightbulb,
   Lock,
   RotateCcw,
+  Tag,
   Unlock,
 } from 'lucide-react';
 import type { DrawShape } from 'chessground/draw';
@@ -29,9 +31,7 @@ import { normalizeEloForMaia } from '../engine/maiaAdapter';
 import { maiaEngine } from '../engine/maiaEngine';
 import {
   formatMove,
-  formatPostMoveUci,
   formatUciMove,
-  type NotationStyle,
   useNotationStyle,
 } from '../engine/notation';
 import { moveToUci } from '../engine/physics';
@@ -112,54 +112,6 @@ const LENS_PILL: Record<AutopsyLens, { label: string; tone: string; isOppMistake
     isOppMistake: false,
   },
 };
-
-function plainSummary(m: MomentRecord, style: NotationStyle): string {
-  if (style === 'visual') {
-    if (m.lens === 'QUIET_IMPROVEMENT') {
-      return 'Quiet position — no tactic here. Find a solid improving move.';
-    }
-    if (m.lens === 'TIME_BLEED') {
-      return m.causalSummary;
-    }
-    if (m.lens === 'ROLE_REVERSAL') {
-      const played = formatPostMoveUci(m.fen, m.userPlayedUci, m.playedMoveSan, 'visual');
-      return `You played ${played} (mistake). Play their side and punish it.`;
-    }
-    if (m.lens === 'INITIATIVE_DROP') {
-      const played = m.userPlayedUci
-        ? formatUciMove(m.fen, m.userPlayedUci, 'visual')
-        : (m.playedMoveSan ?? 'Your move');
-      if (m.causalSummary.toLowerCase().includes('allowed a draw')) {
-        return `${played} allowed a draw from a won position. Find the winning move.`;
-      }
-      return `${played} was too slow. Find the sharper move to keep attacking.`;
-    }
-    if (m.lens === 'MISSED_PUNISHMENT') {
-      const played = m.userPlayedUci
-        ? formatUciMove(m.fen, m.userPlayedUci, 'visual')
-        : (m.playedMoveSan ?? 'your move');
-      if (m.opponentLastMoveUci) {
-        const oppSan = m.causalSummary.match(/with ([^,.]+),/)?.[1];
-        const opp = formatPostMoveUci(m.fen, m.opponentLastMoveUci, oppSan, 'visual');
-        return `They slipped with ${opp}, and you played ${played}. Find the winning move.`;
-      }
-      return `They slipped up, and you played ${played}. Find the winning move.`;
-    }
-    if (m.lens === 'STEELMAN_DUEL') {
-      const steelSan = m.causalSummary.match(/played ([^\s?]+) instead/)?.[1];
-      const steel = m.steelmanReplyUci
-        ? formatPostMoveUci(m.fen, m.steelmanReplyUci, steelSan, 'visual')
-        : (steelSan ?? 'their sharpest move');
-      return `What if they played ${steel} instead? Survive 3 moves.`;
-    }
-  }
-
-  return m.causalSummary
-    .replace(/Steelman mode replaced it with Stockfish's sharpest test/gi, 'What if they played')
-    .replace(/Hold\/counterattack for 6 plies\.?/gi, 'Survive 3 moves.')
-    .replace(/surrendered attacking momentum/gi, 'was too slow')
-    .replace(/Execute the kill\.?/gi, 'Find the winning move.');
-}
 
 function getInitialLastMove(m: MomentRecord | null): [Key, Key] | undefined {
   if (!m) return undefined;
@@ -252,6 +204,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   const [confirmedDiagSquares, setConfirmedDiagSquares] = useState<string[]>(EMPTY_SQUARES);
   const [diagMessage, setDiagMessage] = useState<string | null>(null);
   const [maiaRead, setMaiaRead] = useState<{ label: string; pct: number; elo: number } | null>(null);
+  const [showNotes, setShowNotes] = useState(false);
+  const [showWhyTags, setShowWhyTags] = useState(false);
 
   const [hintsUsed, setHintsUsed] = useState(0);
   const [wrongAttempts, setWrongAttempts] = useState(0);
@@ -314,6 +268,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setConfirmedDiagSquares(EMPTY_SQUARES);
     setDiagMessage(null);
     setMaiaRead(null);
+    setShowNotes(false);
+    setShowWhyTags(false);
     setHintsUsed(0);
     setWrongAttempts(0);
     setNudgeUsed(false);
@@ -334,6 +290,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   useEffect(() => {
     if (!current || !solvedState || !maiaEngine.isReady()) {
       setMaiaRead(null);
+    setShowNotes(false);
+    setShowWhyTags(false);
       return;
     }
     let cancelled = false;
@@ -530,6 +488,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setConfirmedDiagSquares(EMPTY_SQUARES);
     setDiagMessage(null);
     setMaiaRead(null);
+    setShowNotes(false);
+    setShowWhyTags(false);
     setHintsUsed(0);
     setWrongAttempts(0);
     setNudgeUsed(false);
@@ -786,18 +746,14 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         branchContinuationRef.current = [];
         setBranchContinuationPv([]);
         setPliesProved((p) => p + 1);
-        const solvedMoveLabel = formatMove(res.move, {
-          style: notationStyle,
-          inCheck: res.inCheck,
-        });
         setFeedback({
           type: 'success',
           text:
             current.lens === 'QUIET_IMPROVEMENT'
-              ? `Solid improving move (${solvedMoveLabel})`
+              ? 'Solid'
               : current.lens === 'TIME_BLEED'
-                ? `Clean rapid choice (${solvedMoveLabel})`
-                : `Nice (${solvedMoveLabel})`,
+                ? 'Clean'
+                : 'Nice',
         });
         await finalizeSolve(false);
         return;
@@ -816,7 +772,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       setPvStep(res.nextPvStep);
       setFeedback({
         type: 'info',
-        text: `${formatMove(res.move, { style: notationStyle, inCheck: res.inCheck })} · keep going`,
+        text: 'Keep going',
       });
     } finally {
       setCheckingEngine(false);
@@ -864,17 +820,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   const activeReplayInitStep = showingYourBranch
     ? branchPlan.yourInitialStep
     : branchPlan.bestInitialStep;
-  const activeReplayLabel = showingYourBranch
-    ? failedOutcome
-      ? 'Your line — continuation from where you paused'
-      : 'Your winning line — replay live'
-    : failedOutcome
-      ? 'Engine best — tap or use arrows'
-      : 'Engine best — replay live';
-
-  const ringRadius = 24;
-  const ringCirc = 2 * Math.PI * ringRadius;
-  const ringOffset = ringCirc * (1 - timerPct / 100);
+  const activeReplayLabel = showingYourBranch ? 'Your line' : 'Best';
   const ringColor = secondsLeft <= 8 ? '#d96b52' : '#7fb069';
 
   return (
@@ -893,7 +839,10 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           )}
           <span className="font-mono text-xs text-[#85948b]">M{current.moveNumber}</span>
           {currentGame && (
-            <span className="hidden max-w-[230px] truncate text-xs text-[#85948b] sm:inline">
+            <span
+              title={`${currentGame.white} vs ${currentGame.black}`}
+              className="hidden max-w-[140px] truncate text-xs text-[#85948b] sm:inline"
+            >
               {currentGame.white && currentGame.white !== '?' ? currentGame.white : 'White'} vs{' '}
               {currentGame.black && currentGame.black !== '?' ? currentGame.black : 'Black'}
             </span>
@@ -1016,7 +965,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       </div>
 
       {/* Board-First Arena */}
-      <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
+      <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
         <div className="flex flex-col items-center">
           <ChessBoard
             fen={fen}
@@ -1054,148 +1003,165 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           }}
         >
           <div className="space-y-4">
-            {/* Turn + Arc Timer */}
+            {/* Header: Turn + Timer (unsolved) OR Compact Solved Summary */}
             <div className="flex items-center justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`h-3 w-3 rounded-full ring-1 ring-white/25 ${
+                    current.sideToPlay === 'w' ? 'bg-[#e8ece6]' : 'bg-[#111614]'
+                  }`}
+                />
+                <span className="text-[20px] font-semibold tracking-tight text-[#e8ece6]">
+                  {current.sideToPlay === 'w' ? 'White' : 'Black'}
+                </span>
+                {!hideLensContext &&
+                  current.lens !== 'QUIET_IMPROVEMENT' &&
+                  current.lens !== 'TIME_BLEED' && (
+                    <span
+                      title="Win-chance swing"
+                      className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                        lensPill.isOppMistake
+                          ? 'bg-[#d4b483]/18 text-[#d4b483]'
+                          : 'bg-[#d96b52]/20 text-[#f08c75]'
+                      }`}
+                    >
+                      {lensPill.isOppMistake
+                        ? `+${current.winDropPct}%`
+                        : `-${current.winDropPct}%`}
+                    </span>
+                  )}
+                {solvedState && (
                   <span
-                    className={`h-3 w-3 rounded-full ring-1 ring-white/25 ${
-                      current.sideToPlay === 'w' ? 'bg-[#e8ece6]' : 'bg-[#111614]'
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                      failedOutcome
+                        ? 'bg-[#d96b52]/20 text-[#f08c75]'
+                        : 'bg-[#7fb069]/20 text-[#9ad082]'
                     }`}
-                  />
-                  <span className="text-[22px] font-semibold tracking-tight text-[#e8ece6]">
-                    {current.sideToPlay === 'w' ? 'White' : 'Black'}
+                  >
+                    {failedOutcome ? 'Missed' : feedback?.text ?? 'Solved'}
                   </span>
-                  {!hideLensContext &&
-                    current.lens !== 'QUIET_IMPROVEMENT' &&
-                    current.lens !== 'TIME_BLEED' && (
-                      <span
-                        title="Win-chance swing"
-                        className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
-                          lensPill.isOppMistake
-                            ? 'bg-[#d4b483]/18 text-[#d4b483]'
-                            : 'bg-[#d96b52]/20 text-[#f08c75]'
-                        }`}
-                      >
-                        {lensPill.isOppMistake
-                          ? `+${current.winDropPct}%`
-                          : `-${current.winDropPct}%`}
-                      </span>
-                    )}
-                </div>
-                {!hideLensContext && (
-                  <div className="mt-1 text-xs text-[#a8b5ac]">
-                    {plainSummary(current, notationStyle)}
-                  </div>
                 )}
               </div>
 
-              {/* Circular SVG Countdown Ring */}
-              <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
-                <svg width="56" height="56" style={{ transform: 'rotate(-90deg)' }}>
-                  <circle
-                    cx="28"
-                    cy="28"
-                    r={ringRadius}
-                    fill="none"
-                    stroke="rgba(232,236,230,0.1)"
-                    strokeWidth="4"
-                  />
-                  <circle
-                    cx="28"
-                    cy="28"
-                    r={ringRadius}
-                    fill="none"
-                    stroke={ringColor}
-                    strokeWidth="4"
-                    strokeLinecap="round"
-                    strokeDasharray={ringCirc}
-                    strokeDashoffset={ringOffset}
-                    style={{ transition: 'stroke-dashoffset 0.9s linear' }}
-                  />
-                </svg>
-                <span className="absolute font-mono text-[13px] font-semibold text-[#e8ece6]">
-                  {secondsLeft}
-                </span>
-              </div>
-            </div>
-
-            {/* Compact Mode Toggle Pills */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={toggleBlindLens}
-                title={blindLensMode ? 'Blind: hides tactic labels' : 'Guided: shows tactic labels'}
-                className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition cursor-pointer ${
-                  blindLensMode
-                    ? 'bg-[#7fb069] font-semibold text-[#111614]'
-                    : 'bg-[#212c26] text-[#c5d1c9] hover:bg-[#2a3730]'
-                }`}
-              >
-                {blindLensMode ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                {blindLensMode ? 'Blind' : 'Guided'}
-              </button>
-
-              <button
-                type="button"
-                onClick={toggleThinkLock}
-                title="Pause board for 5s before moving"
-                className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition cursor-pointer ${
-                  thinkLockSetting > 0
-                    ? 'bg-[#7fb069] font-semibold text-[#111614]'
-                    : 'bg-[#212c26] text-[#c5d1c9] hover:bg-[#2a3730]'
-                }`}
-              >
-                {thinkLockSetting > 0 ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
-                {thinkLockSetting > 0 ? `${thinkLockSetting}s` : 'Off'}
-              </button>
-
-              <button
-                type="button"
-                onClick={toggleCommitMode}
-                title="Mark 2 candidate squares before moving"
-                className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition cursor-pointer ${
-                  commitMode
-                    ? 'bg-[#7fb069] font-semibold text-[#111614]'
-                    : 'bg-[#212c26] text-[#c5d1c9] hover:bg-[#2a3730]'
-                }`}
-              >
-                Commit
-              </button>
-
-              {!solvedState && (
+              {!solvedState ? (
+                <div className="relative flex h-12 w-12 shrink-0 items-center justify-center">
+                  <svg width="48" height="48" style={{ transform: 'rotate(-90deg)' }}>
+                    <circle
+                      cx="24"
+                      cy="24"
+                      r={20}
+                      fill="none"
+                      stroke="rgba(232,236,230,0.1)"
+                      strokeWidth="3.5"
+                    />
+                    <circle
+                      cx="24"
+                      cy="24"
+                      r={20}
+                      fill="none"
+                      stroke={ringColor}
+                      strokeWidth="3.5"
+                      strokeLinecap="round"
+                      strokeDasharray={2 * Math.PI * 20}
+                      strokeDashoffset={2 * Math.PI * 20 * (1 - timerPct / 100)}
+                      style={{ transition: 'stroke-dashoffset 0.9s linear' }}
+                    />
+                  </svg>
+                  <span className="absolute font-mono text-xs font-semibold text-[#e8ece6]">
+                    {secondsLeft}
+                  </span>
+                </div>
+              ) : (
                 <button
                   type="button"
-                  onClick={resetCurrent}
-                  title="Reset position"
-                  aria-label="Reset position"
-                  className="ml-auto flex h-8 w-8 items-center justify-center rounded-full bg-[#212c26] text-[#c5d1c9] transition hover:bg-[#2a3730] hover:text-[#e8ece6] cursor-pointer"
+                  onClick={handleRetryMoment}
+                  title="Retry"
+                  className="flex h-8 items-center gap-1 rounded-full bg-[#212c26] px-3 text-[11px] font-medium text-[#e8ece6] transition hover:bg-[#2a3730] cursor-pointer"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
+                  <RotateCcw className="h-3 w-3" />
+                  Retry
                 </button>
               )}
             </div>
 
-            {/* Tries Row */}
-            <div className="flex items-center justify-between text-xs text-[#a8b5ac]">
-              <div className="flex items-center gap-1.5" title={`${triesLeft} tries left`}>
-                {Array.from({ length: MAX_STRIKES }).map((_, idx) => (
-                  <span
-                    key={idx}
-                    className={`h-2.5 w-2.5 rounded-full transition ${
-                      idx < triesLeft ? 'bg-[#7fb069]' : 'bg-[#2a3730]'
+            {!solvedState && (
+              <>
+                {/* Compact Mode Toggle Pills */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={toggleBlindLens}
+                    title={blindLensMode ? 'Blind: hides tactic labels' : 'Guided: shows tactic labels'}
+                    className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition cursor-pointer ${
+                      blindLensMode
+                        ? 'bg-[#7fb069] font-semibold text-[#111614]'
+                        : 'bg-[#212c26] text-[#c5d1c9] hover:bg-[#2a3730]'
                     }`}
-                  />
-                ))}
-                <span className="ml-1 font-mono">{triesLeft} tries</span>
-              </div>
-              {thinkLockLeft > 0 && !solvedState && (
-                <span className="flex items-center gap-1 rounded-full bg-[#d4b483]/18 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#d4b483]">
-                  <Lock className="h-3 w-3" />
-                  {thinkLockLeft}s
-                </span>
-              )}
-            </div>
+                  >
+                    {blindLensMode ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    {blindLensMode ? 'Blind' : 'Guided'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={toggleThinkLock}
+                    title="Pause board for 5s before moving"
+                    className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition cursor-pointer ${
+                      thinkLockSetting > 0
+                        ? 'bg-[#7fb069] font-semibold text-[#111614]'
+                        : 'bg-[#212c26] text-[#c5d1c9] hover:bg-[#2a3730]'
+                    }`}
+                  >
+                    {thinkLockSetting > 0 ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+                    {thinkLockSetting > 0 ? `${thinkLockSetting}s` : 'Off'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={toggleCommitMode}
+                    title="Mark 2 candidate squares before moving"
+                    className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition cursor-pointer ${
+                      commitMode
+                        ? 'bg-[#7fb069] font-semibold text-[#111614]'
+                        : 'bg-[#212c26] text-[#c5d1c9] hover:bg-[#2a3730]'
+                    }`}
+                  >
+                    Commit
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={resetCurrent}
+                    title="Reset position"
+                    aria-label="Reset position"
+                    className="ml-auto flex h-8 w-8 items-center justify-center rounded-full bg-[#212c26] text-[#c5d1c9] transition hover:bg-[#2a3730] hover:text-[#e8ece6] cursor-pointer"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {/* Tries Row */}
+                <div className="flex items-center justify-between text-xs text-[#a8b5ac]">
+                  <div className="flex items-center gap-1.5" title={`${triesLeft} tries left`}>
+                    {Array.from({ length: MAX_STRIKES }).map((_, idx) => (
+                      <span
+                        key={idx}
+                        className={`h-2.5 w-2.5 rounded-full transition ${
+                          idx < triesLeft ? 'bg-[#7fb069]' : 'bg-[#2a3730]'
+                        }`}
+                      />
+                    ))}
+                    <span className="ml-1 font-mono">{triesLeft}</span>
+                  </div>
+                  {thinkLockLeft > 0 && (
+                    <span className="flex items-center gap-1 rounded-full bg-[#d4b483]/18 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#d4b483]">
+                      <Lock className="h-3 w-3" />
+                      {thinkLockLeft}s
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
 
             {needsCandidateCommit && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#d4b483]/15 px-3.5 py-2 text-xs text-[#d4b483]">
@@ -1228,7 +1194,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
               </div>
             )}
 
-            {feedback && (
+            {!solvedState && feedback && (
               <div
                 className={`rounded-xl px-3.5 py-2.5 text-xs font-medium ${
                   feedback.type === 'error'
@@ -1274,10 +1240,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                   onConfirm={async () => {
                     setWrongAttempts((w) => w + 1);
                     setHintsUsed(2);
-                    setFeedback({
-                      type: 'info',
-                      text: 'Answer shown',
-                    });
+                    setFeedback(null);
                     await finalizeSolve(true, 'reveal');
                   }}
                 />
@@ -1285,9 +1248,9 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             )}
 
             {solvedState && (
-              <div className="space-y-3.5">
+              <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  {showPlayedVsBest ? (
+                  {showPlayedVsBest && (
                     <div className="flex flex-wrap items-center gap-1.5 text-xs">
                       <span className="whitespace-nowrap rounded-full bg-[#d96b52]/20 px-2.5 py-0.5 font-mono font-semibold text-[#f08c75]">
                         {playedMoveLabel}
@@ -1296,51 +1259,41 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                         {bestFirstLabel}
                       </span>
                     </div>
-                  ) : (
-                    <span className="text-[11px] text-[#85948b]">Replay</span>
                   )}
-                  <button
-                    type="button"
-                    onClick={handleRetryMoment}
-                    className="flex items-center gap-1 rounded-full bg-[#212c26] px-3 py-1 text-[11px] font-medium text-[#e8ece6] transition hover:bg-[#2a3730] cursor-pointer"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    Retry
-                  </button>
-                </div>
 
-                {branchPlan.hasDeviation && (
-                  <div className="inline-flex rounded-full bg-[#111614] p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sfx.play('toggle');
-                        setReplayBranch('yours');
-                      }}
-                      className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
-                        replayBranch === 'yours'
-                          ? 'bg-[#2a3730] text-[#e8ece6]'
-                          : 'text-[#85948b] hover:text-[#e8ece6]'
-                      }`}
-                    >
-                      Your line
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sfx.play('toggle');
-                        setReplayBranch('best');
-                      }}
-                      className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
-                        replayBranch === 'best'
-                          ? 'bg-[#2a3730] text-[#e8ece6]'
-                          : 'text-[#85948b] hover:text-[#e8ece6]'
-                      }`}
-                    >
-                      Best
-                    </button>
-                  </div>
-                )}
+                  {branchPlan.hasDeviation && (
+                    <div className="inline-flex rounded-full bg-[#111614] p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sfx.play('toggle');
+                          setReplayBranch('yours');
+                        }}
+                        className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
+                          replayBranch === 'yours'
+                            ? 'bg-[#2a3730] text-[#e8ece6]'
+                            : 'text-[#85948b] hover:text-[#e8ece6]'
+                        }`}
+                      >
+                        Your line
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sfx.play('toggle');
+                          setReplayBranch('best');
+                        }}
+                        className={`rounded-full px-3 py-1 font-medium transition cursor-pointer ${
+                          replayBranch === 'best'
+                            ? 'bg-[#2a3730] text-[#e8ece6]'
+                            : 'text-[#85948b] hover:text-[#e8ece6]'
+                        }`}
+                      >
+                        Best
+                      </button>
+                    </div>
+                  )}
+                </div>
 
                 <InteractiveLinePlayer
                   key={`${current.id}-${showingYourBranch ? 'yours' : 'best'}-${activeReplayPv.join(',')}`}
@@ -1356,7 +1309,55 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                   }}
                 />
 
-                {(current.causalAnalysis?.causalBreakdown ?? []).length > 0 && (
+                {/* Compact Post-Solve Chips Row */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {maiaRead && (
+                    <span
+                      title={`${maiaRead.pct}% of ~${maiaRead.elo}s play ${maiaRead.label}`}
+                      className="rounded-full bg-[#212c26] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#9ad082]"
+                    >
+                      {maiaRead.pct}% @{maiaRead.elo}
+                    </span>
+                  )}
+
+                  {(current.causalAnalysis?.causalBreakdown ?? []).length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.play('toggle');
+                        setShowNotes((v) => !v);
+                      }}
+                      className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                        showNotes
+                          ? 'bg-[#7fb069] font-semibold text-[#111614]'
+                          : 'bg-[#212c26] text-[#c5d1c9] hover:bg-[#2a3730]'
+                      }`}
+                    >
+                      <Info className="h-3 w-3" />
+                      Notes
+                    </button>
+                  )}
+
+                  {!failedOutcome && !selectedFailureMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sfx.play('toggle');
+                        setShowWhyTags((v) => !v);
+                      }}
+                      className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                        showWhyTags
+                          ? 'bg-[#d96b52] font-semibold text-[#111614]'
+                          : 'bg-[#212c26] text-[#c5d1c9] hover:bg-[#2a3730]'
+                      }`}
+                    >
+                      <Tag className="h-3 w-3" />
+                      Tag miss
+                    </button>
+                  )}
+                </div>
+
+                {showNotes && (current.causalAnalysis?.causalBreakdown ?? []).length > 0 && (
                   <ul className="kyoto-inset space-y-1 p-3 text-xs text-[#c5d1c9]">
                     {(current.causalAnalysis?.causalBreakdown ?? []).map((line, i) => (
                       <li key={i}>{line}</li>
@@ -1364,15 +1365,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                   </ul>
                 )}
 
-                {maiaRead && (
-                  <div className="kyoto-inset px-3 py-2 text-[11px] text-[#c5d1c9]">
-                    <span className="font-mono font-semibold text-[#7fb069]">{maiaRead.pct}%</span>{' '}
-                    of ~{maiaRead.elo}s play {maiaRead.label}
-                  </div>
-                )}
-
-                <div>
-                  <div className="mb-1.5 text-[11px] font-medium text-[#85948b]">Why?</div>
+                {(failedOutcome || showWhyTags || Boolean(selectedFailureMode)) && (
                   <div className="flex flex-wrap gap-1.5">
                     {FAILURE_MODE_LABELS.map((item) => (
                       <button
@@ -1389,13 +1382,13 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                       </button>
                     ))}
                   </div>
-                </div>
+                )}
 
                 {(pending.length === 0 || justFinishedQueue) && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#7fb069]/18 px-3.5 py-2.5 text-xs">
                     <span className="flex items-center gap-1.5 font-semibold text-[#9ad082]">
                       <CheckCircle2 className="h-4 w-4" />
-                      Queue cleared
+                      Cleared
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button

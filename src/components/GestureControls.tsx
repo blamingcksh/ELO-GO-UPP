@@ -205,7 +205,7 @@ export const SwipeNextPill: React.FC<SwipeNextPillProps> = ({
 }) => {
   const swipedRef = useRef(false);
   const touchPrimary = isTouchPrimaryDevice();
-  const displayLabel = label ?? (touchPrimary ? 'Swipe or tap next' : 'Next');
+  const displayLabel = label ?? 'Next';
 
   const triggerNext = () => {
     if (disabled) return;
