@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createSchemaAdaptiveMaiaSession, normalizeEloForMaia } from '../maiaAdapter';
+import {
+  classifyMaiaMomentInsight,
+  createSchemaAdaptiveMaiaSession,
+  normalizeEloForMaia,
+} from '../maiaAdapter';
 
 describe('maiaAdapter', () => {
   it('normalizes Lichess and Chess.com ratings onto Maia-2 [1100..1900] range', () => {
@@ -62,5 +66,43 @@ describe('maiaAdapter', () => {
     });
     expect(out.logits_move).toBeDefined();
     expect(out.logits_value).toBeDefined();
+  });
+
+  it('classifies Maia-2 practical moment tags accurately', () => {
+    expect(
+      classifyMaiaMomentInsight({
+        elo: 1500,
+        bestUci: 'd2d4',
+        playedUci: 'e2e4',
+        activeMoves: [{ uci: 'd2d4', prob: 0.22 }],
+        playedContextMoves: [{ uci: 'e2e4', prob: 0.34 }],
+      }).tag
+    ).toBe('COMMON_TRAP');
+
+    expect(
+      classifyMaiaMomentInsight({
+        elo: 1500,
+        bestUci: 'h2h4',
+        playedUci: 'g1f3',
+        activeMoves: [{ uci: 'g1f3', prob: 0.12 }, { uci: 'h2h4', prob: 0.01 }],
+      }).tag
+    ).toBe('ENGINE_ONLY');
+
+    expect(
+      classifyMaiaMomentInsight({
+        elo: 1500,
+        bestUci: 'e4e5',
+        playedUci: 'a2a3',
+        activeMoves: [{ uci: 'e4e5', prob: 0.42 }, { uci: 'a2a3', prob: 0.01 }],
+      }).tag
+    ).toBe('BLINDSPOT');
+
+    expect(
+      classifyMaiaMomentInsight({
+        elo: 1500,
+        bestUci: 'c2c4',
+        activeMoves: [{ uci: 'c2c4', prob: 0.28 }],
+      }).tag
+    ).toBe('FINDABLE_TACTIC');
   });
 });

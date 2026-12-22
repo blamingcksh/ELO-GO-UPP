@@ -55,6 +55,32 @@ export interface TacticalFingerprint {
   occupiedSquares: string[];
 }
 
+export interface PrecomputedLine {
+  uci: string;
+  pv: string[];
+  scoreCp: number;
+  mate: number | null;
+  winProbStm: number;
+  depth: number;
+}
+
+export interface PrecomputedBranchEntry {
+  depth: number;
+  lines: PrecomputedLine[];
+}
+
+export type PrecomputedBranchMap = Record<string, PrecomputedBranchEntry>;
+
+export type MaiaMomentTag = 'COMMON_TRAP' | 'FINDABLE_TACTIC' | 'ENGINE_ONLY' | 'BLINDSPOT';
+
+export interface MaiaMomentInsight {
+  elo: number;
+  bestMoveProb: number;
+  playedMoveProb?: number;
+  topHumanMoves: Array<{ uci: string; prob: number }>;
+  tag?: MaiaMomentTag;
+}
+
 export interface GameRecord {
   id: string;
   source: 'lichess' | 'chesscom' | 'pgn' | 'sample';
@@ -65,6 +91,8 @@ export interface GameRecord {
   result: string;
   playedAt: number;
   analyzed: boolean;
+  analysisDepth?: number;
+  analysisVersion?: number;
   structureHash: string;
   summary: string;
   timeControl?: TimeControlClass;
@@ -92,6 +120,7 @@ export interface MomentRecord {
   gameId: string;
   moveNumber: number;
   fen: string;
+  fenBefore?: string;
   lens: AutopsyLens;
   sideToPlay: Color;
   userPlayedUci: string;
@@ -114,6 +143,10 @@ export interface MomentRecord {
   isQuietPosition?: boolean;
   opponentLastMoveUci?: string;
   playedMoveSan?: string;
+  analysisDepth?: number;
+  precomputedLines?: PrecomputedLine[];
+  precomputedBranches?: PrecomputedBranchMap;
+  maiaInsight?: MaiaMomentInsight;
 }
 
 export interface FsrsCardRecord {
@@ -127,6 +160,9 @@ export interface FsrsCardRecord {
   seenCorpusIds: string[];
   lastFailureMode?: FailureMode;
   due: number;
+  analysisDepth?: number;
+  precomputedLines?: PrecomputedLine[];
+  precomputedBranches?: PrecomputedBranchMap;
 }
 
 export interface CorpusItem {
@@ -265,6 +301,9 @@ export interface WoodpeckerSetRecord {
     motifs: Motif[];
     rating: number;
     title: string;
+    analysisDepth?: number;
+    precomputedLines?: PrecomputedLine[];
+    precomputedBranches?: PrecomputedBranchMap;
   }>;
   currentCycle: 1 | 2 | 3;
   currentIndex: number;

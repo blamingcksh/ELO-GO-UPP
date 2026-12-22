@@ -1,16 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BrainCircuit, Download, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react';
+import { BrainCircuit, Download, RefreshCw, SlidersHorizontal, Trash2, Upload, X } from 'lucide-react';
 import { exportBackupToFile, restoreBackupFromFile } from '../db/backupHelpers';
 import { clearAllUserData, updateCalibration } from '../db/database';
 import { boardTheme, useBoardTheme } from '../engine/boardTheme';
 import { maiaEngine, type MaiaStatus } from '../engine/maiaEngine';
 import { notation, useNotationStyle } from '../engine/notation';
+import { reanalyzeAllStoredData, type ReanalyzeProgress } from '../engine/reanalyzer';
 import { sfx } from '../engine/soundHaptics';
 import type { BrutalCalibration, MiningMode, SkillProfileRecord } from '../types';
 
 interface SettingsModalProps {
   open: boolean;
   profile: SkillProfileRecord;
+  gamesCount?: number;
+  momentsCount?: number;
+  fsrsCount?: number;
+  woodpeckerBoardsCount?: number;
+  legacyGamesCount?: number;
   onClose: () => void;
   onRefreshData: () => Promise<void>;
 }
@@ -28,16 +34,29 @@ const HelpDot: React.FC<{ tip: string }> = ({ tip }) => (
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   profile,
+  gamesCount = 0,
+  momentsCount = 0,
+  fsrsCount = 0,
+  woodpeckerBoardsCount = 0,
+  legacyGamesCount = 0,
   onClose,
   onRefreshData,
 }) => {
   const [confirmReset, setConfirmReset] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [maiaStatus, setMaiaStatus] = useState<MaiaStatus>(() => maiaEngine.getStatus());
+  const [reanalyzing, setReanalyzing] = useState<ReanalyzeProgress | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const maiaFileInputRef = useRef<HTMLInputElement | null>(null);
+  const reanalyzeAbortRef = useRef<AbortController | null>(null);
   const notationStyle = useNotationStyle();
   const activeBoardTheme = useBoardTheme();
+
+  useEffect(() => {
+    return () => {
+      reanalyzeAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -52,14 +71,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !reanalyzing) {
         e.preventDefault();
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, reanalyzing]);
 
   if (!open) return null;
 
@@ -125,13 +144,69 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     await maiaEngine.loadFromLocalFile(file);
   };
 
+  const handleRerunAll = async () => {
+    if (reanalyzing) return;
+    const totalItems = gamesCount + momentsCount + fsrsCount + woodpeckerBoardsCount;
+    if (totalItems === 0) {
+      setNotice({ type: 'err', text: 'No stored games, review, or repeat data yet.' });
+      return;
+    }
+    setNotice(null);
+    const controller = new AbortController();
+    reanalyzeAbortRef.current = controller;
+    const mode: MiningMode = profile.calibration.miningMode ?? 'fast';
+    setReanalyzing({
+      phase: 'games',
+      current: 0,
+      total: Math.max(1, gamesCount),
+      pct: 2,
+      status: 'Starting parallel engine pool...',
+    });
+    try {
+      const summary = await reanalyzeAllStoredData(
+        mode,
+        (progress) => setReanalyzing(progress),
+        controller.signal
+      );
+      await onRefreshData();
+      sfx.play('solve');
+      setNotice({
+        type: 'ok',
+        text: `Updated ${summary.gamesUpdated} games · ${summary.momentsUpdated} review · ${summary.fsrsCardsUpdated} repeat · ${summary.woodpeckerBoardsUpdated} sprint`,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        await onRefreshData();
+        setNotice({ type: 'err', text: 'Re-analysis cancelled' });
+      } else {
+        sfx.play('wrong');
+        setNotice({
+          type: 'err',
+          text: err instanceof Error ? err.message : 'Re-analysis failed',
+        });
+      }
+    } finally {
+      reanalyzeAbortRef.current = null;
+      setReanalyzing(null);
+    }
+  };
+
+  const stopRerunAll = () => {
+    sfx.play('toggle');
+    reanalyzeAbortRef.current?.abort();
+  };
+
+  const hasStoredData = gamesCount + momentsCount + fsrsCount + woodpeckerBoardsCount > 0;
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Settings"
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#0a0e0c]/75 p-4 backdrop-blur-sm"
-      onClick={onClose}
+      onClick={() => {
+        if (!reanalyzing) onClose();
+      }}
     >
       <div
         className="kyoto-surface max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-[22px] p-4 shadow-[0_28px_72px_rgba(0,0,0,0.62)] sm:p-5"
@@ -145,9 +220,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
           <button
             type="button"
+            disabled={Boolean(reanalyzing)}
             onClick={onClose}
             aria-label="Close settings"
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#212c26] text-[#a8b5ac] transition hover:bg-[#2a3730] hover:text-[#e8ece6] cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-[#212c26] text-[#a8b5ac] transition hover:bg-[#2a3730] hover:text-[#e8ece6] disabled:opacity-35 cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -356,15 +432,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex items-center justify-between gap-3 py-2">
             <div className="flex items-center gap-2 font-medium text-[#e8ece6]">
               <span>Scan Depth</span>
-              <HelpDot tip="Fast for mobile, Deep for multi-move tactics" />
+              <HelpDot tip="Fast: d13 sweep / d16 MultiPV-5. Deep: d16 sweep / d19 MultiPV-5." />
             </div>
             <div className="inline-flex rounded-full bg-[#111614] p-0.5">
               {(['fast', 'deep'] as MiningMode[]).map((m) => (
                 <button
                   key={m}
                   type="button"
+                  disabled={Boolean(reanalyzing)}
                   onClick={() => patchCal({ miningMode: m })}
-                  className={`rounded-full px-3 py-1 text-xs font-medium capitalize transition cursor-pointer ${
+                  className={`rounded-full px-3 py-1 text-xs font-medium capitalize transition disabled:opacity-40 cursor-pointer ${
                     (cal.miningMode ?? 'fast') === m
                       ? 'bg-[#7fb069] font-semibold text-[#111614]'
                       : 'text-[#a8b5ac] hover:text-[#e8ece6]'
@@ -374,6 +451,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* Re-analyze All Stored Data */}
+          <div className="space-y-2 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-medium text-[#e8ece6]">
+                <RefreshCw className={`h-3.5 w-3.5 text-[#d4b483] ${reanalyzing ? 'animate-spin' : ''}`} />
+                <span>Re-analyze All</span>
+                <HelpDot tip="Re-runs deep MultiPV Stockfish (+ Maia-2 if ready) on every game, Review moment, Repeat card, and Sprint board. Preserves all solved states and FSRS schedules." />
+              </div>
+              {reanalyzing ? (
+                <button
+                  type="button"
+                  onClick={stopRerunAll}
+                  className="flex items-center gap-1 rounded-full bg-[#d96b52]/20 px-3 py-1 text-xs font-semibold text-[#f08c75] transition hover:bg-[#d96b52]/30 cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                  Stop
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!hasStoredData}
+                  onClick={handleRerunAll}
+                  className="flex items-center gap-1.5 rounded-full bg-[#7fb069] px-3.5 py-1 text-xs font-semibold text-[#111614] transition hover:brightness-105 disabled:opacity-35 cursor-pointer"
+                >
+                  Re-run All
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[#85948b]">
+              <span>{gamesCount}g</span>
+              <span>·</span>
+              <span>{momentsCount} review</span>
+              <span>·</span>
+              <span>{fsrsCount} repeat</span>
+              {woodpeckerBoardsCount > 0 && (
+                <>
+                  <span>·</span>
+                  <span>{woodpeckerBoardsCount} sprint</span>
+                </>
+              )}
+              {legacyGamesCount > 0 && (
+                <span className="rounded-full bg-[#d4b483]/18 px-2 py-0.5 font-sans text-[10px] font-semibold text-[#d4b483]">
+                  {legacyGamesCount} legacy
+                </span>
+              )}
+            </div>
+
+            {reanalyzing && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-[#d4b483]">
+                  <span className="truncate">{reanalyzing.status}</span>
+                  <span className="shrink-0">{reanalyzing.pct}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#111614]">
+                  <div
+                    className="h-full rounded-full bg-[#7fb069] transition-all duration-150"
+                    style={{ width: `${Math.max(3, reanalyzing.pct)}%` }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Gym: Look Ahead Depth */}

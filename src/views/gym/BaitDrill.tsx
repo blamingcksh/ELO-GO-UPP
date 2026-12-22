@@ -21,6 +21,7 @@ import {
 import { applyUciMove, oppositeColor } from '../../engine/physics';
 import { judgeBaitRefutationMove, judgeStandardPuzzleMove } from '../../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../../engine/soundHaptics';
+import { stockfish } from '../../engine/stockfish';
 import type { GymPoolSource } from '../../engine/userGymPool';
 import { useSwipe } from '../../hooks/useGestures';
 import type { Color, CorpusItem, GameRecord, SkillProfileRecord } from '../../types';
@@ -49,6 +50,7 @@ type BaitStatusState =
   | { kind: 'refuted' }
   | { kind: 'beat_nudge'; move: Move }
   | { kind: 'beat_solved' }
+  | { kind: 'engine_error'; message: string }
   | { kind: 'continue'; move: Move; inCheck: boolean };
 
 export const BaitDrill: React.FC<BaitDrillProps> = ({
@@ -89,9 +91,13 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
   const seenIdsRef = useRef<Set<string>>(new Set());
   const roundIdxRef = useRef(0);
   const loadedSourceRef = useRef<GymPoolSource>(poolSource);
+  const activeRunIdRef = useRef(0);
+  const judgeAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
+      activeRunIdRef.current++;
+      judgeAbortRef.current?.abort();
       if (replySoundTimerRef.current !== null) {
         window.clearTimeout(replySoundTimerRef.current);
       }
@@ -102,6 +108,9 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
     sourceOverride: GymPoolSource = poolSource,
     filterOverride: 'all' | 'trap_or_real' | 'beat_good_move' = modeFilter
   ) => {
+    activeRunIdRef.current++;
+    judgeAbortRef.current?.abort();
+    judgeAbortRef.current = null;
     loadedSourceRef.current = sourceOverride;
     setLoading(true);
     finishedRef.current = false;
@@ -236,11 +245,30 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!bait || baitPhase !== 'PROVE_REFUTE') return;
+    const controller = new AbortController();
+    void stockfish.warmPosition(baitFen, {
+      depth: 15,
+      multiPv: 4,
+      movetime: 1400,
+      signal: controller.signal,
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [bait?.id, baitPhase, baitFen]);
+
   const handleBaitRefuteMove = async (from: string, to: string, promotion?: string) => {
     if (!bait || baitPhase !== 'PROVE_REFUTE' || checkingEngine || finishedRef.current) {
       setSnapVersion((v) => v + 1);
       return;
     }
+
+    const runId = ++activeRunIdRef.current;
+    judgeAbortRef.current?.abort();
+    const controller = new AbortController();
+    judgeAbortRef.current = controller;
 
     setCheckingEngine(true);
     try {
@@ -276,9 +304,16 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
           toleranceWinPct: 2.5,
           startFen: bait.fen,
           canNudge: false,
+          signal: controller.signal,
         });
+        if (runId !== activeRunIdRef.current) return;
         if (res.outcome === 'illegal') {
           setSnapVersion((v) => v + 1);
+          return;
+        }
+        if (res.outcome === 'engine_error') {
+          setSnapVersion((v) => v + 1);
+          setBaitStatusState({ kind: 'engine_error', message: res.message });
           return;
         }
         if (res.outcome === 'wrong' || res.outcome === 'playable') {
@@ -316,10 +351,17 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
         promotion,
         expectedPv,
         step: baitRefuteStep,
+        signal: controller.signal,
       });
+      if (runId !== activeRunIdRef.current) return;
 
       if (res.outcome === 'illegal') {
         setSnapVersion((v) => v + 1);
+        return;
+      }
+      if (res.outcome === 'engine_error') {
+        setSnapVersion((v) => v + 1);
+        setBaitStatusState({ kind: 'engine_error', message: res.message });
         return;
       }
 
@@ -374,8 +416,17 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
       setExpectedPv(res.nextExpectedPv);
       setBaitRefuteStep(res.nextStep);
       setBaitStatusState({ kind: 'continue', move: res.move, inCheck: res.inCheck });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (runId === activeRunIdRef.current) {
+        setSnapVersion((v) => v + 1);
+        setBaitStatusState({ kind: 'engine_error', message: 'Engine busy — try again' });
+      }
     } finally {
-      setCheckingEngine(false);
+      if (runId === activeRunIdRef.current) {
+        setCheckingEngine(false);
+        judgeAbortRef.current = null;
+      }
     }
   };
 
@@ -471,7 +522,9 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
                     ? `${formatMove(baitStatusState.move, { style: notationStyle })} — find stronger`
                     : baitStatusState.kind === 'beat_solved'
                       ? `Crushed · ${displayExplanation}`
-                      : `${formatMove(baitStatusState.move, { style: notationStyle, inCheck: baitStatusState.inCheck })}`;
+                      : baitStatusState.kind === 'engine_error'
+                        ? baitStatusState.message
+                        : `${formatMove(baitStatusState.move, { style: notationStyle, inCheck: baitStatusState.inCheck })}`;
 
   const baitStatusTone =
     baitStatusState?.kind === 'real' ||
@@ -480,7 +533,8 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
       ? 'bg-[#7fb069]/18 text-[#9ad082]'
       : baitStatusState?.kind === 'right_trap' ||
           baitStatusState?.kind === 'continue' ||
-          baitStatusState?.kind === 'beat_nudge'
+          baitStatusState?.kind === 'beat_nudge' ||
+          baitStatusState?.kind === 'engine_error'
         ? 'bg-[#d4b483]/18 text-[#d4b483]'
         : 'bg-[#d96b52]/18 text-[#f08c75]';
 

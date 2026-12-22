@@ -8,6 +8,8 @@ import type {
   FsrsStage,
   MomentRecord,
   Motif,
+  PrecomputedBranchMap,
+  PrecomputedLine,
 } from '../types';
 import { extractFingerprint, findIsomorphicSibling, type IsomorphicMatch } from './isomorphism';
 import type { OpeningLeakNode } from './openingLeaks';
@@ -36,6 +38,9 @@ export interface ResolvedFsrsDrill {
   structuralScore: number;
   visualOverlap: number;
   transformApplied: IsomorphicMatch['transformApplied'];
+  analysisDepth?: number;
+  precomputedLines?: PrecomputedLine[];
+  precomputedBranches?: PrecomputedBranchMap;
 }
 
 export async function queueMomentToFsrs(
@@ -45,10 +50,21 @@ export async function queueMomentToFsrs(
 ): Promise<FsrsCardRecord> {
   const existing = await db.fsrsCards.where('originMomentId').equals(moment.id).first();
   if (existing) {
+    const patch: Partial<FsrsCardRecord> = {};
     if (failureMode && existing.lastFailureMode !== failureMode) {
-      await db.fsrsCards.update(existing.id, { lastFailureMode: failureMode });
+      patch.lastFailureMode = failureMode;
     }
-    return existing;
+    if (!existing.precomputedLines?.length && moment.precomputedLines?.length) {
+      patch.analysisDepth = moment.analysisDepth;
+      patch.precomputedLines = moment.precomputedLines;
+      if (moment.precomputedBranches) {
+        patch.precomputedBranches = moment.precomputedBranches;
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      await db.fsrsCards.update(existing.id, patch);
+    }
+    return { ...existing, ...patch };
   }
 
   const now = new Date();
@@ -64,6 +80,9 @@ export async function queueMomentToFsrs(
     seenCorpusIds: [],
     lastFailureMode: failureMode ?? moment.failureMode,
     due: now.getTime(),
+    ...(moment.analysisDepth ? { analysisDepth: moment.analysisDepth } : {}),
+    ...(moment.precomputedLines ? { precomputedLines: moment.precomputedLines } : {}),
+    ...(moment.precomputedBranches ? { precomputedBranches: moment.precomputedBranches } : {}),
   };
 
   await db.fsrsCards.put(record);
@@ -209,6 +228,9 @@ export async function resolveReviewDrill(
       structuralScore: 1,
       visualOverlap: 1,
       transformApplied: 'NONE',
+      ...(record.analysisDepth ? { analysisDepth: record.analysisDepth } : {}),
+      ...(record.precomputedLines ? { precomputedLines: record.precomputedLines } : {}),
+      ...(record.precomputedBranches ? { precomputedBranches: record.precomputedBranches } : {}),
     };
   }
 
@@ -240,6 +262,9 @@ export async function resolveReviewDrill(
       structuralScore: 1,
       visualOverlap: 1,
       transformApplied: 'NONE',
+      ...(record.analysisDepth ? { analysisDepth: record.analysisDepth } : {}),
+      ...(record.precomputedLines ? { precomputedLines: record.precomputedLines } : {}),
+      ...(record.precomputedBranches ? { precomputedBranches: record.precomputedBranches } : {}),
     };
   }
 

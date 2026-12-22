@@ -474,4 +474,153 @@ describe('puzzleJudge', () => {
     });
     expect(quietRes.outcome).toBe('solved');
   });
+
+  it('grades alternate moves in 0ms from precomputedLines and precomputedBranches without calling Stockfish', async () => {
+    let calls = 0;
+    const spyAnalyzer: EngineAnalyzer = {
+      analyze: async () => {
+        calls++;
+        throw new Error('Should not be called on precomputed hit');
+      },
+    };
+
+    const res = await judgeStandardPuzzleMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      sideToPlay: 'w',
+      activePv: ['e2e4', 'e7e5', 'g1f3'],
+      pvStep: 0,
+      pliesProved: 0,
+      targetUserPlies: 2,
+      startFen: START_FEN,
+      precomputedLines: [
+        { uci: 'e2e4', pv: ['e2e4', 'e7e5', 'g1f3'], scoreCp: 30, mate: null, winProbStm: 54, depth: 17 },
+        { uci: 'd2d4', pv: ['d2d4', 'd7d5', 'c2c4', 'e7e6'], scoreCp: 22, mate: null, winProbStm: 53, depth: 17 },
+      ],
+      analyzer: spyAnalyzer,
+    });
+
+    expect(calls).toBe(0);
+    expect(res.outcome).toBe('continue');
+    if (res.outcome === 'continue') {
+      expect(res.oppMove.san).toBe('d5');
+      expect(res.nextActivePv).toEqual(['c2c4', 'e7e6']);
+    }
+  });
+
+  it('returns engine_error instead of wrong when engine fails or returns empty lines', async () => {
+    const failingAnalyzer: EngineAnalyzer = {
+      analyze: async () => {
+        throw new Error('Worker crashed');
+      },
+    };
+    const emptyAnalyzer: EngineAnalyzer = {
+      analyze: async () => ({ bestMove: '', lines: [] }),
+    };
+
+    const stdFail = await judgeStandardPuzzleMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      sideToPlay: 'w',
+      activePv: ['e2e4', 'e7e5'],
+      pvStep: 0,
+      pliesProved: 0,
+      targetUserPlies: 1,
+      analyzer: failingAnalyzer,
+    });
+    expect(stdFail.outcome).toBe('engine_error');
+
+    const steelEmpty = await judgeSteelmanMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      sideToPlay: 'w',
+      bestPvUci: ['e2e4'],
+      steelmanPliesDone: 0,
+      analyzer: emptyAnalyzer,
+    });
+    expect(steelEmpty.outcome).toBe('engine_error');
+
+    const baitEmpty = await judgeBaitRefutationMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      expectedPv: ['e2e4', 'e7e5'],
+      step: 0,
+      analyzer: emptyAnalyzer,
+    });
+    expect(baitEmpty.outcome).toBe('engine_error');
+  });
+
+  it('reuses playedEval in judgeBaitRefutationMove instead of making a duplicate 3rd call', async () => {
+    const afterD4 = 'rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1';
+    const seenFens: string[] = [];
+    const analyzer: EngineAnalyzer = {
+      analyze: async (fen) => {
+        seenFens.push(fen);
+        if (fen === START_FEN) {
+          return {
+            bestMove: 'e2e4',
+            lines: [{ multipv: 1, depth: 14, scoreCp: 40, mate: null, pv: ['e2e4', 'e7e5'], winProbStm: 55 }],
+          };
+        }
+        return {
+          bestMove: 'd7d5',
+          lines: [{ multipv: 1, depth: 13, scoreCp: -30, mate: null, pv: ['d7d5', 'c2c4', 'e7e6'], winProbStm: 46 }],
+        };
+      },
+    };
+
+    const res = await judgeBaitRefutationMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      expectedPv: ['e2e4', 'e7e5', 'g1f3'],
+      step: 0,
+      analyzer,
+    });
+
+    expect(res.outcome).toBe('continue');
+    expect(seenFens).toEqual([START_FEN, afterD4]);
+  });
+
+  it('accepts crushing moves despite minor WDL fluctuation and nudges softer defensive moves', async () => {
+    const crushingAnalyzer = makeAnalyzer((fen) => {
+      if (fen === START_FEN) return { bestMove: 'e2e4', scoreCp: 720, winProbStm: 97 };
+      return { bestMove: 'd7d5', scoreCp: -560, winProbStm: 7, pv: ['d7d5'] };
+    });
+    const crushRes = await judgeStandardPuzzleMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      sideToPlay: 'w',
+      activePv: ['e2e4', 'e7e5'],
+      pvStep: 0,
+      pliesProved: 0,
+      targetUserPlies: 1,
+      toleranceWinPct: 2.5,
+      analyzer: crushingAnalyzer,
+    });
+    expect(crushRes.outcome).toBe('solved');
+
+    const defenseAnalyzer = makeAnalyzer((fen) => {
+      if (fen === START_FEN) return { bestMove: 'e2e4', scoreCp: -100, winProbStm: 40 };
+      return { bestMove: 'd7d5', scoreCp: 190, winProbStm: 65, pv: ['d7d5'] };
+    });
+    const defRes = await judgeStandardPuzzleMove({
+      fen: START_FEN,
+      from: 'd2',
+      to: 'd4',
+      sideToPlay: 'w',
+      activePv: ['e2e4', 'e7e5'],
+      pvStep: 0,
+      pliesProved: 0,
+      targetUserPlies: 1,
+      canNudge: true,
+      analyzer: defenseAnalyzer,
+    });
+    expect(defRes.outcome).toBe('playable');
+  });
 });

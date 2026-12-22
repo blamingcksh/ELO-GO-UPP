@@ -8,8 +8,10 @@ import { loadLazyPuzzlePool } from '../data/puzzlePool';
 import { CORE_CORPUS } from '../data/tacticsCorpus';
 import { db, updateSkillDna } from '../db/database';
 import { formatMove, useNotationStyle } from '../engine/notation';
+import { seedCacheFromPrecomputed } from '../engine/positionCache';
 import { judgeStandardPuzzleMove } from '../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
+import { stockfish } from '../engine/stockfish';
 import {
   advanceWoodpeckerProgress,
   buildWoodpeckerSet,
@@ -63,10 +65,22 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
   const [snapVersion, setSnapVersion] = useState(0);
 
   const startedAtRef = useRef<number>(performance.now());
+  const activeRunIdRef = useRef(0);
+  const judgeAbortRef = useRef<AbortController | null>(null);
   const boardKey = activeSet && currentItem ? `${activeSet.id}|${activeSet.currentCycle}|${activeSet.currentIndex}|${currentItem.id}` : '';
 
   useEffect(() => {
+    return () => {
+      activeRunIdRef.current++;
+      judgeAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!prepared) return;
+    activeRunIdRef.current++;
+    judgeAbortRef.current?.abort();
+    judgeAbortRef.current = null;
     setFen(prepared.fen);
     try {
       setOrientation(new Chess(prepared.fen).turn() as Color);
@@ -83,6 +97,26 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
     setCheckingEngine(false);
     setSnapVersion((v) => v + 1);
     startedAtRef.current = performance.now();
+
+    if (prepared.transformed === 'NONE' && currentItem?.precomputedLines) {
+      seedCacheFromPrecomputed(
+        prepared.fen,
+        currentItem.precomputedLines,
+        currentItem.precomputedBranches
+      );
+    }
+    const controller = new AbortController();
+    if (prepared.transformed !== 'NONE' || !currentItem?.precomputedLines?.length) {
+      void stockfish.warmPosition(prepared.fen, {
+        depth: 15,
+        multiPv: 4,
+        movetime: 1400,
+        signal: controller.signal,
+      });
+    }
+    return () => {
+      controller.abort();
+    };
   }, [boardKey]);
 
   useEffect(() => {
@@ -139,6 +173,11 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
       return;
     }
 
+    const runId = ++activeRunIdRef.current;
+    judgeAbortRef.current?.abort();
+    const controller = new AbortController();
+    judgeAbortRef.current = controller;
+
     const targetUserPlies = Math.max(1, Math.min(2, Math.ceil(prepared.pvUci.length / 2)));
     setCheckingEngine(true);
     try {
@@ -155,10 +194,19 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
         toleranceWinPct: 2.5,
         startFen: prepared.fen,
         canNudge: false,
+        precomputedLines: prepared.transformed === 'NONE' ? currentItem?.precomputedLines : undefined,
+        precomputedBranches: prepared.transformed === 'NONE' ? currentItem?.precomputedBranches : undefined,
+        signal: controller.signal,
       });
+      if (runId !== activeRunIdRef.current) return;
 
       if (res.outcome === 'illegal') {
         setSnapVersion((v) => v + 1);
+        return;
+      }
+      if (res.outcome === 'engine_error') {
+        setSnapVersion((v) => v + 1);
+        setFeedback({ type: 'info', text: res.message });
         return;
       }
 
@@ -191,8 +239,17 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
       setActivePv(res.nextActivePv);
       setPvStep(res.nextPvStep);
       setFeedback({ type: 'info', text: 'Keep going...' });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (runId === activeRunIdRef.current) {
+        setSnapVersion((v) => v + 1);
+        setFeedback({ type: 'info', text: 'Engine busy — try again' });
+      }
     } finally {
-      setCheckingEngine(false);
+      if (runId === activeRunIdRef.current) {
+        setCheckingEngine(false);
+        judgeAbortRef.current = null;
+      }
     }
   };
 

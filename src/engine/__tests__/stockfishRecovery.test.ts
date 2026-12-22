@@ -3,6 +3,8 @@ import {
   buildGoCommand,
   computeStockfishStrengthConfig,
   parseInfoLine,
+  selectConsistentMultiPvLines,
+  type EngineLine,
 } from '../stockfish';
 
 describe('stockfishRecovery & strength helpers', () => {
@@ -60,5 +62,41 @@ describe('stockfishRecovery & strength helpers', () => {
     const elo1319 = computeStockfishStrengthConfig(1319);
     expect(elo1319.limitStrength).toBe(false);
     expect(elo1319.skillLevel).toBe(6);
+  });
+
+  it('selects depth-consistent MultiPV lines without duplicate moves and falls back to bounds', () => {
+    const mkLine = (multipv: number, depth: number, move: string, scoreCp: number): EngineLine => ({
+      multipv,
+      depth,
+      scoreCp,
+      mate: null,
+      pv: [move],
+      winProbStm: 50,
+    });
+
+    // Depth 14 is complete (2 PVs), depth 15 only finished PV1 with a different move
+    const exactByDepth = new Map<number, Map<number, EngineLine>>([
+      [14, new Map([[1, mkLine(1, 14, 'e2e4', 40)], [2, mkLine(2, 14, 'd2d4', 25)]])],
+      [15, new Map([[1, mkLine(1, 15, 'd2d4', 45)]])],
+    ]);
+    const consistent = selectConsistentMultiPvLines(exactByDepth, new Map(), 2);
+    expect(consistent).toHaveLength(2);
+    expect(consistent[0].depth).toBe(14);
+    expect(consistent[1].depth).toBe(14);
+    expect(new Set(consistent.map((l) => l.pv[0])).size).toBe(2);
+
+    // Partial MultiPV without any complete depth merges without duplicating pv[0]
+    const partial = new Map<number, Map<number, EngineLine>>([
+      [15, new Map([[1, mkLine(1, 15, 'd2d4', 50)]])],
+      [14, new Map([[1, mkLine(1, 14, 'd2d4', 45)], [2, mkLine(2, 14, 'e2e4', 35)]])],
+    ]);
+    const merged = selectConsistentMultiPvLines(partial, new Map(), 2);
+    expect(merged.map((l) => l.pv[0])).toEqual(['d2d4', 'e2e4']);
+
+    // Empty exact lines fall back to bound lines so lines: [] is avoided on fast cutoffs
+    const bounds = new Map<number, EngineLine>([[1, mkLine(1, 12, 'g1f3', 60)]]);
+    const fromBounds = selectConsistentMultiPvLines(new Map(), bounds, 1);
+    expect(fromBounds).toHaveLength(1);
+    expect(fromBounds[0].pv[0]).toBe('g1f3');
   });
 });

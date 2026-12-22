@@ -76,6 +76,7 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
   );
 
   const domCountRef = useRef(0);
+  const slippedCountRef = useRef(0);
   const finishedRef = useRef(false);
   const lastTickRef = useRef<number | null>(null);
   const lastFrameRef = useRef<number | null>(null);
@@ -88,6 +89,7 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
     activeIdRef.current = rec.id;
     finishedRef.current = false;
     domCountRef.current = 0;
+    slippedCountRef.current = 0;
     lastTickRef.current = null;
     lastFrameRef.current = null;
     setFen(rec.fen);
@@ -224,9 +226,9 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
     try {
       // 1. Evaluate user's move (silent — no live eval bar shown!)
       const evalRes = await stockfish.analyze(fenAfterUser, {
-        depth: 9,
+        depth: 13,
         multiPv: 1,
-        movetime: 90,
+        movetime: 1000,
         signal: controller.signal,
       });
       if (activeIdRef.current !== runId || finishedRef.current) return;
@@ -254,6 +256,20 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
       });
       domCountRef.current = state.nextConsecutiveDominant;
 
+      // Guard against single-ply horizon dips on tactical sacrifices in 'win' mode
+      if (state.status === 'lost' && current.goal === 'win' && line) {
+        const unambiguousBlunder =
+          winProbUser <= 28 || scoreCpUser <= -220 || (mateUser !== null && mateUser < 0);
+        if (!unambiguousBlunder && !chess.isGameOver()) {
+          slippedCountRef.current += 1;
+          if (slippedCountRef.current < 2) {
+            state.status = 'playing';
+          }
+        }
+      } else if (state.status === 'playing' && winProbUser >= 50) {
+        slippedCountRef.current = 0;
+      }
+
       if (state.status !== 'playing') {
         await finishRound(state.status, state.reason ?? 'Finished');
         return;
@@ -264,11 +280,12 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
       if (opponentMode === 'maia' && maiaEngine.isReady()) {
         const normElo = normalizeEloForMaia(opponentElo, eloSource);
         replyUci = await maiaEngine.pickHumanMove(fenAfterUser, normElo);
+        if (controller.signal.aborted || activeIdRef.current !== runId || finishedRef.current) return;
       }
       if (!replyUci) {
         replyUci = await stockfish.getSparringMove(fenAfterUser, {
           targetElo: opponentElo,
-          movetime: 240,
+          movetime: 280,
           signal: controller.signal,
         });
       }

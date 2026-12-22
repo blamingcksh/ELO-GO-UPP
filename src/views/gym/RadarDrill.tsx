@@ -87,7 +87,7 @@ async function buildRadarChallenge(
     for (const pick of candidates.slice(0, 8)) {
       const flipped = withFlippedTurn(pick.fen);
       if (!flipped) continue;
-      const res = await stockfish.analyze(flipped, { depth: 9, multiPv: 1, movetime: 90 });
+      const res = await stockfish.analyze(flipped, { depth: 13, multiPv: 1, movetime: 1200 });
       if (res.bestMove && res.lines[0]) {
         const oppColor = new Chess(flipped).turn() as Color;
         const userColor = oppColor === 'w' ? 'b' : 'w';
@@ -196,7 +196,8 @@ type RadarOutcome =
   | { kind: 'timeout_sq'; targets: string[] }
   | { kind: 'spotted'; move: Move; inCheck: boolean; isCheckmate: boolean }
   | { kind: 'missed_threat'; flippedFen: string; killerUci: string }
-  | { kind: 'timeout_threat'; flippedFen: string; killerUci: string };
+  | { kind: 'timeout_threat'; flippedFen: string; killerUci: string }
+  | { kind: 'engine_error'; message: string };
 
 export const RadarDrill: React.FC<RadarDrillProps> = ({
   libraryPool,
@@ -225,11 +226,23 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
   const lastTickSecRef = useRef<number | null>(null);
   const seenIdsRef = useRef<Set<string>>(new Set());
   const loadedSourceRef = useRef<GymPoolSource>(poolSource);
+  const activeRunIdRef = useRef(0);
+  const judgeAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeRunIdRef.current++;
+      judgeAbortRef.current?.abort();
+    };
+  }, []);
 
   const loadNextRadar = async (
     nextRound: number,
     sourceOverride: GymPoolSource = poolSource
   ) => {
+    activeRunIdRef.current++;
+    judgeAbortRef.current?.abort();
+    judgeAbortRef.current = null;
     loadedSourceRef.current = sourceOverride;
     setLoading(true);
     finishedRef.current = false;
@@ -394,7 +407,10 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
       return;
     }
     const uci = moveToUci(mv);
-    finishedRef.current = true;
+    const runId = ++activeRunIdRef.current;
+    judgeAbortRef.current?.abort();
+    const controller = new AbortController();
+    judgeAbortRef.current = controller;
     setCheckingEngine(true);
 
     try {
@@ -405,33 +421,47 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
             accepted = true;
           } else {
             const afterEval = await stockfish.analyze(chess.fen(), {
-              depth: 9,
+              depth: 13,
               multiPv: 1,
-              movetime: 90,
+              movetime: 1200,
+              signal: controller.signal,
             });
+            if (runId !== activeRunIdRef.current) return;
             const line = afterEval.lines[0];
-            if (line && line.mate !== null && line.mate < 0) {
+            if (!line) {
+              setSnapVersion((v) => v + 1);
+              setRadarOutcome({ kind: 'engine_error', message: 'Engine busy — try again' });
+              return;
+            }
+            if (line.mate !== null && line.mate < 0) {
               accepted = true;
             }
           }
         } else {
           const afterEval = await stockfish.analyze(chess.fen(), {
-            depth: 9,
+            depth: 13,
             multiPv: 1,
-            movetime: 90,
+            movetime: 1200,
+            signal: controller.signal,
           });
-          if (afterEval.lines[0]) {
-            const nextTurn = chess.turn() as Color;
-            const winAfterOpp = winProbForColor(afterEval.lines[0], nextTurn, oppColor);
-            const scoreAfterOpp = scoreCpForColor(afterEval.lines[0], nextTurn, oppColor);
-            const cpGap = (radar.killerScoreCpOpp ?? scoreAfterOpp) - scoreAfterOpp;
-            if (winAfterOpp >= radar.killerWinProbOpp - 4 && cpGap <= 120) {
-              accepted = true;
-            }
+          if (runId !== activeRunIdRef.current) return;
+          if (!afterEval.lines[0]) {
+            setSnapVersion((v) => v + 1);
+            setRadarOutcome({ kind: 'engine_error', message: 'Engine busy — try again' });
+            return;
+          }
+          const nextTurn = chess.turn() as Color;
+          const winAfterOpp = winProbForColor(afterEval.lines[0], nextTurn, oppColor);
+          const scoreAfterOpp = scoreCpForColor(afterEval.lines[0], nextTurn, oppColor);
+          const cpGap = (radar.killerScoreCpOpp ?? scoreAfterOpp) - scoreAfterOpp;
+          if (winAfterOpp >= radar.killerWinProbOpp - 4 && cpGap <= 120) {
+            accepted = true;
           }
         }
       }
 
+      if (runId !== activeRunIdRef.current) return;
+      finishedRef.current = true;
       setRadarDone(true);
       if (accepted) {
         missStreakRef.current = 0;
@@ -480,8 +510,17 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
         await updateSkillDna('prophylaxis', -10, false, 'Tunnel Vision');
       }
       await onRefreshData();
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (runId === activeRunIdRef.current) {
+        setSnapVersion((v) => v + 1);
+        setRadarOutcome({ kind: 'engine_error', message: 'Engine busy — try again' });
+      }
     } finally {
-      setCheckingEngine(false);
+      if (runId === activeRunIdRef.current) {
+        setCheckingEngine(false);
+        judgeAbortRef.current = null;
+      }
     }
   };
 
@@ -515,7 +554,9 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
             ? `Spotted · ${formatMove(radarOutcome.move, { style: notationStyle, inCheck: radarOutcome.inCheck, isCheckmate: radarOutcome.isCheckmate })}`
             : radarOutcome.kind === 'missed_threat'
               ? `Missed · Best threat was ${formatUciMove(radarOutcome.flippedFen, radarOutcome.killerUci, notationStyle)}`
-              : `Out of time · Best threat was ${formatUciMove(radarOutcome.flippedFen, radarOutcome.killerUci, notationStyle)}`;
+              : radarOutcome.kind === 'engine_error'
+                ? radarOutcome.message
+                : `Out of time · Best threat was ${formatUciMove(radarOutcome.flippedFen, radarOutcome.killerUci, notationStyle)}`;
 
   const radarIsSuccess =
     radarOutcome?.kind === 'clear' || radarOutcome?.kind === 'spotted';

@@ -27,7 +27,7 @@ import {
   updateSkillDna,
 } from '../db/database';
 import { queueMomentToFsrs } from '../engine/fsrsManager';
-import { normalizeEloForMaia } from '../engine/maiaAdapter';
+import { classifyMaiaMomentInsight, normalizeEloForMaia } from '../engine/maiaAdapter';
 import { maiaEngine } from '../engine/maiaEngine';
 import {
   formatMove,
@@ -35,6 +35,7 @@ import {
   useNotationStyle,
 } from '../engine/notation';
 import { moveToUci } from '../engine/physics';
+import { seedCacheFromPrecomputed } from '../engine/positionCache';
 import {
   buildReplayBranches,
   formatNudgeFeedback,
@@ -203,7 +204,14 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   const [diagnosticSolvedByClick, setDiagnosticSolvedByClick] = useState(false);
   const [confirmedDiagSquares, setConfirmedDiagSquares] = useState<string[]>(EMPTY_SQUARES);
   const [diagMessage, setDiagMessage] = useState<string | null>(null);
-  const [maiaRead, setMaiaRead] = useState<{ label: string; pct: number; elo: number } | null>(null);
+  const [maiaRead, setMaiaRead] = useState<{
+    label: string;
+    pct: number;
+    elo: number;
+    tag?: string;
+    detail?: string;
+  } | null>(null);
+  const [selectedVarIdx, setSelectedVarIdx] = useState(0);
   const [showNotes, setShowNotes] = useState(false);
   const [showWhyTags, setShowWhyTags] = useState(false);
 
@@ -238,9 +246,13 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   const replySoundTimerRef = useRef<number | null>(null);
   const playedLineRef = useRef<string[]>([]);
   const branchContinuationRef = useRef<string[]>([]);
+  const activeRunIdRef = useRef(0);
+  const judgeAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
+      activeRunIdRef.current++;
+      judgeAbortRef.current?.abort();
       if (replySoundTimerRef.current !== null) {
         window.clearTimeout(replySoundTimerRef.current);
       }
@@ -249,6 +261,10 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
 
   useEffect(() => {
     if (!current) return;
+    activeRunIdRef.current++;
+    judgeAbortRef.current?.abort();
+    judgeAbortRef.current = null;
+    setCheckingEngine(false);
     setFen(current.fen);
     setLastMove(getInitialLastMove(current));
     setReplayShapes(EMPTY_SHAPES);
@@ -262,6 +278,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     playedLineRef.current = [];
     branchContinuationRef.current = [];
     setReplayBranch('best');
+    setSelectedVarIdx(0);
     setIsLocalRetry(false);
     setDiagnosticDone(current.diagnosticTargetSquares.length === 0);
     setDiagnosticSolvedByClick(false);
@@ -286,33 +303,119 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     setJustFinishedQueue(false);
   }, [current?.id]);
 
+  // Seed cache immediately from precomputed lines/branches & warm current/next legacy positions in background
+  useEffect(() => {
+    if (!current) return;
+    seedCacheFromPrecomputed(current.fen, current.precomputedLines, current.precomputedBranches);
+
+    const controller = new AbortController();
+    if (!current.solved && (!current.precomputedLines?.length || (current.analysisDepth ?? 0) < 15)) {
+      void stockfish.warmPosition(current.fen, {
+        depth: 16,
+        multiPv: 5,
+        movetime: 2000,
+        signal: controller.signal,
+      });
+    }
+
+    const nextPending = pending.find((m) => m.id !== current.id);
+    if (nextPending) {
+      seedCacheFromPrecomputed(
+        nextPending.fen,
+        nextPending.precomputedLines,
+        nextPending.precomputedBranches
+      );
+      if (!nextPending.precomputedLines?.length || (nextPending.analysisDepth ?? 0) < 15) {
+        void stockfish.warmPosition(nextPending.fen, {
+          depth: 15,
+          multiPv: 4,
+          movetime: 1600,
+          signal: controller.signal,
+        });
+      }
+    }
+
+    return () => {
+      controller.abort();
+    };
+  }, [current?.id, current?.solved, current?.analysisDepth]);
+
   // Strictly post-solve Maia-2 human move likelihood (never runs or displays pre-solve)
   useEffect(() => {
-    if (!current || !solvedState || !maiaEngine.isReady()) {
+    if (!current || !solvedState) {
       setMaiaRead(null);
-    setShowNotes(false);
-    setShowWhyTags(false);
       return;
     }
+
+    const formatTag = (tag?: string) => {
+      if (tag === 'COMMON_TRAP') return 'Common Trap';
+      if (tag === 'FINDABLE_TACTIC') return 'Findable';
+      if (tag === 'ENGINE_ONLY') return 'Engine-Only';
+      if (tag === 'BLINDSPOT') return 'Blindspot';
+      return undefined;
+    };
+
+    const applyInsight = (insight: NonNullable<MomentRecord['maiaInsight']>) => {
+      const playedPct =
+        insight.playedMoveProb !== undefined ? Math.round(insight.playedMoveProb * 100) : undefined;
+      const bestPct = Math.round(insight.bestMoveProb * 100);
+      const topSummary = insight.topHumanMoves
+        .slice(0, 3)
+        .map((m) => `${formatUciMove(current.fen, m.uci, notationStyle)} ${Math.round(m.prob * 100)}%`)
+        .join(' · ');
+      const showPlayed = playedPct !== undefined && playedPct >= 5;
+      const detailParts: string[] = [];
+      if (playedPct !== undefined) detailParts.push(`Played: ${playedPct}%`);
+      detailParts.push(`Best: ${bestPct}%`);
+      if (topSummary) detailParts.push(`Top: ${topSummary}`);
+
+      setMaiaRead({
+        label: showPlayed ? 'your move' : 'best move',
+        pct: showPlayed ? playedPct! : bestPct,
+        elo: insight.elo,
+        tag: formatTag(insight.tag),
+        detail: detailParts.join(' · '),
+      });
+    };
+
+    if (current.maiaInsight) {
+      applyInsight(current.maiaInsight);
+      return;
+    }
+
+    if (!maiaEngine.isReady()) {
+      setMaiaRead(null);
+      return;
+    }
+
     let cancelled = false;
     const normElo = normalizeEloForMaia(userElo, eloSource);
     const targetUci = current.bestPvUci[0] ?? '';
-    const playedUci = current.userPlayedUci ?? '';
-    void maiaEngine.predict(current.fen, normElo, normElo).then((pred) => {
-      if (cancelled || !pred) return;
-      const playedHit = playedUci ? pred.moves.find((m) => m.uci === playedUci) : undefined;
-      const bestHit = targetUci ? pred.moves.find((m) => m.uci === targetUci) : undefined;
-      const pick = playedHit && playedHit.prob >= 0.05 ? { label: 'your move', pct: Math.round(playedHit.prob * 100) }
-        : bestHit ? { label: 'best move', pct: Math.round(bestHit.prob * 100) }
-        : null;
-      if (pick) {
-        setMaiaRead({ label: pick.label, pct: pick.pct, elo: normElo });
-      }
-    });
+    const playedUci =
+      current.lens === 'STEELMAN_DUEL' || !current.userPlayedUci ? undefined : current.userPlayedUci;
+
+    (async () => {
+      const activePred = await maiaEngine.predict(current.fen, normElo, normElo);
+      const playedPred =
+        current.lens === 'ROLE_REVERSAL' && current.fenBefore
+          ? await maiaEngine.predict(current.fenBefore, normElo, normElo)
+          : null;
+      if (cancelled || !activePred) return;
+      const insight = classifyMaiaMomentInsight({
+        elo: normElo,
+        bestUci: targetUci,
+        playedUci,
+        activeMoves: activePred.moves,
+        playedContextMoves: playedPred?.moves,
+        topEngineLines: current.precomputedLines,
+      });
+      applyInsight(insight);
+    })();
+
     return () => {
       cancelled = true;
     };
-  }, [current?.id, solvedState, userElo, eloSource]);
+  }, [current?.id, solvedState, userElo, eloSource, notationStyle]);
 
   useEffect(() => {
     if (!current || solvedState || thinkLockLeft <= 0) return;
@@ -352,8 +455,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       try {
         const c = new Chess(fen);
         if (!c.isGameOver()) {
-          const contRes = await stockfish.analyze(fen, { depth: 10, multiPv: 1, movetime: 120 });
-          const contPv = contRes.lines[0]?.pv.slice(0, 4) ?? [];
+          const contRes = await stockfish.analyze(fen, { depth: 14, multiPv: 1, movetime: 1000 });
+          const contPv = contRes.lines[0]?.pv.slice(0, 6) ?? [];
           branchContinuationRef.current = contPv;
           setBranchContinuationPv(contPv);
         }
@@ -443,7 +546,11 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   };
 
   const resetCurrent = () => {
-    if (!current || solvedState || checkingEngine) return;
+    if (!current || solvedState) return;
+    activeRunIdRef.current++;
+    judgeAbortRef.current?.abort();
+    judgeAbortRef.current = null;
+    setCheckingEngine(false);
     sfx.play('toggle');
     setFen(current.fen);
     setActivePv(current.bestPvUci);
@@ -456,6 +563,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     playedLineRef.current = [];
     branchContinuationRef.current = [];
     setReplayBranch('best');
+    setSelectedVarIdx(0);
     setLastMove(getInitialLastMove(current));
     setReplayShapes(EMPTY_SHAPES);
     setEvalBaseline(undefined);
@@ -465,6 +573,10 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
 
   const handleRetryMoment = () => {
     if (!current) return;
+    activeRunIdRef.current++;
+    judgeAbortRef.current?.abort();
+    judgeAbortRef.current = null;
+    setCheckingEngine(false);
     sfx.play('toggle');
     flaggedRef.current = false;
     setIsLocalRetry(true);
@@ -481,6 +593,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
     playedLineRef.current = [];
     branchContinuationRef.current = [];
     setReplayBranch('best');
+    setSelectedVarIdx(0);
     setLastMove(getInitialLastMove(current));
     setReplayShapes(EMPTY_SHAPES);
     setDiagnosticDone(current.diagnosticTargetSquares.length === 0);
@@ -611,6 +724,11 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   const handleUserMove = async (from: string, to: string, promotion?: string) => {
     if (solvedState || checkingEngine || secondsLeft <= 0 || thinkLockLeft > 0) return;
 
+    const runId = ++activeRunIdRef.current;
+    judgeAbortRef.current?.abort();
+    const controller = new AbortController();
+    judgeAbortRef.current = controller;
+
     if (current.lens === 'STEELMAN_DUEL') {
       setCheckingEngine(true);
       try {
@@ -623,9 +741,19 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           bestPvUci: current.bestPvUci,
           steelmanPliesDone,
           onOriginalPv: steelmanOnPv,
+          startFen: current.fen,
+          precomputedLines: current.precomputedLines,
+          precomputedBranches: current.precomputedBranches,
+          signal: controller.signal,
         });
+        if (runId !== activeRunIdRef.current) return;
         if (res.outcome === 'illegal') {
           setSnapVersion((v) => v + 1);
+          return;
+        }
+        if (res.outcome === 'engine_error') {
+          setSnapVersion((v) => v + 1);
+          setFeedback({ type: 'info', text: res.message });
           return;
         }
         if (res.outcome === 'wrong') {
@@ -657,7 +785,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           () => playChessMoveSound(res.oppMove, res.oppInCheck),
           110
         );
-        const steelCont = res.nextContinuationPv.slice(0, 4);
+        const steelCont = res.nextContinuationPv.slice(0, 6);
         branchContinuationRef.current = steelCont;
         setBranchContinuationPv(steelCont);
         setSteelmanPliesDone(res.nextSteelmanPlies);
@@ -666,8 +794,17 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
           type: 'info',
           text: `Good (${formatMove(res.move, { style: notationStyle, inCheck: res.inCheck })}) · Survived ${res.userMovesSurvived} of 3`,
         });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (runId === activeRunIdRef.current) {
+          setSnapVersion((v) => v + 1);
+          setFeedback({ type: 'info', text: 'Engine busy — try again' });
+        }
       } finally {
-        setCheckingEngine(false);
+        if (runId === activeRunIdRef.current) {
+          setCheckingEngine(false);
+          judgeAbortRef.current = null;
+        }
       }
       return;
     }
@@ -695,10 +832,19 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         baseline: evalBaseline,
         isQuiet: isQuietLike,
         canNudge: !nudgeUsed && !isQuietLike,
+        precomputedLines: current.precomputedLines,
+        precomputedBranches: current.precomputedBranches,
+        signal: controller.signal,
       });
+      if (runId !== activeRunIdRef.current) return;
 
       if (res.outcome === 'illegal') {
         setSnapVersion((v) => v + 1);
+        return;
+      }
+      if (res.outcome === 'engine_error') {
+        setSnapVersion((v) => v + 1);
+        setFeedback({ type: 'info', text: res.message });
         return;
       }
       if ('baseline' in res && res.baseline) {
@@ -764,7 +910,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         () => playChessMoveSound(res.oppMove, res.oppInCheck),
         110
       );
-      const stdCont = res.nextActivePv.slice(res.nextPvStep, res.nextPvStep + 4);
+      const stdCont = res.nextActivePv.slice(res.nextPvStep, res.nextPvStep + 6);
       branchContinuationRef.current = stdCont;
       setBranchContinuationPv(stdCont);
       setPliesProved(res.nextPliesProved);
@@ -774,8 +920,17 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         type: 'info',
         text: 'Keep going',
       });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (runId === activeRunIdRef.current) {
+        setSnapVersion((v) => v + 1);
+        setFeedback({ type: 'info', text: 'Engine busy — try again' });
+      }
     } finally {
-      setCheckingEngine(false);
+      if (runId === activeRunIdRef.current) {
+        setCheckingEngine(false);
+        judgeAbortRef.current = null;
+      }
     }
   };
 
@@ -816,11 +971,28 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
   });
 
   const showingYourBranch = branchPlan.hasDeviation && replayBranch === 'yours';
-  const activeReplayPv = showingYourBranch ? branchPlan.yourPvUci : branchPlan.bestPvUci;
+  const variationLines = current.precomputedLines ?? [];
+  const selectedVar = !showingYourBranch && variationLines[selectedVarIdx] ? variationLines[selectedVarIdx] : null;
+  const activeReplayPv = showingYourBranch
+    ? branchPlan.yourPvUci
+    : selectedVar
+      ? selectedVar.pv
+      : branchPlan.bestPvUci;
   const activeReplayInitStep = showingYourBranch
     ? branchPlan.yourInitialStep
-    : branchPlan.bestInitialStep;
-  const activeReplayLabel = showingYourBranch ? 'Your line' : 'Best';
+    : selectedVar && selectedVarIdx > 0
+      ? Math.min(1, selectedVar.pv.length)
+      : branchPlan.bestInitialStep;
+  const activeReplayLabel = showingYourBranch
+    ? 'Your line'
+    : selectedVar && selectedVarIdx > 0
+      ? `Line #${selectedVarIdx + 1}`
+      : 'Best';
+  const formatVarEval = (v: NonNullable<MomentRecord['precomputedLines']>[number]) => {
+    if (v.mate !== null) return v.mate > 0 ? `#${v.mate}` : `#-${Math.abs(v.mate)}`;
+    const val = (v.scoreCp / 100).toFixed(1);
+    return v.scoreCp >= 0 ? `+${val}` : val;
+  };
   const ringColor = secondsLeft <= 8 ? '#d96b52' : '#7fb069';
 
   return (
@@ -1296,7 +1468,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                 </div>
 
                 <InteractiveLinePlayer
-                  key={`${current.id}-${showingYourBranch ? 'yours' : 'best'}-${activeReplayPv.join(',')}`}
+                  key={`${current.id}-${showingYourBranch ? 'yours' : `var${selectedVarIdx}`}-${activeReplayPv.join(',')}`}
                   baseFen={current.fen}
                   pvUci={activeReplayPv}
                   initialStep={activeReplayInitStep}
@@ -1309,13 +1481,47 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
                   }}
                 />
 
+                {variationLines.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {variationLines.slice(0, 3).map((v, idx) => {
+                      const active = !showingYourBranch && selectedVarIdx === idx;
+                      return (
+                        <button
+                          key={`${v.uci}-${idx}`}
+                          type="button"
+                          onClick={() => {
+                            sfx.play('toggle');
+                            setReplayBranch('best');
+                            setSelectedVarIdx(idx);
+                          }}
+                          className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 font-mono text-[11px] transition cursor-pointer ${
+                            active
+                              ? 'bg-[#7fb069]/25 font-semibold text-[#9ad082]'
+                              : 'bg-[#18201c] text-[#a8b5ac] hover:bg-[#2a3730] hover:text-[#e8ece6]'
+                          }`}
+                        >
+                          <span className="text-[10px] opacity-70">#{idx + 1}</span>
+                          <span>{formatUciMove(current.fen, v.uci, notationStyle)}</span>
+                          <span className="text-[#d4b483]">{formatVarEval(v)}</span>
+                        </button>
+                      );
+                    })}
+                    {current.analysisDepth && (
+                      <span className="ml-auto font-mono text-[10px] text-[#85948b]">
+                        d{current.analysisDepth}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {/* Compact Post-Solve Chips Row */}
                 <div className="flex flex-wrap items-center gap-1.5">
                   {maiaRead && (
                     <span
-                      title={`${maiaRead.pct}% of ~${maiaRead.elo}s play ${maiaRead.label}`}
+                      title={maiaRead.detail ?? `${maiaRead.pct}% of ~${maiaRead.elo}s play ${maiaRead.label}`}
                       className="rounded-full bg-[#212c26] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#9ad082]"
                     >
+                      {maiaRead.tag ? `${maiaRead.tag} · ` : ''}
                       {maiaRead.pct}% @{maiaRead.elo}
                     </span>
                   )}

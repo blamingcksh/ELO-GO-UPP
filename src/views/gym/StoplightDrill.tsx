@@ -9,6 +9,7 @@ import { formatMove, useNotationStyle } from '../../engine/notation';
 import { judgeStandardPuzzleMove } from '../../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../../engine/soundHaptics';
 import { formatRapidClock } from '../../engine/sparringEngine';
+import { stockfish } from '../../engine/stockfish';
 import {
   buildStoplightGauntlet,
   scoreStoplightSession,
@@ -74,8 +75,21 @@ export const StoplightDrill: React.FC<StoplightDrillProps> = ({
   const lastFrameRef = useRef<number | null>(null);
   const lastTickRef = useRef<number | null>(null);
   const finishedRef = useRef(false);
+  const activeRunIdRef = useRef(0);
+  const judgeAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeRunIdRef.current++;
+      judgeAbortRef.current?.abort();
+    };
+  }, []);
 
   const loadBoardState = (board: StoplightBoard, currentClock: number) => {
+    activeRunIdRef.current++;
+    judgeAbortRef.current?.abort();
+    judgeAbortRef.current = null;
+    setCheckingEngine(false);
     setFen(board.fen);
     setLastMove(undefined);
     setActivePv(board.pvUci);
@@ -191,11 +205,39 @@ export const StoplightDrill: React.FC<StoplightDrillProps> = ({
 
   const current = boards[boardIdx];
 
+  useEffect(() => {
+    if (!current || done) return;
+    const controller = new AbortController();
+    void stockfish.warmPosition(current.fen, {
+      depth: 15,
+      multiPv: 4,
+      movetime: 1400,
+      signal: controller.signal,
+    });
+    const nextBoard = boards[boardIdx + 1];
+    if (nextBoard) {
+      void stockfish.warmPosition(nextBoard.fen, {
+        depth: 14,
+        multiPv: 3,
+        movetime: 1200,
+        signal: controller.signal,
+      });
+    }
+    return () => {
+      controller.abort();
+    };
+  }, [current?.id, done]);
+
   const handleMove = async (from: string, to: string, promotion?: string) => {
     if (!current || done || checkingEngine || finishedRef.current) {
       setSnapVersion((v) => v + 1);
       return;
     }
+    const runId = ++activeRunIdRef.current;
+    judgeAbortRef.current?.abort();
+    const controller = new AbortController();
+    judgeAbortRef.current = controller;
+
     setClockRunning(true);
     setCheckingEngine(true);
 
@@ -215,10 +257,17 @@ export const StoplightDrill: React.FC<StoplightDrillProps> = ({
         startFen: current.fen,
         isQuiet: current.isQuiet,
         canNudge: false,
+        signal: controller.signal,
       });
+      if (runId !== activeRunIdRef.current) return;
 
       if (res.outcome === 'illegal') {
         setSnapVersion((v) => v + 1);
+        return;
+      }
+      if (res.outcome === 'engine_error') {
+        setSnapVersion((v) => v + 1);
+        setToast({ type: 'info', text: res.message });
         return;
       }
 
@@ -262,8 +311,17 @@ export const StoplightDrill: React.FC<StoplightDrillProps> = ({
       setActivePv(res.nextActivePv);
       setPvStep(res.nextPvStep);
       setToast({ type: 'info', text: 'Keep going...' });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (runId === activeRunIdRef.current) {
+        setSnapVersion((v) => v + 1);
+        setToast({ type: 'info', text: 'Engine busy — try again' });
+      }
     } finally {
-      setCheckingEngine(false);
+      if (runId === activeRunIdRef.current) {
+        setCheckingEngine(false);
+        judgeAbortRef.current = null;
+      }
     }
   };
 

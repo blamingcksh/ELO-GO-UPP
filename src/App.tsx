@@ -378,6 +378,11 @@ export function App() {
       <SettingsModal
         open={settingsOpen}
         profile={profile}
+        gamesCount={games.length}
+        momentsCount={moments.length}
+        fsrsCount={fsrsCards.length}
+        woodpeckerBoardsCount={woodpeckerSets.reduce((sum, s) => sum + s.items.length, 0)}
+        legacyGamesCount={games.filter((g) => g.analyzed && g.analysisVersion !== 2).length}
         onClose={() => setSettingsOpen(false)}
         onRefreshData={refreshData}
       />

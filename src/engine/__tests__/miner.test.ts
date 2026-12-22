@@ -169,9 +169,17 @@ describe('miner: 4-lens autopsy extraction', () => {
     expect(rr).toBeDefined();
     expect(rr!.sideToPlay).toBe('b'); // Flipped so user punishes their own White blunder
     expect(rr!.winDropPct).toBe(35);
+    expect(rr!.fenBefore).toBe(fens[6]);
+    expect(rr!.precomputedLines?.length).toBeGreaterThan(0);
     expect(mockGameUpdates).toHaveLength(1);
     expect(mockGameUpdates[0].id).toBe('test-game-1');
-    expect(mockGameUpdates[0].patch).toEqual(expect.objectContaining({ analyzed: true }));
+    expect(mockGameUpdates[0].patch).toEqual(
+      expect.objectContaining({
+        analyzed: true,
+        analysisDepth: MINING_PRESETS.fast.refineDepth,
+        analysisVersion: 2,
+      })
+    );
   });
 
   it('extracts both MISSED_PUNISHMENT and decoupled STEELMAN_DUEL on opponent blunder', async () => {
@@ -273,8 +281,14 @@ describe('miner: 4-lens autopsy extraction', () => {
 
     const moments = await mineGamesDeepAutopsy([buildGame()], undefined, 'deep');
     expect(moments.length).toBeGreaterThanOrEqual(1);
+    const allowedMovetimes = new Set([
+      MINING_PRESETS.deep.scanMovetime,
+      MINING_PRESETS.deep.refineMovetime,
+      MINING_PRESETS.deep.branchMovetime,
+    ]);
+    expect(mockAnalyzeCalls.every((c) => allowedMovetimes.has(c.opts?.movetime ?? -1))).toBe(true);
     expect(
-      mockAnalyzeCalls.every((c) => c.opts?.movetime === MINING_PRESETS.deep.scanMovetime)
+      mockAnalyzeCalls.some((c) => c.opts?.movetime === MINING_PRESETS.deep.scanMovetime)
     ).toBe(true);
   });
 

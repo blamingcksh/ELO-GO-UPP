@@ -132,6 +132,10 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     kingRingRisk: 0,
   });
   const [analyzing, setAnalyzing] = useState(false);
+  const [sparringReply, setSparringReply] = useState(false);
+  const [evalDepth, setEvalDepth] = useState<number>(0);
+  const [maiaHumanMoves, setMaiaHumanMoves] = useState<Array<{ uci: string; prob: number }>>([]);
+  const [maiaHumanElo, setMaiaHumanElo] = useState<number>(1500);
   const [weaponName, setWeaponName] = useState('');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [activeLeak, setActiveLeak] = useState<OpeningLeakNode | null>(null);
@@ -142,6 +146,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   const [importError, setImportError] = useState<string | null>(null);
 
   const evalSeqRef = useRef(0);
+  const analyzeAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     stockfish.setChess960(is960).catch(() => undefined);
@@ -149,9 +154,56 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
 
   useEffect(() => {
     return () => {
+      evalSeqRef.current++;
+      analyzeAbortRef.current?.abort();
       stockfish.setChess960(false).catch(() => undefined);
     };
   }, []);
+
+  const applyEngineLines = (
+    currentFen: string,
+    turn: Color,
+    targetColor: Color,
+    baseStartFen: string,
+    lines: EngineLine[],
+    depth: number
+  ) => {
+    setTopLines(lines);
+    setEvalDepth(depth);
+    const top = lines[0];
+    const cpUser = top ? scoreCpForColor(top, turn, targetColor) : 0;
+    setEvalCp(cpUser);
+
+    const nextVerdict: NoveltyRecord['soundnessVerdict'] =
+      cpUser >= -65 ? 'SOUND' : cpUser >= -160 ? 'SHARP_GAMBIT' : 'BUSTED';
+    setVerdict(nextVerdict);
+    setRefutationPv(nextVerdict === 'BUSTED' ? (top?.pv.slice(0, 6) ?? []) : []);
+
+    const physUser = computeBoardPhysics(currentFen, targetColor);
+    const physEnemy = computeBoardPhysics(currentFen, oppositeColor(targetColor));
+    const physStart = computeBoardPhysics(baseStartFen, targetColor);
+    const mobilityDelta = physUser.mobility - physStart.mobility;
+    const tempoEfficiency = Math.max(
+      30,
+      Math.min(
+        100,
+        Math.round(75 + mobilityDelta * 2 + physUser.centerControl * 3 - Math.max(0, -cpUser) / 15)
+      )
+    );
+
+    const pressureRisk =
+      Math.max(0, physEnemy.kingRingPressure) * 14 +
+      physEnemy.openKingFiles * 12 +
+      physUser.hangingSquares.length * 18;
+    const kingRingRisk = Math.max(0, Math.min(100, Math.round(pressureRisk)));
+
+    setTelemetry({
+      tempoEfficiency,
+      mobilityDelta,
+      centerControl: physUser.centerControl,
+      kingRingRisk,
+    });
+  };
 
   const evaluateCurrentPosition = async (
     currentFen: string,
@@ -160,56 +212,48 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     freestyle: boolean = is960
   ) => {
     const seq = ++evalSeqRef.current;
+    analyzeAbortRef.current?.abort();
+    const controller = new AbortController();
+    analyzeAbortRef.current = controller;
     setAnalyzing(true);
+    setEvalDepth(0);
+    setMaiaHumanMoves([]);
+
+    // Run Maia-2 human reply predictions in parallel (non-blocking)
+    if (!freestyle && maiaEngine.isReady()) {
+      const normElo = normalizeEloForMaia(userElo, eloSource);
+      setMaiaHumanElo(normElo);
+      void maiaEngine.predict(currentFen, normElo, normElo).then((pred) => {
+        if (seq !== evalSeqRef.current || !pred) return;
+        setMaiaHumanMoves(pred.moves.slice(0, 4));
+      });
+    }
+
     try {
       const turn = new Chess(currentFen).turn() as Color;
       const res = await stockfish.analyze(currentFen, {
-        depth: 12,
+        depth: 18,
         multiPv: 3,
-        movetime: 260,
+        movetime: 4000,
         is960: freestyle,
+        signal: controller.signal,
+        onProgress: (lines, d) => {
+          if (seq !== evalSeqRef.current) return;
+          applyEngineLines(currentFen, turn, targetColor, baseStartFen, lines, d);
+        },
       });
       if (seq !== evalSeqRef.current) return [];
 
-      setTopLines(res.lines);
-      const top = res.lines[0];
-      const cpUser = top ? scoreCpForColor(top, turn, targetColor) : 0;
-      setEvalCp(cpUser);
-
-      const nextVerdict: NoveltyRecord['soundnessVerdict'] =
-        cpUser >= -65 ? 'SOUND' : cpUser >= -160 ? 'SHARP_GAMBIT' : 'BUSTED';
-      setVerdict(nextVerdict);
-      setRefutationPv(nextVerdict === 'BUSTED' ? (top?.pv.slice(0, 5) ?? []) : []);
-
-      const physUser = computeBoardPhysics(currentFen, targetColor);
-      const physEnemy = computeBoardPhysics(currentFen, oppositeColor(targetColor));
-      const physStart = computeBoardPhysics(baseStartFen, targetColor);
-      const mobilityDelta = physUser.mobility - physStart.mobility;
-      const tempoEfficiency = Math.max(
-        30,
-        Math.min(
-          100,
-          Math.round(75 + mobilityDelta * 2 + physUser.centerControl * 3 - Math.max(0, -cpUser) / 15)
-        )
-      );
-
-      // King danger from opponent pressure on user's king ring + user hanging material
-      const pressureRisk =
-        Math.max(0, physEnemy.kingRingPressure) * 14 +
-        physEnemy.openKingFiles * 12 +
-        physUser.hangingSquares.length * 18;
-      const kingRingRisk = Math.max(0, Math.min(100, Math.round(pressureRisk)));
-
-      setTelemetry({
-        tempoEfficiency,
-        mobilityDelta,
-        centerControl: physUser.centerControl,
-        kingRingRisk,
-      });
-      return top?.pv.slice(0, 5) ?? [];
+      const finalDepth = res.lines[0]?.depth ?? 0;
+      applyEngineLines(currentFen, turn, targetColor, baseStartFen, res.lines, finalDepth);
+      return res.lines[0]?.pv.slice(0, 6) ?? [];
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return [];
+      return [];
     } finally {
       if (seq === evalSeqRef.current) {
         setAnalyzing(false);
+        analyzeAbortRef.current = null;
       }
     }
   };
@@ -253,11 +297,11 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   }, [pendingLeak?.id]);
 
   useEffect(() => {
-    if (!sparMode || userColor !== 'b' || movesUci.length > 0 || analyzing) return;
+    if (!sparMode || userColor !== 'b' || movesUci.length > 0 || sparringReply) return;
     let cancelled = false;
     const seqAtStart = evalSeqRef.current;
     (async () => {
-      setAnalyzing(true);
+      setSparringReply(true);
       try {
         const chess = new Chess(startFen);
         if (chess.turn() !== 'w') return;
@@ -266,7 +310,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           reply = await maiaEngine.pickHumanMove(startFen, normalizeEloForMaia(userElo, eloSource));
         }
         if (!reply) {
-          reply = await stockfish.getBestMove(startFen, 10, is960);
+          reply = await stockfish.getBestMove(startFen, 12, is960);
         }
         if (cancelled || seqAtStart !== evalSeqRef.current || !reply) return;
         const replyMv = applyUciMove(chess, reply);
@@ -275,10 +319,10 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           setFen(chess.fen());
           setMovesUci([reply]);
           setLastMove([reply.slice(0, 2) as Key, reply.slice(2, 4) as Key]);
-          await evaluateCurrentPosition(chess.fen(), 'b', startFen, is960);
+          void evaluateCurrentPosition(chess.fen(), 'b', startFen, is960);
         }
       } finally {
-        if (!cancelled && seqAtStart === evalSeqRef.current) setAnalyzing(false);
+        if (!cancelled) setSparringReply(false);
       }
     })();
     return () => {
@@ -287,7 +331,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   }, [sparMode, userColor, startFen, movesUci.length]);
 
   const handleMove = async (from: string, to: string, promotion?: string) => {
-    if (analyzing) {
+    if (sparringReply) {
       setSnapVersion((v) => v + 1);
       return;
     }
@@ -303,6 +347,10 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
       return;
     }
 
+    // Immediately cancel any deeper background eval on the old position
+    analyzeAbortRef.current?.abort();
+    const seqAtMove = ++evalSeqRef.current;
+
     playChessMoveSound(mv, chess.inCheck());
     const uci = moveToUci(mv);
     const nextFen = chess.fen();
@@ -315,36 +363,36 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     setSavedNotice(null);
 
     if (sparMode && !chess.isGameOver() && chess.turn() !== userColor) {
-      const seqAtStart = evalSeqRef.current;
-      setAnalyzing(true);
+      setSparringReply(true);
       try {
         let reply: string | null = null;
         if (!is960 && sparEngine === 'maia' && maiaEngine.isReady()) {
           reply = await maiaEngine.pickHumanMove(nextFen, normalizeEloForMaia(userElo, eloSource));
         }
         if (!reply) {
-          reply = await stockfish.getBestMove(nextFen, 10, is960);
+          reply = await stockfish.getBestMove(nextFen, 12, is960);
         }
-        if (seqAtStart !== evalSeqRef.current) return;
+        if (seqAtMove !== evalSeqRef.current) return;
         const replyMv = reply ? applyUciMove(chess, reply) : null;
         if (reply && replyMv) {
           window.setTimeout(() => playChessMoveSound(replyMv, chess.inCheck()), 90);
           setFen(chess.fen());
           setMovesUci([...nextUcis, reply]);
           setLastMove([reply.slice(0, 2) as Key, reply.slice(2, 4) as Key]);
-          await evaluateCurrentPosition(chess.fen(), userColor);
+          void evaluateCurrentPosition(chess.fen(), userColor);
           return;
         }
       } finally {
-        if (seqAtStart === evalSeqRef.current) setAnalyzing(false);
+        if (seqAtMove === evalSeqRef.current) setSparringReply(false);
       }
     }
 
-    await evaluateCurrentPosition(nextFen, userColor);
+    void evaluateCurrentPosition(nextFen, userColor);
   };
 
   const jumpToPly = async (plyCount: number) => {
-    if (analyzing) return;
+    if (sparringReply) return;
+    analyzeAbortRef.current?.abort();
     sfx.play('toggle');
     const nextUcis = movesUci.slice(0, plyCount);
     const sim = new Chess(startFen);
@@ -365,6 +413,9 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
 
     if (nextUcis.length === 0) {
       evalSeqRef.current++;
+      setAnalyzing(false);
+      setEvalDepth(0);
+      setMaiaHumanMoves([]);
       setEvalCp(20);
       setTopLines([]);
       setVerdict('SOUND');
@@ -376,12 +427,12 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
         kingRingRisk: 0,
       });
     } else {
-      await evaluateCurrentPosition(sim.fen(), userColor);
+      void evaluateCurrentPosition(sim.fen(), userColor);
     }
   };
 
   const handleStepBack = async () => {
-    if (movesUci.length === 0 || analyzing) return;
+    if (movesUci.length === 0 || sparringReply) return;
     const stepCount =
       sparMode && movesUci.length >= 2 && new Chess(fen).turn() === userColor ? 2 : 1;
     await jumpToPly(Math.max(0, movesUci.length - stepCount));
@@ -389,8 +440,12 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
 
   const resetBoard = (use960: boolean, nextColor: Color = userColor) => {
     evalSeqRef.current++;
+    analyzeAbortRef.current?.abort();
     const freshFen = use960 ? generateFreestyleFen() : new Chess().fen();
     setAnalyzing(false);
+    setSparringReply(false);
+    setEvalDepth(0);
+    setMaiaHumanMoves([]);
     setIs960(use960);
     setUserColor(nextColor);
     setBoardOrientation(nextColor);
@@ -696,7 +751,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           </button>
           <button
             type="button"
-            disabled={movesUci.length === 0 || analyzing}
+            disabled={movesUci.length === 0 || sparringReply}
             onClick={handleStepBack}
             title="Undo move"
             aria-label="Undo move"
@@ -750,7 +805,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
           <ChessBoard
             fen={previewStep ? previewStep.fen : fen}
             orientation={boardOrientation}
-            mode={previewStep || analyzing ? 'viewOnly' : 'play'}
+            mode={previewStep || sparringReply ? 'viewOnly' : 'play'}
             interactiveColor={sparMode ? userColor : 'both'}
             lastMove={previewStep ? previewStep.lastMove : lastMove}
             shapes={previewShapes}
@@ -787,7 +842,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                 <button
                   key={mv.ply}
                   type="button"
-                  disabled={analyzing}
+                  disabled={sparringReply}
                   onClick={() => jumpToPly(idx + 1)}
                   title={`Step ${idx + 1}`}
                   className="whitespace-nowrap rounded-lg px-1.5 py-0.5 hover:bg-[#18201c] hover:text-[#e8ece6] cursor-pointer"
@@ -801,10 +856,15 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
         </div>
 
         <div className="kyoto-surface space-y-4 p-5">
-          <div className="flex items-baseline justify-between">
-            <span className="text-base font-semibold text-[#e8ece6]">
-              {analyzing ? 'Checking...' : verdictLabel}
-            </span>
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-baseline gap-2">
+              <span className="text-base font-semibold text-[#e8ece6]">
+                {sparringReply ? 'Replying...' : analyzing ? 'Deepening...' : verdictLabel}
+              </span>
+              {evalDepth > 0 && (
+                <span className="font-mono text-[11px] text-[#85948b]">d{evalDepth}</span>
+              )}
+            </div>
             {savedNotice && <span className="text-xs font-medium text-[#9ad082]">{savedNotice}</span>}
           </div>
 
@@ -857,7 +917,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                     {firstUci && firstUci.length >= 4 && (
                       <button
                         type="button"
-                        disabled={analyzing || is960}
+                        disabled={sparringReply || is960}
                         onClick={() => handleMove(firstUci.slice(0, 2), firstUci.slice(2, 4), firstUci[4])}
                         title="Play move"
                         aria-label="Play move"
@@ -869,6 +929,28 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {!is960 && maiaHumanMoves.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-[#85948b]">
+                Human Replies (~{maiaHumanElo})
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {maiaHumanMoves.map((hm) => (
+                  <button
+                    key={hm.uci}
+                    type="button"
+                    disabled={sparringReply || hm.uci.length < 4}
+                    onClick={() => handleMove(hm.uci.slice(0, 2), hm.uci.slice(2, 4), hm.uci[4])}
+                    className="flex items-center gap-1.5 rounded-full bg-[#18201c] px-3 py-1 font-mono text-[11px] text-[#e8ece6] transition hover:bg-[#2a3730] disabled:opacity-35 cursor-pointer"
+                  >
+                    <span>{formatUciMove(fen, hm.uci, notationStyle)}</span>
+                    <span className="text-[#7fb069]">{Math.round(hm.prob * 100)}%</span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 

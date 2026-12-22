@@ -854,6 +854,22 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                     <span className="hidden font-mono text-[11px] text-[#85948b] sm:inline">
                       {g.result}
                     </span>
+                    {g.analyzed && (
+                      <span
+                        title={
+                          g.analysisVersion === 2 && g.analysisDepth
+                            ? `MultiPV deep scan (depth ${g.analysisDepth})`
+                            : 'Legacy shallow scan — re-scan for MultiPV precomputed lines'
+                        }
+                        className={`hidden rounded-full px-2 py-0.5 font-mono text-[10px] font-medium sm:inline ${
+                          g.analysisVersion === 2
+                            ? 'bg-[#7fb069]/15 text-[#9ad082]'
+                            : 'bg-[#d4b483]/15 text-[#d4b483]'
+                        }`}
+                      >
+                        {g.analysisVersion === 2 && g.analysisDepth ? `d${g.analysisDepth}` : 'old'}
+                      </span>
+                    )}
                     <button
                       type="button"
                       disabled={Boolean(mining)}

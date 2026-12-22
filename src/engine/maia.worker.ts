@@ -9,15 +9,13 @@ type MaiaWorkerRequest =
   | { type: 'sample'; id: number; fen: string; eloSelf: number; eloOppo: number; temperature?: number; topK?: number };
 
 let maia: Maia | null = null;
+let taskQueue: Promise<void> = Promise.resolve();
 
 function post(msg: unknown) {
   (self as DedicatedWorkerGlobalScope).postMessage(msg);
 }
 
-self.onmessage = async (event: MessageEvent<MaiaWorkerRequest>) => {
-  const msg = event.data;
-  if (!msg) return;
-
+async function handleMessage(msg: MaiaWorkerRequest): Promise<void> {
   if (msg.type === 'init') {
     try {
       // Single-threaded WASM SIMD — avoids SharedArrayBuffer/COOP headers on iPadOS Safari & GitHub Pages.
@@ -55,7 +53,7 @@ self.onmessage = async (event: MessageEvent<MaiaWorkerRequest>) => {
       post({
         type: 'prediction',
         id: msg.id,
-        moves: pred.moves.slice(0, 12).map((m) => ({ uci: m.uci, prob: m.p })),
+        moves: pred.moves.slice(0, 16).map((m) => ({ uci: m.uci, prob: m.p })),
         winProb: pred.winProb,
         sideToMoveWinProb: pred.sideToMoveWinProb,
       });
@@ -90,4 +88,11 @@ self.onmessage = async (event: MessageEvent<MaiaWorkerRequest>) => {
       });
     }
   }
+}
+
+// Strictly serialize ONNX Runtime InferenceSession calls to prevent "Session already started" crashes.
+self.onmessage = (event: MessageEvent<MaiaWorkerRequest>) => {
+  const msg = event.data;
+  if (!msg) return;
+  taskQueue = taskQueue.then(() => handleMessage(msg)).catch(() => undefined);
 };

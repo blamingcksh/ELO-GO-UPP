@@ -1,4 +1,4 @@
-import type { GameRecord } from '../types';
+import type { GameRecord, MaiaMomentInsight, MaiaMomentTag, PrecomputedLine } from '../types';
 
 export const MAIA_DEFAULT_MODEL_URL =
   'https://huggingface.co/cemoss17/maia2-onnx/resolve/main/maia2_rapid.onnx';
@@ -56,5 +56,53 @@ export function createSchemaAdaptiveMaiaSession<T extends RawOnnxSessionLike>(ra
         ...(logitsValue !== undefined ? { logits_value: logitsValue } : {}),
       };
     },
+  };
+}
+
+/**
+ * Classifies how human-likely / practical a mined moment is by pairing Stockfish MultiPV lines
+ * with Maia-2 move probabilities.
+ */
+export function classifyMaiaMomentInsight(params: {
+  elo: number;
+  bestUci: string;
+  playedUci?: string;
+  activeMoves: Array<{ uci: string; prob: number }>;
+  playedContextMoves?: Array<{ uci: string; prob: number }>;
+  topEngineLines?: PrecomputedLine[];
+}): MaiaMomentInsight {
+  const { elo, bestUci, playedUci, activeMoves, playedContextMoves } = params;
+  const bestHit = bestUci ? activeMoves.find((m) => m.uci === bestUci) : undefined;
+  const bestMoveProb = bestHit ? bestHit.prob : 0;
+
+  let playedMoveProb: number | undefined;
+  if (playedUci) {
+    const sourceMoves = playedContextMoves ?? activeMoves;
+    const playedHit = sourceMoves.find((m) => m.uci === playedUci);
+    playedMoveProb = playedHit ? playedHit.prob : 0;
+  }
+
+  let tag: MaiaMomentTag | undefined;
+  if (playedMoveProb !== undefined && playedMoveProb >= 0.2) {
+    tag = 'COMMON_TRAP';
+  } else if (bestUci && bestMoveProb < 0.03) {
+    tag = 'ENGINE_ONLY';
+  } else if (
+    playedMoveProb !== undefined &&
+    playedMoveProb < 0.05 &&
+    (activeMoves[0]?.prob ?? 0) >= 0.25 &&
+    activeMoves[0]?.uci === bestUci
+  ) {
+    tag = 'BLINDSPOT';
+  } else if (bestMoveProb >= 0.15) {
+    tag = 'FINDABLE_TACTIC';
+  }
+
+  return {
+    elo,
+    bestMoveProb,
+    ...(playedMoveProb !== undefined ? { playedMoveProb } : {}),
+    topHumanMoves: activeMoves.slice(0, 4).map((m) => ({ uci: m.uci, prob: m.prob })),
+    ...(tag ? { tag } : {}),
   };
 }

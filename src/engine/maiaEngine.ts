@@ -1,4 +1,12 @@
 import { MAIA_CACHE_NAME, MAIA_DEFAULT_MODEL_URL } from './maiaAdapter';
+import { normalizeEngineFen } from './positionCache';
+
+const MAX_MAIA_CACHE_ENTRIES = 1500;
+const maiaPredictionCache = new Map<string, MaiaPrediction>();
+
+export function clearMaiaCache(): void {
+  maiaPredictionCache.clear();
+}
 
 export type MaiaEngineState = 'not_installed' | 'downloading' | 'loading' | 'ready' | 'error';
 
@@ -317,6 +325,7 @@ class MaiaEngine {
   async loadFromLocalFile(file: File): Promise<boolean> {
     if (this.state === 'downloading' || this.state === 'loading') return false;
     this.setStatus({ state: 'loading', progressPct: 100, errorMsg: null });
+    clearMaiaCache();
     try {
       const buffer = await file.arrayBuffer();
       if (typeof window !== 'undefined' && 'caches' in window) {
@@ -341,6 +350,7 @@ class MaiaEngine {
 
   async deleteCachedModel(): Promise<void> {
     this.terminateWorker();
+    clearMaiaCache();
     if (typeof window !== 'undefined' && 'caches' in window) {
       await caches.delete(MAIA_CACHE_NAME).catch(() => undefined);
     }
@@ -378,6 +388,13 @@ class MaiaEngine {
     eloOppo: number = eloSelf
   ): Promise<MaiaPrediction | null> {
     if (!this.isReady()) return null;
+    const cacheKey = `${normalizeEngineFen(fen)}|${Math.round(eloSelf)}|${Math.round(eloOppo)}`;
+    const cached = maiaPredictionCache.get(cacheKey);
+    if (cached) {
+      maiaPredictionCache.delete(cacheKey);
+      maiaPredictionCache.set(cacheKey, cached);
+      return cached;
+    }
     try {
       const res = await this.callWorker<{
         moves: MaiaMoveProb[];
@@ -390,11 +407,17 @@ class MaiaEngine {
         eloOppo,
       });
       if (!Array.isArray(res.moves)) return null;
-      return {
+      const prediction: MaiaPrediction = {
         moves: res.moves,
         winProb: res.winProb,
         sideToMoveWinProb: res.sideToMoveWinProb,
       };
+      if (maiaPredictionCache.size >= MAX_MAIA_CACHE_ENTRIES) {
+        const oldestKey = maiaPredictionCache.keys().next().value;
+        if (oldestKey !== undefined) maiaPredictionCache.delete(oldestKey);
+      }
+      maiaPredictionCache.set(cacheKey, prediction);
+      return prediction;
     } catch {
       return null;
     }

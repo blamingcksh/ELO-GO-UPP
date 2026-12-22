@@ -291,7 +291,7 @@ async function forgeTrapFromItem(
   try {
     const baseChess = new Chess(item.fen);
     moverColor = baseChess.turn() as Color;
-    const beforeRes = await analyzer.analyze(item.fen, { depth: 9, multiPv: 1, movetime: 80 });
+    const beforeRes = await analyzer.analyze(item.fen, { depth: 13, multiPv: 1, movetime: 800 });
     const beforeLine = beforeRes.lines[0];
     if (!beforeLine) return null;
     beforeWinMover = winProbForColor(beforeLine, moverColor, moverColor);
@@ -309,7 +309,7 @@ async function forgeTrapFromItem(
     const afterTurn = sim.turn() as Color;
 
     try {
-      const afterRes = await analyzer.analyze(afterFen, { depth: 9, multiPv: 1, movetime: 85 });
+      const afterRes = await analyzer.analyze(afterFen, { depth: 13, multiPv: 1, movetime: 800 });
       const line = afterRes.lines[0];
       if (!line || line.pv.length === 0) continue;
 
@@ -390,7 +390,7 @@ async function forgeRealFromUserPosition(
   analyzer: EngineAnalyzer
 ): Promise<DynamicBaitChallenge | null> {
   try {
-    const res = await analyzer.analyze(item.fen, { depth: 9, multiPv: 1, movetime: 85 });
+    const res = await analyzer.analyze(item.fen, { depth: 13, multiPv: 1, movetime: 800 });
     const line = res.lines[0];
     if (!line || !res.bestMove || line.pv.length < 2) return null;
 
@@ -435,7 +435,7 @@ export async function forgeAntiEinstellungFromItem(
 ): Promise<DynamicBaitChallenge | null> {
   if (item.pvUci.length < 2) return null;
   try {
-    const res = await analyzer.analyze(item.fen, { depth: 10, multiPv: 2, movetime: 110 });
+    const res = await analyzer.analyze(item.fen, { depth: 14, multiPv: 3, movetime: 1000 });
     if (res.lines.length < 2) return null;
     const [line1, line2] = res.lines;
     const bestUci = line1.pv[0];

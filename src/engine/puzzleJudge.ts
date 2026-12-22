@@ -1,7 +1,12 @@
 import { Chess, type Move } from 'chess.js';
 import type { Key } from 'chessground/types';
-import type { Color } from '../types';
+import type { Color, PrecomputedBranchMap, PrecomputedLine } from '../types';
 import { applyUciMove, moveToUci } from './physics';
+import {
+  fromPrecomputedLines,
+  getCachedAnalysis,
+  normalizeEngineFen,
+} from './positionCache';
 import {
   scoreCpForColor,
   stockfish,
@@ -38,6 +43,10 @@ export function formatRejectReasonDetail(reason?: RejectReason): string | undefi
   return undefined;
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
 function extractEvalMetrics(
   line: EngineLine,
   fenTurn: Color,
@@ -56,15 +65,64 @@ function extractEvalMetrics(
   return { winProb, scoreCp, forcedMate };
 }
 
+function lookupKnownLines(params: {
+  fen: string;
+  startFen?: string;
+  precomputedLines?: PrecomputedLine[];
+  precomputedBranches?: PrecomputedBranchMap;
+  useGlobalCache: boolean;
+  minCacheDepth?: number;
+  minCacheMultiPv?: number;
+}): EngineLine[] | null {
+  const {
+    fen,
+    startFen,
+    precomputedLines,
+    precomputedBranches,
+    useGlobalCache,
+    minCacheDepth = 14,
+    minCacheMultiPv = 3,
+  } = params;
+  const normFen = normalizeEngineFen(fen);
+
+  if (
+    precomputedLines &&
+    precomputedLines.length > 0 &&
+    (!startFen || normalizeEngineFen(startFen) === normFen)
+  ) {
+    return fromPrecomputedLines(precomputedLines);
+  }
+
+  if (precomputedBranches) {
+    const br = precomputedBranches[normFen];
+    if (br && br.lines.length > 0) {
+      return fromPrecomputedLines(br.lines);
+    }
+  }
+
+  if (useGlobalCache) {
+    const cached = getCachedAnalysis(fen, {
+      minDepth: minCacheDepth,
+      minMultiPv: minCacheMultiPv,
+    });
+    if (cached && cached.lines.length > 0) {
+      return cached.lines;
+    }
+  }
+
+  return null;
+}
+
 export interface EngineAnalyzer {
   analyze: (
     fen: string,
-    opts?: { depth?: number; multiPv?: number; movetime?: number }
+    opts?: { depth?: number; multiPv?: number; movetime?: number; signal?: AbortSignal }
   ) => Promise<AnalysisResult>;
 }
 
 export type StandardJudgeResult =
   | { outcome: 'illegal' }
+  | { outcome: 'engine_error'; message: string }
   | {
       outcome: 'wrong';
       moveSan: string;
@@ -120,6 +178,9 @@ export async function judgeStandardPuzzleMove(params: {
   baseline?: PuzzleEvalBaseline;
   isQuiet?: boolean;
   canNudge?: boolean;
+  precomputedLines?: PrecomputedLine[];
+  precomputedBranches?: PrecomputedBranchMap;
+  signal?: AbortSignal;
   analyzer?: EngineAnalyzer;
 }): Promise<StandardJudgeResult> {
   const {
@@ -137,6 +198,9 @@ export async function judgeStandardPuzzleMove(params: {
     baseline,
     isQuiet = false,
     canNudge = false,
+    precomputedLines,
+    precomputedBranches,
+    signal,
     analyzer = stockfish,
   } = params;
 
@@ -156,6 +220,8 @@ export async function judgeStandardPuzzleMove(params: {
   let deviatedBranch = false;
   let resolvedBaseline: PuzzleEvalBaseline | undefined = baseline;
   let cachedPlayedEval: AnalysisResult | null = null;
+  let precomputedOppUci: string | undefined;
+  let precomputedNextPv: string[] | null = null;
   let rejectReason: RejectReason | undefined = undefined;
 
   if (!accepted && expectedUci) {
@@ -163,121 +229,197 @@ export async function judgeStandardPuzzleMove(params: {
       accepted = true;
       deviatedBranch = true;
     } else {
-      try {
-        const bestEval = await analyzer.analyze(fen, { depth: 11, multiPv: 1, movetime: 150 });
-        const playedEval = await analyzer.analyze(fenAfterUser, {
-          depth: 11,
-          multiPv: 1,
-          movetime: 150,
-        });
-        cachedPlayedEval = playedEval;
+      const useGlobalCache = analyzer === stockfish;
+      const knownLines = lookupKnownLines({
+        fen,
+        startFen,
+        precomputedLines,
+        precomputedBranches,
+        useGlobalCache,
+        minCacheDepth: 14,
+        minCacheMultiPv: 3,
+      });
 
-        if (!resolvedBaseline) {
-          if ((pliesProved === 0 || !startFen || startFen === fen) && bestEval.lines[0]) {
-            resolvedBaseline = extractEvalMetrics(bestEval.lines[0], sideToPlay, sideToPlay);
-          } else if (startFen && startFen !== fen) {
-            const startEval = await analyzer.analyze(startFen, {
-              depth: 11,
-              multiPv: 1,
-              movetime: 150,
-            });
-            if (startEval.lines[0]) {
-              const startTurn = new Chess(startFen).turn() as Color;
-              resolvedBaseline = extractEvalMetrics(startEval.lines[0], startTurn, sideToPlay);
-            }
-          }
+      const matchedLine = knownLines?.find((l) => l.pv[0] === uci);
+      let bestMetrics: PuzzleEvalBaseline | null = null;
+      let playedMetrics: PuzzleEvalBaseline | null = null;
+
+      if (knownLines && knownLines[0] && matchedLine) {
+        // 0ms Instant Precomputed / Cache Fast Path — exact same search depth for both lines!
+        bestMetrics = extractEvalMetrics(knownLines[0], sideToPlay, sideToPlay);
+        playedMetrics = extractEvalMetrics(matchedLine, sideToPlay, sideToPlay);
+        if (!resolvedBaseline && (pliesProved === 0 || !startFen || normalizeEngineFen(startFen) === normalizeEngineFen(fen))) {
+          resolvedBaseline = bestMetrics;
         }
+        precomputedOppUci = matchedLine.pv[1];
+        precomputedNextPv = matchedLine.pv.slice(2);
+      } else {
+        // Matched-Horizon Fallback Path
+        try {
+          let bestLine = knownLines?.[0] && knownLines[0].depth >= 14 ? knownLines[0] : undefined;
+          if (!bestLine) {
+            const bestEval = await analyzer.analyze(fen, {
+              depth: 15,
+              multiPv: 1,
+              movetime: 2500,
+              signal,
+            });
+            bestLine = bestEval.lines[0];
+          }
 
-        if (bestEval.lines[0] && playedEval.lines[0]) {
-          const bestMetrics = extractEvalMetrics(bestEval.lines[0], sideToPlay, sideToPlay);
-          const playedMetrics = extractEvalMetrics(
+          if (!bestLine) {
+            return { outcome: 'engine_error', message: 'Engine busy — try again' };
+          }
+
+          const bestDepth = bestLine.depth >= 8 ? bestLine.depth : 15;
+          const playedEval = await analyzer.analyze(fenAfterUser, {
+            depth: Math.max(12, bestDepth - 1),
+            multiPv: 1,
+            movetime: 2500,
+            signal,
+          });
+          cachedPlayedEval = playedEval;
+
+          if (!playedEval.lines[0]) {
+            return { outcome: 'engine_error', message: 'Engine busy — try again' };
+          }
+
+          bestMetrics = extractEvalMetrics(bestLine, sideToPlay, sideToPlay);
+          playedMetrics = extractEvalMetrics(
             playedEval.lines[0],
             chess.turn() as Color,
             sideToPlay
           );
 
-          if (isQuiet) {
-            const winDrop = bestMetrics.winProb - playedMetrics.winProb;
-            const cpLoss = bestMetrics.scoreCp - playedMetrics.scoreCp;
-            if (winDrop <= toleranceWinPct && cpLoss <= 120) {
-              accepted = true;
-              deviatedBranch = true;
+          if (!resolvedBaseline) {
+            if (pliesProved === 0 || !startFen || normalizeEngineFen(startFen) === normalizeEngineFen(fen)) {
+              resolvedBaseline = bestMetrics;
             } else {
-              rejectReason =
-                playedMetrics.forcedMate !== null && playedMetrics.forcedMate < 0
-                  ? 'blunder'
-                  : playedMetrics.winProb >= 46 && playedMetrics.scoreCp >= -45
-                    ? 'softer_win'
-                    : 'blunder';
-            }
-          } else {
-            const refWin = Math.max(
-              bestMetrics.winProb,
-              resolvedBaseline?.winProb ?? bestMetrics.winProb
-            );
-            const refCp = Math.max(
-              bestMetrics.scoreCp,
-              resolvedBaseline?.scoreCp ?? bestMetrics.scoreCp
-            );
-            const bestForcedMate =
-              bestMetrics.forcedMate !== null &&
-              bestMetrics.forcedMate > 0 &&
-              bestMetrics.forcedMate <= 4;
-            const baseForcedMate =
-              resolvedBaseline?.forcedMate !== null &&
-              resolvedBaseline?.forcedMate !== undefined &&
-              resolvedBaseline.forcedMate > 0 &&
-              resolvedBaseline.forcedMate <= 4;
-            const hasShortMate = bestForcedMate || baseForcedMate;
-            const playedHasMate =
-              playedMetrics.forcedMate !== null && playedMetrics.forcedMate > 0;
-            const missedMate = hasShortMate && !playedHasMate;
-
-            const winDropMove = bestMetrics.winProb - playedMetrics.winProb;
-            const winDropTotal = resolvedBaseline
-              ? resolvedBaseline.winProb - playedMetrics.winProb
-              : winDropMove;
-            const maxTotalWinDrop = Math.max(toleranceWinPct + 0.5, 3.0);
-
-            const crushingMove = bestMetrics.scoreCp >= 600 && playedMetrics.scoreCp >= 500;
-            const crushingTotal =
-              (resolvedBaseline?.scoreCp ?? bestMetrics.scoreCp) >= 600 &&
-              playedMetrics.scoreCp >= 500;
-            const cpOkMove = crushingMove || bestMetrics.scoreCp - playedMetrics.scoreCp <= 90;
-            const cpOkTotal =
-              !resolvedBaseline ||
-              crushingTotal ||
-              resolvedBaseline.scoreCp - playedMetrics.scoreCp <= 110;
-
-            const startedWinning = refCp >= 150 || refWin >= 65;
-            const staysWinning =
-              !startedWinning || (playedMetrics.scoreCp >= 120 && playedMetrics.winProb >= 62);
-
-            if (
-              !missedMate &&
-              winDropMove <= toleranceWinPct &&
-              winDropTotal <= maxTotalWinDrop &&
-              cpOkMove &&
-              cpOkTotal &&
-              staysWinning
-            ) {
-              accepted = true;
-              deviatedBranch = true;
-            } else if (playedMetrics.forcedMate !== null && playedMetrics.forcedMate < 0) {
-              rejectReason = 'blunder';
-            } else if (playedMetrics.winProb < 46 || playedMetrics.scoreCp < -45) {
-              rejectReason = 'blunder';
-            } else if (missedMate) {
-              rejectReason = 'missed_mate';
-            } else if (startedWinning && !staysWinning) {
-              rejectReason = 'neutral';
-            } else {
-              rejectReason = 'softer_win';
+              const startKnown = lookupKnownLines({
+                fen: startFen,
+                startFen,
+                precomputedLines,
+                precomputedBranches,
+                useGlobalCache,
+                minCacheDepth: 14,
+                minCacheMultiPv: 1,
+              });
+              if (startKnown?.[0]) {
+                const startTurn = new Chess(startFen).turn() as Color;
+                resolvedBaseline = extractEvalMetrics(startKnown[0], startTurn, sideToPlay);
+              } else {
+                const startEval = await analyzer.analyze(startFen, {
+                  depth: bestDepth,
+                  multiPv: 1,
+                  movetime: 2000,
+                  signal,
+                });
+                if (startEval.lines[0]) {
+                  const startTurn = new Chess(startFen).turn() as Color;
+                  resolvedBaseline = extractEvalMetrics(startEval.lines[0], startTurn, sideToPlay);
+                }
+              }
             }
           }
+        } catch (err) {
+          if (isAbortError(err)) throw err;
+          return { outcome: 'engine_error', message: 'Engine busy — try again' };
         }
-      } catch {
-        // Fall back strictly to expected PV check if engine analysis fails
+      }
+
+      if (bestMetrics && playedMetrics) {
+        if (isQuiet) {
+          const winDrop = bestMetrics.winProb - playedMetrics.winProb;
+          const cpLoss = bestMetrics.scoreCp - playedMetrics.scoreCp;
+          if (winDrop <= toleranceWinPct && cpLoss <= 120) {
+            accepted = true;
+            deviatedBranch = true;
+          } else {
+            rejectReason =
+              playedMetrics.forcedMate !== null && playedMetrics.forcedMate < 0
+                ? 'blunder'
+                : playedMetrics.winProb >= 46 && playedMetrics.scoreCp >= -45
+                  ? 'softer_win'
+                  : 'blunder';
+          }
+        } else {
+          const refWin = Math.max(
+            bestMetrics.winProb,
+            resolvedBaseline?.winProb ?? bestMetrics.winProb
+          );
+          const refCp = Math.max(
+            bestMetrics.scoreCp,
+            resolvedBaseline?.scoreCp ?? bestMetrics.scoreCp
+          );
+          const bestShortMate =
+            bestMetrics.forcedMate !== null &&
+            bestMetrics.forcedMate > 0 &&
+            (bestMetrics.forcedMate <= 3 || (bestMetrics.forcedMate <= 4 && playedMetrics.scoreCp < 700));
+          const baseShortMate =
+            resolvedBaseline?.forcedMate !== null &&
+            resolvedBaseline?.forcedMate !== undefined &&
+            resolvedBaseline.forcedMate > 0 &&
+            (resolvedBaseline.forcedMate <= 3 ||
+              (resolvedBaseline.forcedMate <= 4 && playedMetrics.scoreCp < 700));
+          const hasShortMate = bestShortMate || baseShortMate;
+          const playedHasMate =
+            playedMetrics.forcedMate !== null && playedMetrics.forcedMate > 0;
+          const missedMate = hasShortMate && !playedHasMate;
+
+          const winDropMove = bestMetrics.winProb - playedMetrics.winProb;
+          const winDropTotal = resolvedBaseline
+            ? resolvedBaseline.winProb - playedMetrics.winProb
+            : winDropMove;
+          const maxTotalWinDrop = Math.max(toleranceWinPct + 0.5, 3.0);
+
+          const crushingMove =
+            !missedMate && bestMetrics.scoreCp >= 650 && playedMetrics.scoreCp >= 500;
+          const crushingTotal =
+            !missedMate &&
+            (resolvedBaseline?.scoreCp ?? bestMetrics.scoreCp) >= 650 &&
+            playedMetrics.scoreCp >= 500;
+
+          const winOkMove = crushingMove || winDropMove <= toleranceWinPct;
+          const winOkTotal = crushingTotal || winDropTotal <= maxTotalWinDrop;
+          const cpOkMove = crushingMove || bestMetrics.scoreCp - playedMetrics.scoreCp <= 90;
+          const cpOkTotal =
+            !resolvedBaseline ||
+            crushingTotal ||
+            resolvedBaseline.scoreCp - playedMetrics.scoreCp <= 110;
+
+          const startedWinning = refCp >= 150 || refWin >= 65;
+          const staysWinning =
+            !startedWinning || (playedMetrics.scoreCp >= 120 && playedMetrics.winProb >= 62);
+
+          if (
+            !missedMate &&
+            winOkMove &&
+            winOkTotal &&
+            cpOkMove &&
+            cpOkTotal &&
+            staysWinning
+          ) {
+            accepted = true;
+            deviatedBranch = true;
+          } else if (playedMetrics.forcedMate !== null && playedMetrics.forcedMate < 0) {
+            rejectReason = 'blunder';
+          } else if (missedMate) {
+            rejectReason = 'missed_mate';
+          } else if (bestMetrics.winProb < 50 || bestMetrics.scoreCp < 0) {
+            // In defensive/equal positions, only call it a blunder when it drops substantially
+            rejectReason =
+              winDropMove > toleranceWinPct + 6 ||
+              bestMetrics.scoreCp - playedMetrics.scoreCp > 150
+                ? 'blunder'
+                : 'softer_win';
+          } else if (playedMetrics.winProb < 46 || playedMetrics.scoreCp < -45) {
+            rejectReason = 'blunder';
+          } else if (startedWinning && !staysWinning) {
+            rejectReason = 'neutral';
+          } else {
+            rejectReason = 'softer_win';
+          }
+        }
       }
     }
   }
@@ -320,15 +462,32 @@ export async function judgeStandardPuzzleMove(params: {
     };
   }
 
-  let oppUci = !deviatedBranch ? activePv[pvStep + 1] : '';
-  let nextBranchPv: string[] | null = null;
+  let oppUci = !deviatedBranch ? activePv[pvStep + 1] : (precomputedOppUci ?? '');
+  let nextBranchPv: string[] | null = deviatedBranch ? precomputedNextPv : null;
   if (!oppUci) {
-    const replyRes =
-      deviatedBranch && cachedPlayedEval?.bestMove
-        ? cachedPlayedEval
-        : await analyzer.analyze(fenAfterUser, { depth: 11, multiPv: 1, movetime: 150 });
-    oppUci = replyRes.bestMove;
-    nextBranchPv = (replyRes.lines[0]?.pv ?? []).slice(1);
+    try {
+      const replyRes =
+        deviatedBranch && cachedPlayedEval?.bestMove
+          ? cachedPlayedEval
+          : await analyzer.analyze(fenAfterUser, {
+              depth: 14,
+              multiPv: 1,
+              movetime: 1800,
+              signal,
+            });
+      oppUci = replyRes.bestMove;
+      nextBranchPv = (replyRes.lines[0]?.pv ?? []).slice(1);
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      return {
+        outcome: 'solved',
+        move: mv,
+        nextFen: fenAfterUser,
+        lastMove,
+        inCheck,
+        ...(resolvedBaseline ? { baseline: resolvedBaseline } : {}),
+      };
+    }
   }
 
   const oppMv = oppUci ? applyUciMove(chess, oppUci) : null;
@@ -377,6 +536,7 @@ export async function judgeStandardPuzzleMove(params: {
 
 export type SteelmanJudgeResult =
   | { outcome: 'illegal' }
+  | { outcome: 'engine_error'; message: string }
   | { outcome: 'wrong'; moveSan: string; move: Move; dropPct: number }
   | {
       outcome: 'solved';
@@ -414,6 +574,10 @@ export async function judgeSteelmanMove(params: {
   bestPvUci: string[];
   steelmanPliesDone: number;
   onOriginalPv?: boolean;
+  startFen?: string;
+  precomputedLines?: PrecomputedLine[];
+  precomputedBranches?: PrecomputedBranchMap;
+  signal?: AbortSignal;
   analyzer?: EngineAnalyzer;
 }): Promise<SteelmanJudgeResult> {
   const {
@@ -425,6 +589,10 @@ export async function judgeSteelmanMove(params: {
     bestPvUci,
     steelmanPliesDone,
     onOriginalPv = true,
+    startFen,
+    precomputedLines,
+    precomputedBranches,
+    signal,
     analyzer = stockfish,
   } = params;
 
@@ -439,15 +607,65 @@ export async function judgeSteelmanMove(params: {
 
   const uci = moveToUci(mv);
   const fenAfterUser = chess.fen();
+  const useGlobalCache = analyzer === stockfish;
 
-  const beforeRes = await analyzer.analyze(fen, { depth: 9, multiPv: 1, movetime: 90 });
-  const afterRes = await analyzer.analyze(fenAfterUser, { depth: 9, multiPv: 1, movetime: 90 });
-  const winBefore = beforeRes.lines[0]
-    ? winProbForColor(beforeRes.lines[0], sideToPlay, sideToPlay)
-    : 50;
-  const winAfter = afterRes.lines[0]
-    ? winProbForColor(afterRes.lines[0], chess.turn() as Color, sideToPlay)
-    : 50;
+  const knownLines = lookupKnownLines({
+    fen,
+    startFen,
+    precomputedLines,
+    precomputedBranches,
+    useGlobalCache,
+    minCacheDepth: 13,
+    minCacheMultiPv: 3,
+  });
+  const matchedLine = knownLines?.find((l) => l.pv[0] === uci);
+
+  let winBefore: number;
+  let winAfter: number;
+  let replyUci = '';
+  let nextContinuationPv: string[] = [];
+
+  if (knownLines?.[0] && matchedLine) {
+    // 0ms Instant Precomputed Path
+    winBefore = winProbForColor(knownLines[0], sideToPlay, sideToPlay);
+    winAfter = winProbForColor(matchedLine, sideToPlay, sideToPlay);
+    replyUci = matchedLine.pv[1] ?? '';
+    nextContinuationPv = matchedLine.pv.slice(2);
+  } else {
+    try {
+      let beforeLine = knownLines?.[0] && knownLines[0].depth >= 13 ? knownLines[0] : undefined;
+      if (!beforeLine) {
+        const beforeRes = await analyzer.analyze(fen, {
+          depth: 14,
+          multiPv: 1,
+          movetime: 1800,
+          signal,
+        });
+        beforeLine = beforeRes.lines[0];
+      }
+      if (!beforeLine) {
+        return { outcome: 'engine_error', message: 'Engine busy — try again' };
+      }
+
+      const afterRes = await analyzer.analyze(fenAfterUser, {
+        depth: Math.max(12, beforeLine.depth - 1),
+        multiPv: 1,
+        movetime: 1800,
+        signal,
+      });
+      if (!afterRes.lines[0]) {
+        return { outcome: 'engine_error', message: 'Engine busy — try again' };
+      }
+
+      winBefore = winProbForColor(beforeLine, sideToPlay, sideToPlay);
+      winAfter = winProbForColor(afterRes.lines[0], chess.turn() as Color, sideToPlay);
+      replyUci = afterRes.bestMove;
+      nextContinuationPv = (afterRes.lines[0].pv ?? []).slice(1);
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      return { outcome: 'engine_error', message: 'Engine busy — try again' };
+    }
+  }
 
   const matchedOriginalPv = onOriginalPv && uci === bestPvUci[steelmanPliesDone];
 
@@ -477,11 +695,25 @@ export async function judgeSteelmanMove(params: {
     };
   }
 
-  const replyUci = afterRes.bestMove;
+  if (!replyUci) {
+    try {
+      const replyRes = await analyzer.analyze(fenAfterUser, {
+        depth: 14,
+        multiPv: 1,
+        movetime: 1500,
+        signal,
+      });
+      replyUci = replyRes.bestMove;
+      nextContinuationPv = (replyRes.lines[0]?.pv ?? []).slice(1);
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      replyUci = '';
+    }
+  }
+
   const replyMv = replyUci ? applyUciMove(chess, replyUci) : null;
   if (replyUci && replyMv) {
     const nextOnOriginalPv = matchedOriginalPv && replyUci === bestPvUci[steelmanPliesDone + 1];
-    const nextContinuationPv = (afterRes.lines[0]?.pv ?? []).slice(1);
     return {
       outcome: 'continue',
       move: mv,
@@ -511,6 +743,7 @@ export async function judgeSteelmanMove(params: {
 
 export type BaitJudgeResult =
   | { outcome: 'illegal' }
+  | { outcome: 'engine_error'; message: string }
   | { outcome: 'wrong'; moveSan: string; move: Move }
   | {
       outcome: 'solved';
@@ -542,9 +775,10 @@ export async function judgeBaitRefutationMove(params: {
   promotion?: string;
   expectedPv: string[];
   step: number;
+  signal?: AbortSignal;
   analyzer?: EngineAnalyzer;
 }): Promise<BaitJudgeResult> {
-  const { fen, from, to, promotion, expectedPv, step, analyzer = stockfish } = params;
+  const { fen, from, to, promotion, expectedPv, step, signal, analyzer = stockfish } = params;
 
   const chess = new Chess(fen);
   const sideToPlay = chess.turn() as Color;
@@ -557,24 +791,71 @@ export async function judgeBaitRefutationMove(params: {
   if (!mv) return { outcome: 'illegal' };
 
   const uci = moveToUci(mv);
+  const fenAfterUser = chess.fen();
   const expected = expectedPv[step];
   let accepted = uci === expected;
   let deviated = false;
+  let savedPlayedEval: AnalysisResult | null = null;
+  let precomputedOppUci: string | undefined;
+  let precomputedNextPv: string[] | null = null;
 
   if (!accepted) {
-    try {
-      const bestEval = await analyzer.analyze(fen, { depth: 9, multiPv: 1, movetime: 90 });
-      const playedEval = await analyzer.analyze(chess.fen(), { depth: 9, multiPv: 1, movetime: 90 });
-      if (bestEval.lines[0] && playedEval.lines[0]) {
-        const wBest = winProbForColor(bestEval.lines[0], sideToPlay, sideToPlay);
+    const useGlobalCache = analyzer === stockfish;
+    const knownLines = lookupKnownLines({
+      fen,
+      useGlobalCache,
+      minCacheDepth: 13,
+      minCacheMultiPv: 3,
+    });
+    const matchedLine = knownLines?.find((l) => l.pv[0] === uci);
+
+    if (knownLines?.[0] && matchedLine) {
+      const wBest = winProbForColor(knownLines[0], sideToPlay, sideToPlay);
+      const wPlayed = winProbForColor(matchedLine, sideToPlay, sideToPlay);
+      if (wBest - wPlayed <= 4.5) {
+        accepted = true;
+        deviated = true;
+        precomputedOppUci = matchedLine.pv[1];
+        precomputedNextPv = matchedLine.pv.slice(2);
+      }
+    } else {
+      try {
+        let bestLine = knownLines?.[0] && knownLines[0].depth >= 13 ? knownLines[0] : undefined;
+        if (!bestLine) {
+          const bestEval = await analyzer.analyze(fen, {
+            depth: 14,
+            multiPv: 1,
+            movetime: 1800,
+            signal,
+          });
+          bestLine = bestEval.lines[0];
+        }
+        if (!bestLine) {
+          return { outcome: 'engine_error', message: 'Engine busy — try again' };
+        }
+
+        const playedEval = await analyzer.analyze(fenAfterUser, {
+          depth: Math.max(12, bestLine.depth - 1),
+          multiPv: 1,
+          movetime: 1800,
+          signal,
+        });
+        savedPlayedEval = playedEval;
+
+        if (!playedEval.lines[0]) {
+          return { outcome: 'engine_error', message: 'Engine busy — try again' };
+        }
+
+        const wBest = winProbForColor(bestLine, sideToPlay, sideToPlay);
         const wPlayed = winProbForColor(playedEval.lines[0], chess.turn() as Color, sideToPlay);
         if (wBest - wPlayed <= 4.5) {
           accepted = true;
           deviated = true;
         }
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        return { outcome: 'engine_error', message: 'Engine busy — try again' };
       }
-    } catch {
-      // If engine fails, fall back strictly to expected PV check
     }
   }
 
@@ -589,18 +870,33 @@ export async function judgeBaitRefutationMove(params: {
     return {
       outcome: 'solved',
       move: mv,
-      nextFen: chess.fen(),
+      nextFen: fenAfterUser,
       lastMove,
       inCheck,
     };
   }
 
   if (deviated) {
-    const replyRes = await analyzer.analyze(chess.fen(), { depth: 9, multiPv: 1, movetime: 90 });
-    const oppUci = replyRes.bestMove;
+    // Reuse precomputed PV or savedPlayedEval — never run a duplicate 3rd search on fenAfterUser!
+    let oppUci = precomputedOppUci ?? savedPlayedEval?.bestMove ?? '';
+    let nextPv = precomputedNextPv ?? (savedPlayedEval?.lines[0]?.pv ?? []).slice(1);
+    if (!oppUci) {
+      try {
+        const replyRes = await analyzer.analyze(fenAfterUser, {
+          depth: 13,
+          multiPv: 1,
+          movetime: 1500,
+          signal,
+        });
+        oppUci = replyRes.bestMove;
+        nextPv = (replyRes.lines[0]?.pv ?? []).slice(1);
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        oppUci = '';
+      }
+    }
     const oppMv = oppUci ? applyUciMove(chess, oppUci) : null;
     if (oppUci && oppMv) {
-      const nextPv = (replyRes.lines[0]?.pv ?? []).slice(1);
       const oppLastMove: [Key, Key] = [oppUci.slice(0, 2) as Key, oppUci.slice(2, 4) as Key];
       const oppInCheck = chess.inCheck();
       if (chess.isGameOver() || nextPv.length === 0) {
@@ -631,7 +927,7 @@ export async function judgeBaitRefutationMove(params: {
     return {
       outcome: 'solved',
       move: mv,
-      nextFen: chess.fen(),
+      nextFen: fenAfterUser,
       lastMove,
       inCheck,
     };
@@ -671,7 +967,7 @@ export async function judgeBaitRefutationMove(params: {
   return {
     outcome: 'solved',
     move: mv,
-    nextFen: chess.fen(),
+    nextFen: fenAfterUser,
     lastMove,
     inCheck,
   };

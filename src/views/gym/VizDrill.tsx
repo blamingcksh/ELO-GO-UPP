@@ -161,8 +161,20 @@ export const VizDrill: React.FC<VizDrillProps> = ({
   const roundRef = useRef(0);
   const loadedDepthRef = useRef(profile.calibration.vizPlyDepth);
   const loadedSourceRef = useRef<GymPoolSource>(poolSource);
+  const activeRunIdRef = useRef(0);
+  const judgeAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeRunIdRef.current++;
+      judgeAbortRef.current?.abort();
+    };
+  }, []);
 
   const loadNextBlind = (depth: number, sourceOverride: GymPoolSource = poolSource) => {
+    activeRunIdRef.current++;
+    judgeAbortRef.current?.abort();
+    judgeAbortRef.current = null;
     loadedDepthRef.current = depth;
     loadedSourceRef.current = sourceOverride;
     setVizLoading(true);
@@ -275,6 +287,20 @@ export const VizDrill: React.FC<VizDrillProps> = ({
     loadNextViz(profile.calibration.vizPlyDepth, poolSource);
   }, [poolSource]);
 
+  useEffect(() => {
+    if (vizMode !== 'blind_finish' || !blindChallenge || vizRevealed) return;
+    const controller = new AbortController();
+    void stockfish.warmPosition(blindChallenge.hiddenFen, {
+      depth: 15,
+      multiPv: 4,
+      movetime: 1400,
+      signal: controller.signal,
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [vizMode, blindChallenge?.hiddenFen, vizRevealed]);
+
   const handleBlindSquareClick = async (sq: string) => {
     if (!blindChallenge || vizRevealed || blindChecking) return;
     if (!blindOrigin) {
@@ -291,6 +317,11 @@ export const VizDrill: React.FC<VizDrillProps> = ({
 
     const from = blindOrigin;
     const to = sq;
+    const runId = ++activeRunIdRef.current;
+    judgeAbortRef.current?.abort();
+    const controller = new AbortController();
+    judgeAbortRef.current = controller;
+
     setBlindDest(to);
     setBlindChecking(true);
 
@@ -339,7 +370,16 @@ export const VizDrill: React.FC<VizDrillProps> = ({
         toleranceWinPct: 3.0,
         startFen: blindChallenge.hiddenFen,
         canNudge: false,
+        signal: controller.signal,
       });
+      if (runId !== activeRunIdRef.current) return;
+
+      if (res.outcome === 'engine_error') {
+        setBlindOrigin(null);
+        setBlindDest(null);
+        setVizStatus(res.message);
+        return;
+      }
 
       setVizRevealed(true);
       const expectedLabel = formatUciMove(
@@ -364,8 +404,18 @@ export const VizDrill: React.FC<VizDrillProps> = ({
         await updateSkillDna('plyDepth', -10, false, 'Horizon Cut-off');
       }
       await onRefreshData();
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (runId === activeRunIdRef.current) {
+        setBlindOrigin(null);
+        setBlindDest(null);
+        setVizStatus('Engine busy — try again');
+      }
     } finally {
-      setBlindChecking(false);
+      if (runId === activeRunIdRef.current) {
+        setBlindChecking(false);
+        judgeAbortRef.current = null;
+      }
     }
   };
 

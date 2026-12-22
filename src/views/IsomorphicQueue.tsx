@@ -20,6 +20,7 @@ import {
   useNotationStyle,
 } from '../engine/notation';
 import { analyzeCausalDiff, moveToUci } from '../engine/physics';
+import { seedCacheFromPrecomputed } from '../engine/positionCache';
 import {
   buildReplayBranches,
   formatNudgeFeedback,
@@ -151,6 +152,8 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   const replySoundTimerRef = useRef<number | null>(null);
   const playedLineRef = useRef<string[]>([]);
   const branchContinuationRef = useRef<string[]>([]);
+  const activeRunIdRef = useRef(0);
+  const judgeAbortRef = useRef<AbortController | null>(null);
   const repeatSecondsRef = useRef(repeatSeconds);
   repeatSecondsRef.current = repeatSeconds;
   const thinkLockRef = useRef(thinkLockSeconds);
@@ -158,6 +161,8 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
 
   useEffect(() => {
     return () => {
+      activeRunIdRef.current++;
+      judgeAbortRef.current?.abort();
       if (replySoundTimerRef.current !== null) {
         window.clearTimeout(replySoundTimerRef.current);
       }
@@ -179,6 +184,10 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
     }
     if (loadedCardKeyRef.current === cardKey) return;
 
+    activeRunIdRef.current++;
+    judgeAbortRef.current?.abort();
+    judgeAbortRef.current = null;
+    setCheckingEngine(false);
     setLoadingDrill(true);
     setSolved(false);
     setFailedOutcome(false);
@@ -230,6 +239,24 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
     };
   }, [activeCard?.id, activeCard?.stage, activeCard?.card.reps, targetRating]);
 
+  // Seed cache from precomputed variations & warm current drill in background
+  useEffect(() => {
+    if (!drill || solved) return;
+    seedCacheFromPrecomputed(drill.fen, drill.precomputedLines, drill.precomputedBranches);
+    if (drill.precomputedLines?.length && (drill.analysisDepth ?? 0) >= 15) return;
+
+    const controller = new AbortController();
+    void stockfish.warmPosition(drill.fen, {
+      depth: 15,
+      multiPv: 4,
+      movetime: 1500,
+      signal: controller.signal,
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [drill?.fen, solved]);
+
   useEffect(() => {
     if (!activeCard || !drill || loadingDrill || solved || thinkLockLeft <= 0) return;
     const id = window.setInterval(() => {
@@ -268,8 +295,8 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
       try {
         const c = new Chess(fen);
         if (!c.isGameOver()) {
-          const contRes = await stockfish.analyze(fen, { depth: 10, multiPv: 1, movetime: 120 });
-          const contPv = contRes.lines[0]?.pv.slice(0, 4) ?? [];
+          const contRes = await stockfish.analyze(fen, { depth: 14, multiPv: 1, movetime: 1000 });
+          const contPv = contRes.lines[0]?.pv.slice(0, 6) ?? [];
           branchContinuationRef.current = contPv;
           setBranchContinuationPv(contPv);
         }
@@ -363,6 +390,11 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   const handleMove = async (from: string, to: string, promotion?: string) => {
     if (!drill || solved || checkingEngine || secondsLeft <= 0 || thinkLockLeft > 0) return;
 
+    const runId = ++activeRunIdRef.current;
+    judgeAbortRef.current?.abort();
+    const controller = new AbortController();
+    judgeAbortRef.current = controller;
+
     const targetUserPlies = Math.max(1, Math.min(3, Math.ceil(drill.pvUci.length / 2)));
     setCheckingEngine(true);
     try {
@@ -380,10 +412,19 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
         startFen: drill.fen,
         baseline: evalBaseline,
         canNudge: !nudgeUsed,
+        precomputedLines: drill.precomputedLines,
+        precomputedBranches: drill.precomputedBranches,
+        signal: controller.signal,
       });
+      if (runId !== activeRunIdRef.current) return;
 
       if (res.outcome === 'illegal') {
         setSnapVersion((v) => v + 1);
+        return;
+      }
+      if (res.outcome === 'engine_error') {
+        setSnapVersion((v) => v + 1);
+        setFeedback({ type: 'info', text: res.message });
         return;
       }
       if ('baseline' in res && res.baseline) {
@@ -453,7 +494,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
         () => playChessMoveSound(res.oppMove, res.oppInCheck),
         110
       );
-      const stdCont = res.nextActivePv.slice(res.nextPvStep, res.nextPvStep + 4);
+      const stdCont = res.nextActivePv.slice(res.nextPvStep, res.nextPvStep + 6);
       branchContinuationRef.current = stdCont;
       setBranchContinuationPv(stdCont);
       setPliesProved(res.nextPliesProved);
@@ -463,8 +504,17 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
         type: 'info',
         text: 'Keep going',
       });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (runId === activeRunIdRef.current) {
+        setSnapVersion((v) => v + 1);
+        setFeedback({ type: 'info', text: 'Engine busy — try again' });
+      }
     } finally {
-      setCheckingEngine(false);
+      if (runId === activeRunIdRef.current) {
+        setCheckingEngine(false);
+        judgeAbortRef.current = null;
+      }
     }
   };
 
