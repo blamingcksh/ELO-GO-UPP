@@ -79,6 +79,7 @@ export function App() {
       return hashString(a.id).localeCompare(hashString(b.id));
     });
     setProfile(p);
+    stockfish.setWorkerCountPref(p.calibration.engineWorkers ?? 'auto');
     setGames(g);
     setMoments(sortedMoments);
     setFsrsCards(f);

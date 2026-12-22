@@ -7,7 +7,8 @@ import { maiaEngine, type MaiaStatus } from '../engine/maiaEngine';
 import { notation, useNotationStyle } from '../engine/notation';
 import { reanalyzeAllStoredData, type ReanalyzeProgress } from '../engine/reanalyzer';
 import { sfx } from '../engine/soundHaptics';
-import type { BrutalCalibration, MiningMode, SkillProfileRecord } from '../types';
+import { stockfish } from '../engine/stockfish';
+import type { BrutalCalibration, EngineWorkersPref, MiningMode, SkillProfileRecord } from '../types';
 
 interface SettingsModalProps {
   open: boolean;
@@ -453,6 +454,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
+          {/* CPU Workers */}
+          <div className="flex items-center justify-between gap-3 py-2">
+            <div className="flex items-center gap-2 font-medium text-[#e8ece6]">
+              <span>CPU Workers</span>
+              <HelpDot tip="Parallel Stockfish workers for game scans (16 MB hash each). On 4 GB iPads, Auto (3) or 4 is safest with Maia-2." />
+            </div>
+            <div className="inline-flex rounded-full bg-[#111614] p-0.5">
+              {(['auto', 2, 3, 4, 6] as EngineWorkersPref[]).map((w) => (
+                <button
+                  key={String(w)}
+                  type="button"
+                  disabled={Boolean(reanalyzing)}
+                  onClick={() => {
+                    stockfish.setWorkerCountPref(w);
+                    patchCal({ engineWorkers: w });
+                  }}
+                  className={`rounded-full px-2.5 py-1 font-mono text-xs font-medium capitalize transition disabled:opacity-40 cursor-pointer ${
+                    (cal.engineWorkers ?? 'auto') === w
+                      ? 'bg-[#7fb069] font-semibold text-[#111614]'
+                      : 'text-[#a8b5ac] hover:text-[#e8ece6]'
+                  }`}
+                >
+                  {w === 'auto' ? 'Auto' : w}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Re-analyze All Stored Data */}
           <div className="space-y-2 py-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -642,7 +671,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ? 'Loading'
                       : maiaStatus.state === 'error'
                         ? 'Error'
-                        : 'Not installed'}
+                        : maiaStatus.cached
+                          ? maiaStatus.enabled
+                            ? 'Cached'
+                            : 'Paused'
+                          : 'Not installed'}
               </span>
             </div>
 
@@ -663,7 +696,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                {maiaStatus.state !== 'ready' && (
+                {!maiaStatus.cached && maiaStatus.state !== 'ready' && (
                   <button
                     type="button"
                     disabled={maiaStatus.state === 'downloading' || maiaStatus.state === 'loading'}

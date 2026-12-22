@@ -206,6 +206,7 @@ export interface SkillDna {
 }
 
 export type MiningMode = 'fast' | 'deep';
+export type EngineWorkersPref = 'auto' | 2 | 3 | 4 | 6;
 
 export interface BrutalCalibration {
   vizPlyDepth: number;
@@ -214,6 +215,7 @@ export interface BrutalCalibration {
   baitSeconds: number;
   autopsySeconds: number;
   miningMode?: MiningMode;
+  engineWorkers?: EngineWorkersPref;
   blindLensMode?: boolean;
   thinkLockSeconds?: number;
   repeatSeconds?: number;

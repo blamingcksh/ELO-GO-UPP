@@ -80,6 +80,7 @@ export const DEFAULT_SKILL_PROFILE: SkillProfileRecord = {
     autopsySeconds: 35,
     repeatSeconds: 25,
     miningMode: 'fast',
+    engineWorkers: 'auto',
     blindLensMode: true,
     thinkLockSeconds: 0,
     commitMode: false,
@@ -95,6 +96,7 @@ export async function ensureSkillProfile(): Promise<SkillProfileRecord> {
   if (existing) {
     if (
       existing.calibration.miningMode === undefined ||
+      existing.calibration.engineWorkers === undefined ||
       existing.calibration.blindLensMode === undefined ||
       existing.calibration.thinkLockSeconds === undefined ||
       existing.calibration.repeatSeconds === undefined ||

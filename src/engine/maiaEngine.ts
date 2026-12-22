@@ -114,7 +114,18 @@ class MaiaEngine {
   setEnabled(next: boolean): void {
     this.enabled = next;
     writeEnabledPref(next);
-    if (next && this.cached && this.state === 'not_installed') {
+    if (!next) {
+      // Immediately terminate the ONNX worker (~250-350 MB RAM) while keeping the 81 MB file in Cache API.
+      this.terminateWorker();
+      this.initPromise = null;
+      if (this.state === 'ready' || this.state === 'loading' || this.state === 'error') {
+        this.state = 'not_installed';
+        this.errorMsg = null;
+      }
+      this.emit();
+      return;
+    }
+    if (this.cached && this.state !== 'ready' && this.state !== 'loading') {
       void this.bootFromCache();
       return;
     }

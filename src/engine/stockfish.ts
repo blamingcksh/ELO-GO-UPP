@@ -1,4 +1,4 @@
-import type { Color } from '../types';
+import type { Color, EngineWorkersPref } from '../types';
 import {
   getCachedAnalysis,
   makeCacheKey,
@@ -811,18 +811,77 @@ class StockfishWorkerSlot {
   }
 }
 
-export function getPoolConcurrency(): number {
-  if (typeof navigator === 'undefined' || !navigator.hardwareConcurrency) {
-    return 2;
+const WORKERS_PREF_KEY = 'elo_go_upp_sf_workers';
+
+function readWorkerPref(): EngineWorkersPref {
+  try {
+    const raw = localStorage.getItem(WORKERS_PREF_KEY);
+    if (raw === '2' || raw === '3' || raw === '4' || raw === '6') {
+      return Number(raw) as EngineWorkersPref;
+    }
+    return 'auto';
+  } catch {
+    return 'auto';
   }
-  return Math.min(4, Math.max(2, Math.floor(navigator.hardwareConcurrency * 0.75)));
 }
 
-const POOL_IDLE_TIMEOUT_MS = 60_000;
+function writeWorkerPref(pref: EngineWorkersPref): void {
+  try {
+    localStorage.setItem(WORKERS_PREF_KEY, String(pref));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function isConstrainedMobileDevice(ua?: string, maxTouchPoints?: number): boolean {
+  const agent = ua ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+  const touch =
+    maxTouchPoints ?? (typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0);
+  if (/iPhone|iPad|iPod|Android/i.test(agent)) return true;
+  // iPadOS Safari reports a desktop Macintosh UA with multi-touch support
+  if (/Macintosh/i.test(agent) && touch > 1) return true;
+  return false;
+}
+
+export interface PoolWorkerConfig {
+  poolWorkers: number;
+  poolHashMb: number;
+  interactiveHashMb: number;
+  idleTimeoutMs: number;
+}
+
+export function resolvePoolWorkerConfig(params: {
+  pref?: EngineWorkersPref;
+  hardwareConcurrency?: number;
+  isMobile?: boolean;
+}): PoolWorkerConfig {
+  const pref = params.pref ?? 'auto';
+  const isMobile = params.isMobile ?? isConstrainedMobileDevice();
+  const hw = params.hardwareConcurrency ?? (typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : 4);
+
+  const poolWorkers =
+    typeof pref === 'number'
+      ? pref
+      : isMobile
+        ? 3
+        : Math.min(4, Math.max(2, Math.floor((hw || 4) * 0.75)));
+
+  const interactiveHashMb = isMobile ? 32 : 64;
+  const poolHashMb = isMobile || poolWorkers >= 3 ? 16 : 32;
+  const idleTimeoutMs = isMobile ? 20_000 : 60_000;
+
+  return { poolWorkers, poolHashMb, interactiveHashMb, idleTimeoutMs };
+}
+
+export function getPoolConcurrency(): number {
+  return resolvePoolWorkerConfig({ pref: stockfish.getWorkerCountPref() }).poolWorkers;
+}
 
 class StockfishEngine {
   private interactive: StockfishWorkerSlot;
   private poolWorkers: StockfishWorkerSlot[] = [];
+  private poolHashMb = 16;
+  private workerPref: EngineWorkersPref = readWorkerPref();
   private activePoolOps = 0;
   private idleTimer: number | null = null;
   private stateListeners = new Set<(state: EngineState, msg?: string) => void>();
@@ -830,10 +889,32 @@ class StockfishEngine {
   private visibilityBound = false;
 
   constructor() {
-    this.interactive = new StockfishWorkerSlot(64, (next, msg) => {
+    const cfg = resolvePoolWorkerConfig({ pref: this.workerPref });
+    this.poolHashMb = cfg.poolHashMb;
+    this.interactive = new StockfishWorkerSlot(cfg.interactiveHashMb, (next, msg) => {
       for (const cb of this.stateListeners) cb(next, msg);
     });
     this.bindVisibilityRecovery();
+  }
+
+  getWorkerCountPref(): EngineWorkersPref {
+    return this.workerPref;
+  }
+
+  setWorkerCountPref(pref: EngineWorkersPref): void {
+    this.workerPref = pref;
+    writeWorkerPref(pref);
+    const cfg = resolvePoolWorkerConfig({ pref });
+    if (this.activePoolOps === 0 && this.poolWorkers.length > 0) {
+      if (cfg.poolHashMb !== this.poolHashMb) {
+        for (const slot of this.poolWorkers) slot.resetWorker();
+        this.poolWorkers = [];
+      } else if (this.poolWorkers.length > cfg.poolWorkers) {
+        const extra = this.poolWorkers.splice(cfg.poolWorkers);
+        for (const slot of extra) slot.resetWorker();
+      }
+    }
+    this.poolHashMb = cfg.poolHashMb;
   }
 
   private bindVisibilityRecovery(): void {
@@ -882,6 +963,7 @@ class StockfishEngine {
     if (this.activePoolOps > 0 || this.poolWorkers.length === 0 || typeof window === 'undefined') {
       return;
     }
+    const { idleTimeoutMs } = resolvePoolWorkerConfig({ pref: this.workerPref });
     this.idleTimer = window.setTimeout(() => {
       this.idleTimer = null;
       if (this.activePoolOps > 0) return;
@@ -889,14 +971,20 @@ class StockfishEngine {
         slot.resetWorker();
       }
       this.poolWorkers = [];
-    }, POOL_IDLE_TIMEOUT_MS);
+    }, idleTimeoutMs);
   }
 
   private ensurePoolSize(count: number): StockfishWorkerSlot[] {
     this.clearIdleTimer();
-    const target = Math.min(getPoolConcurrency(), Math.max(1, count));
+    const cfg = resolvePoolWorkerConfig({ pref: this.workerPref });
+    const target = Math.min(cfg.poolWorkers, Math.max(1, count));
+    if (this.activePoolOps === 0 && cfg.poolHashMb !== this.poolHashMb && this.poolWorkers.length > 0) {
+      for (const slot of this.poolWorkers) slot.resetWorker();
+      this.poolWorkers = [];
+    }
+    this.poolHashMb = cfg.poolHashMb;
     while (this.poolWorkers.length < target) {
-      this.poolWorkers.push(new StockfishWorkerSlot(32));
+      this.poolWorkers.push(new StockfishWorkerSlot(cfg.poolHashMb));
     }
     return this.poolWorkers.slice(0, target);
   }

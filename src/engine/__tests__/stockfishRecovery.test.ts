@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   buildGoCommand,
   computeStockfishStrengthConfig,
+  isConstrainedMobileDevice,
   parseInfoLine,
+  resolvePoolWorkerConfig,
   selectConsistentMultiPvLines,
   type EngineLine,
 } from '../stockfish';
@@ -98,5 +100,46 @@ describe('stockfishRecovery & strength helpers', () => {
     const fromBounds = selectConsistentMultiPvLines(new Map(), bounds, 1);
     expect(fromBounds).toHaveLength(1);
     expect(fromBounds[0].pv[0]).toBe('g1f3');
+  });
+
+  it('detects constrained mobile/iPadOS devices and resolves RAM-safe worker pool config', () => {
+    expect(
+      isConstrainedMobileDevice(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+        5
+      )
+    ).toBe(true);
+    expect(
+      isConstrainedMobileDevice(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)',
+        5
+      )
+    ).toBe(true);
+    expect(
+      isConstrainedMobileDevice(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        0
+      )
+    ).toBe(false);
+
+    // 4 GB iPad Auto -> 3 workers, 16 MB pool hash, 32 MB interactive hash, 20s idle
+    expect(resolvePoolWorkerConfig({ pref: 'auto', isMobile: true, hardwareConcurrency: 4 })).toEqual({
+      poolWorkers: 3,
+      poolHashMb: 16,
+      interactiveHashMb: 32,
+      idleTimeoutMs: 20_000,
+    });
+
+    // Desktop Auto -> up to 4 workers, 16 MB pool hash, 64 MB interactive hash, 60s idle
+    expect(resolvePoolWorkerConfig({ pref: 'auto', isMobile: false, hardwareConcurrency: 8 })).toEqual({
+      poolWorkers: 4,
+      poolHashMb: 16,
+      interactiveHashMb: 64,
+      idleTimeoutMs: 60_000,
+    });
+
+    // Explicit 6 workers drops pool hash to 16 MB
+    expect(resolvePoolWorkerConfig({ pref: 6, isMobile: true, hardwareConcurrency: 4 }).poolHashMb).toBe(16);
+    expect(resolvePoolWorkerConfig({ pref: 2, isMobile: false, hardwareConcurrency: 8 }).poolHashMb).toBe(32);
   });
 });
