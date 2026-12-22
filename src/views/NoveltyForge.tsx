@@ -147,6 +147,17 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
 
   const evalSeqRef = useRef(0);
   const analyzeAbortRef = useRef<AbortController | null>(null);
+  const sparSeqRef = useRef(0);
+  const sparAbortRef = useRef<AbortController | null>(null);
+  const sparInFlightRef = useRef(false);
+
+  const cancelSparring = () => {
+    sparSeqRef.current++;
+    sparAbortRef.current?.abort();
+    sparAbortRef.current = null;
+    sparInFlightRef.current = false;
+    setSparringReply(false);
+  };
 
   useEffect(() => {
     stockfish.setChess960(is960).catch(() => undefined);
@@ -156,6 +167,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     return () => {
       evalSeqRef.current++;
       analyzeAbortRef.current?.abort();
+      cancelSparring();
       stockfish.setChess960(false).catch(() => undefined);
     };
   }, []);
@@ -259,6 +271,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   };
 
   const loadOpeningLeak = async (leak: OpeningLeakNode) => {
+    cancelSparring();
     const freshStart = new Chess().fen();
     const sim = new Chess(freshStart);
     for (const u of leak.movesUci) {
@@ -297,38 +310,70 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   }, [pendingLeak?.id]);
 
   useEffect(() => {
-    if (!sparMode || userColor !== 'b' || movesUci.length > 0 || sparringReply) return;
-    let cancelled = false;
-    const seqAtStart = evalSeqRef.current;
+    if (!sparMode || sparInFlightRef.current) return;
+    let chess: Chess;
+    try {
+      chess = new Chess(fen);
+    } catch {
+      return;
+    }
+    if (chess.isGameOver() || chess.turn() === userColor) return;
+
+    const sparSeq = ++sparSeqRef.current;
+    sparAbortRef.current?.abort();
+    const sparCtrl = new AbortController();
+    sparAbortRef.current = sparCtrl;
+    sparInFlightRef.current = true;
+    const fenSnapshot = fen;
+    const movesSnapshot = movesUci;
+    const colorSnapshot = userColor;
+    const startSnapshot = startFen;
+    const freestyleSnapshot = is960;
+
+    setSparringReply(true);
     (async () => {
-      setSparringReply(true);
       try {
-        const chess = new Chess(startFen);
-        if (chess.turn() !== 'w') return;
         let reply: string | null = null;
-        if (!is960 && sparEngine === 'maia' && maiaEngine.isReady()) {
-          reply = await maiaEngine.pickHumanMove(startFen, normalizeEloForMaia(userElo, eloSource));
+        if (!freestyleSnapshot && sparEngine === 'maia' && maiaEngine.isReady()) {
+          reply = await maiaEngine.pickHumanMove(
+            fenSnapshot,
+            normalizeEloForMaia(userElo, eloSource)
+          );
+          if (sparSeq !== sparSeqRef.current || sparCtrl.signal.aborted) return;
         }
         if (!reply) {
-          reply = await stockfish.getBestMove(startFen, 12, is960);
+          const res = await stockfish.analyze(fenSnapshot, {
+            depth: 12,
+            multiPv: 1,
+            movetime: 1200,
+            is960: freestyleSnapshot,
+            signal: sparCtrl.signal,
+          });
+          reply = res.bestMove;
         }
-        if (cancelled || seqAtStart !== evalSeqRef.current || !reply) return;
+        if (sparSeq !== sparSeqRef.current || sparCtrl.signal.aborted || !reply) return;
         const replyMv = applyUciMove(chess, reply);
         if (replyMv) {
           playChessMoveSound(replyMv, chess.inCheck());
           setFen(chess.fen());
-          setMovesUci([reply]);
+          setMovesUci([...movesSnapshot, reply]);
           setLastMove([reply.slice(0, 2) as Key, reply.slice(2, 4) as Key]);
-          void evaluateCurrentPosition(chess.fen(), 'b', startFen, is960);
+          sparInFlightRef.current = false;
+          sparAbortRef.current = null;
+          setSparringReply(false);
+          void evaluateCurrentPosition(chess.fen(), colorSnapshot, startSnapshot, freestyleSnapshot);
         }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
       } finally {
-        if (!cancelled) setSparringReply(false);
+        if (sparSeq === sparSeqRef.current) {
+          sparInFlightRef.current = false;
+          sparAbortRef.current = null;
+          setSparringReply(false);
+        }
       }
     })();
-    return () => {
-      cancelled = true;
-    };
-  }, [sparMode, userColor, startFen, movesUci.length]);
+  }, [sparMode, userColor, fen, startFen, movesUci.length, is960, sparEngine]);
 
   const handleMove = async (from: string, to: string, promotion?: string) => {
     if (sparringReply) {
@@ -349,7 +394,12 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
 
     // Immediately cancel any deeper background eval on the old position
     analyzeAbortRef.current?.abort();
-    const seqAtMove = ++evalSeqRef.current;
+
+    const shouldReply = sparMode && !chess.isGameOver() && chess.turn() !== userColor;
+    if (shouldReply) {
+      // Mark sparring in-flight BEFORE setFen so the sparMode effect never double-triggers
+      sparInFlightRef.current = true;
+    }
 
     playChessMoveSound(mv, chess.inCheck());
     const uci = moveToUci(mv);
@@ -362,28 +412,49 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     setPreviewStep(null);
     setSavedNotice(null);
 
-    if (sparMode && !chess.isGameOver() && chess.turn() !== userColor) {
+    if (shouldReply) {
+      const sparSeq = ++sparSeqRef.current;
+      sparAbortRef.current?.abort();
+      const sparCtrl = new AbortController();
+      sparAbortRef.current = sparCtrl;
       setSparringReply(true);
       try {
         let reply: string | null = null;
         if (!is960 && sparEngine === 'maia' && maiaEngine.isReady()) {
           reply = await maiaEngine.pickHumanMove(nextFen, normalizeEloForMaia(userElo, eloSource));
+          if (sparSeq !== sparSeqRef.current || sparCtrl.signal.aborted) return;
         }
         if (!reply) {
-          reply = await stockfish.getBestMove(nextFen, 12, is960);
+          const res = await stockfish.analyze(nextFen, {
+            depth: 12,
+            multiPv: 1,
+            movetime: 1200,
+            is960,
+            signal: sparCtrl.signal,
+          });
+          reply = res.bestMove;
         }
-        if (seqAtMove !== evalSeqRef.current) return;
+        if (sparSeq !== sparSeqRef.current || sparCtrl.signal.aborted) return;
         const replyMv = reply ? applyUciMove(chess, reply) : null;
         if (reply && replyMv) {
           window.setTimeout(() => playChessMoveSound(replyMv, chess.inCheck()), 90);
           setFen(chess.fen());
           setMovesUci([...nextUcis, reply]);
           setLastMove([reply.slice(0, 2) as Key, reply.slice(2, 4) as Key]);
+          sparInFlightRef.current = false;
+          sparAbortRef.current = null;
+          setSparringReply(false);
           void evaluateCurrentPosition(chess.fen(), userColor);
           return;
         }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
       } finally {
-        if (seqAtMove === evalSeqRef.current) setSparringReply(false);
+        if (sparSeq === sparSeqRef.current) {
+          sparInFlightRef.current = false;
+          sparAbortRef.current = null;
+          setSparringReply(false);
+        }
       }
     }
 
@@ -393,6 +464,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   const jumpToPly = async (plyCount: number) => {
     if (sparringReply) return;
     analyzeAbortRef.current?.abort();
+    cancelSparring();
     sfx.play('toggle');
     const nextUcis = movesUci.slice(0, plyCount);
     const sim = new Chess(startFen);
@@ -441,9 +513,9 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   const resetBoard = (use960: boolean, nextColor: Color = userColor) => {
     evalSeqRef.current++;
     analyzeAbortRef.current?.abort();
+    cancelSparring();
     const freshFen = use960 ? generateFreestyleFen() : new Chess().fen();
     setAnalyzing(false);
-    setSparringReply(false);
     setEvalDepth(0);
     setMaiaHumanMoves([]);
     setIs960(use960);
@@ -481,6 +553,8 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
       if (raw.split(' ').length >= 4 && raw.includes('/')) {
         const c = new Chess(raw);
         evalSeqRef.current++;
+        analyzeAbortRef.current?.abort();
+        cancelSparring();
         setAnalyzing(false);
         setIs960(false);
         setSparMode(false);
@@ -510,6 +584,8 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
       }
       const lastUci = ucis[ucis.length - 1];
       evalSeqRef.current++;
+      analyzeAbortRef.current?.abort();
+      cancelSparring();
       setAnalyzing(false);
       setIs960(false);
       setSparMode(false);
@@ -673,7 +749,10 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
             type="button"
             onClick={() => {
               sfx.play('toggle');
-              setSparMode((s) => !s);
+              setSparMode((s) => {
+                if (s) cancelSparring();
+                return !s;
+              });
             }}
             className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition cursor-pointer ${
               sparMode
@@ -1110,6 +1189,8 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                       type="button"
                       onClick={() => {
                         evalSeqRef.current++;
+                        analyzeAbortRef.current?.abort();
+                        cancelSparring();
                         const sim = new Chess(n.startFen);
                         for (const u of n.movesUci) {
                           applyUciMove(sim, u);
