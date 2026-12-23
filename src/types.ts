@@ -81,6 +81,29 @@ export interface MaiaMomentInsight {
   tag?: MaiaMomentTag;
 }
 
+export type OpeningMoveGrade = 'perfect' | 'excellent' | 'inaccuracy' | 'mistake' | 'blunder';
+
+export interface OpeningMoveReport {
+  ply: number;
+  moveNumber: number;
+  winBefore: number;
+  winAfter: number;
+  winDrop: number;
+  accuracy: number;
+  grade: OpeningMoveGrade;
+}
+
+export interface GameOpeningReport {
+  openingMovesEvaluated: number;
+  openingAccuracyPct: number;
+  flawlessMoves: number;
+  gmFlawlessMoves: number;
+  firstInaccuracyMove: number | null;
+  firstGmSlipMove: number | null;
+  worstOpeningDrop: number;
+  moves: OpeningMoveReport[];
+}
+
 export interface GameRecord {
   id: string;
   source: 'lichess' | 'chesscom' | 'pgn' | 'sample';
@@ -107,6 +130,8 @@ export interface GameRecord {
   blunderCount?: number;
   cascadeBlunders?: number;
   phaseBlunders?: { opening: number; middlegame: number; endgame: number };
+  plyWinProbs?: number[];
+  openingReport?: GameOpeningReport;
 }
 
 export interface CausalAnalysis {

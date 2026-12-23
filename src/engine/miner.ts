@@ -20,6 +20,7 @@ import {
 import { extractFingerprint } from './isomorphism';
 import { classifyMaiaMomentInsight, normalizeEloForMaia } from './maiaAdapter';
 import { maiaEngine } from './maiaEngine';
+import { computeGameOpeningReport } from './openingAccuracy';
 import {
   analyzeCausalDiff,
   applyUciMove,
@@ -372,8 +373,9 @@ export async function mineGamesDeepAutopsy(
     const evalCache = new Map<number, AnalysisResult>();
 
     // --- PASS 1: Parallel Reverse-Chunk Full-Game Sweep ---
+    // Always sweep from ply 0 so plyWinProbs & Opening Report cover Moves 1–12.
     const plyIndices: number[] = [];
-    for (let p = startPly; p <= history.length; p++) {
+    for (let p = 0; p <= history.length; p++) {
       plyIndices.push(p);
     }
 
@@ -1173,6 +1175,21 @@ export async function mineGamesDeepAutopsy(
       }
     }
 
+    const plyWinProbs: number[] = [];
+    for (let p = 0; p <= history.length; p++) {
+      const ev = evalCache.get(p);
+      const wProb = ev ? resolveUserWinProb(fens[p], ev, 'w') : null;
+      plyWinProbs.push(Math.round((wProb ?? 50) * 100) / 100);
+    }
+
+    const startFenParts = fens[0].trim().split(/\s+/);
+    const isStandardMove1Start =
+      startFenParts[0] === 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR' &&
+      startFenParts[5] === '1';
+    const openingReport = isStandardMove1Start
+      ? computeGameOpeningReport(plyWinProbs, game.userColor, 12)
+      : null;
+
     await db.games.update(game.id, {
       analyzed: true,
       analysisDepth: preset.refineDepth,
@@ -1183,6 +1200,8 @@ export async function mineGamesDeepAutopsy(
       blunderCount,
       cascadeBlunders,
       phaseBlunders,
+      plyWinProbs,
+      ...(openingReport ? { openingReport } : {}),
     });
   }
 

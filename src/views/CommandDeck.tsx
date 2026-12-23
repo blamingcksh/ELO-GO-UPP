@@ -20,6 +20,7 @@ import {
 } from '../engine/importer';
 import { mineGamesDeepAutopsy, type MineProgress } from '../engine/miner';
 import { formatOpeningLeakLine, useNotationStyle } from '../engine/notation';
+import { summarizeOpeningBaseline } from '../engine/openingAccuracy';
 import {
   detectOpeningLeaks,
   summarizeClockDiscipline,
@@ -166,6 +167,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
   ).filter(([, count]) => count > 0);
 
   const clockStats = useMemo(() => summarizeClockDiscipline(moments), [moments]);
+  const openingBaseline = useMemo(() => summarizeOpeningBaseline(games, 20), [games]);
   const openingLeaks = useMemo(
     () => detectOpeningLeaks(games, moments, { limit: 4 }),
     [games, moments]
@@ -663,6 +665,80 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             </div>
           )}
 
+          {openingBaseline.trackedGames > 0 ? (
+            <div className="kyoto-inset space-y-2 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#e8ece6]">Opening Baseline</span>
+                <span className="rounded-full bg-[#212c26] px-2 py-0.5 font-mono text-[10px] font-medium text-[#a8b5ac]">
+                  Last {openingBaseline.trackedGames}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div
+                  title={`Median move depth with <=1.2% win drop (GM <=0.5% depth: M${openingBaseline.medianGmFlawlessDepth ?? 0})`}
+                >
+                  <div className="text-[10px] text-[#85948b]">Flawless</div>
+                  <div className="font-mono text-base font-semibold text-[#e8ece6]">
+                    M{openingBaseline.medianFlawlessDepth ?? 0}
+                  </div>
+                </div>
+                <div title="Average Lichess accuracy over Moves 1–12">
+                  <div className="text-[10px] text-[#85948b]">M1–12 Acc</div>
+                  <div
+                    className={`font-mono text-base font-semibold ${
+                      (openingBaseline.avgOpeningAccuracyPct ?? 0) >= 95
+                        ? 'text-[#7fb069]'
+                        : (openingBaseline.avgOpeningAccuracyPct ?? 0) >= 88
+                          ? 'text-[#d4b483]'
+                          : 'text-[#d96b52]'
+                    }`}
+                  >
+                    {openingBaseline.avgOpeningAccuracyPct !== null
+                      ? `${openingBaseline.avgOpeningAccuracyPct}%`
+                      : '—'}
+                  </div>
+                </div>
+                <div
+                  title={`Games flawless through Move 8 (through Move 12: ${
+                    openingBaseline.flawlessTo12Pct !== null
+                      ? `${openingBaseline.flawlessTo12Pct}%`
+                      : '—'
+                  })`}
+                >
+                  <div className="text-[10px] text-[#85948b]">To M8</div>
+                  <div className="font-mono text-base font-semibold text-[#d4b483]">
+                    {openingBaseline.flawlessTo8Pct !== null
+                      ? `${openingBaseline.flawlessTo8Pct}%`
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+              {(openingBaseline.byColor.w.count > 0 || openingBaseline.byColor.b.count > 0) && (
+                <div className="font-mono text-[10px] text-[#85948b]">
+                  {openingBaseline.byColor.w.count > 0 && (
+                    <span>
+                      W M{openingBaseline.byColor.w.medianFlawless} ({openingBaseline.byColor.w.avgAcc}%)
+                    </span>
+                  )}
+                  {openingBaseline.byColor.w.count > 0 && openingBaseline.byColor.b.count > 0 && (
+                    <span> · </span>
+                  )}
+                  {openingBaseline.byColor.b.count > 0 && (
+                    <span>
+                      B M{openingBaseline.byColor.b.medianFlawless} ({openingBaseline.byColor.b.avgAcc}%)
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            games.some((g) => g.analyzed) && (
+              <div className="kyoto-inset px-3.5 py-2.5 text-[11px] text-[#a8b5ac]">
+                Opening baseline ready — re-scan games in Settings to measure Move 1–12 accuracy &amp; Flawless Depth.
+              </div>
+            )
+          )}
+
           {(clockStats.taggedTotal > 0 ||
             forensics.tiltRematchLosses > 0 ||
             forensics.cascadeBlunders > 0 ||
@@ -854,6 +930,20 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                     <span className="hidden font-mono text-[11px] text-[#85948b] sm:inline">
                       {g.result}
                     </span>
+                    {g.openingReport && (
+                      <span
+                        title={`Flawless to Move ${g.openingReport.flawlessMoves} · GM <=0.5% to Move ${g.openingReport.gmFlawlessMoves} · Moves 1–12 Acc ${g.openingReport.openingAccuracyPct}%`}
+                        className={`hidden rounded-full px-2 py-0.5 font-mono text-[10px] font-medium sm:inline ${
+                          g.openingReport.openingAccuracyPct >= 95
+                            ? 'bg-[#7fb069]/15 text-[#9ad082]'
+                            : g.openingReport.openingAccuracyPct >= 88
+                              ? 'bg-[#d4b483]/15 text-[#d4b483]'
+                              : 'bg-[#d96b52]/15 text-[#f08c75]'
+                        }`}
+                      >
+                        M{g.openingReport.flawlessMoves} · {Math.round(g.openingReport.openingAccuracyPct)}%
+                      </span>
+                    )}
                     {g.analyzed && (
                       <span
                         title={

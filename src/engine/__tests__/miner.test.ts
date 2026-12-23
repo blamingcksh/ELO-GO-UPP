@@ -180,6 +180,9 @@ describe('miner: 4-lens autopsy extraction', () => {
         analysisVersion: 2,
       })
     );
+    expect(mockGameUpdates[0].patch.plyWinProbs).toHaveLength(fens.length);
+    expect(mockGameUpdates[0].patch.openingReport).toBeDefined();
+    expect(mockGameUpdates[0].patch.openingReport?.openingMovesEvaluated).toBe(5);
   });
 
   it('extracts both MISSED_PUNISHMENT and decoupled STEELMAN_DUEL on opponent blunder', async () => {
