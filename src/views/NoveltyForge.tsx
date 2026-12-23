@@ -52,6 +52,65 @@ interface NoveltyForgeProps {
 }
 
 const EMPTY_SHAPES: DrawShape[] = [];
+const MAIA_ELO_OPTIONS = [1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900] as const;
+const STOCKFISH_ELO_OPTIONS: Array<number | 'max'> = [
+  800,
+  1000,
+  1200,
+  1350,
+  1500,
+  1650,
+  1800,
+  2000,
+  2200,
+  2400,
+  2600,
+  'max',
+];
+const LAB_MAIA_ELO_KEY = 'elo_go_upp_lab_maia_elo';
+const LAB_SF_ELO_KEY = 'elo_go_upp_lab_sf_elo';
+
+function readInitialMaiaElo(
+  userElo?: number | null,
+  eloSource?: GameRecord['source'] | null
+): number {
+  try {
+    const raw = window.localStorage.getItem(LAB_MAIA_ELO_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 1100 && parsed <= 1900) {
+        return Math.min(1900, Math.max(1100, Math.round(parsed / 100) * 100));
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const normalized = normalizeEloForMaia(userElo, eloSource);
+  return Math.min(1900, Math.max(1100, Math.round(normalized / 100) * 100));
+}
+
+function closestSfPreset(target: number): number {
+  const numeric = STOCKFISH_ELO_OPTIONS.filter((v): v is number => typeof v === 'number');
+  return numeric.reduce((best, cur) =>
+    Math.abs(cur - target) < Math.abs(best - target) ? cur : best
+  );
+}
+
+function readInitialSfElo(userElo?: number | null): number | 'max' {
+  try {
+    const raw = window.localStorage.getItem(LAB_SF_ELO_KEY);
+    if (raw === 'max') return 'max';
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 800 && parsed <= 2600) {
+        return closestSfPreset(parsed);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return closestSfPreset(userElo ?? 1500);
+}
 
 function generateFreestyleFen(): string {
   const rank = Array<string>(8).fill('');
@@ -135,7 +194,43 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
   const [sparringReply, setSparringReply] = useState(false);
   const [evalDepth, setEvalDepth] = useState<number>(0);
   const [maiaHumanMoves, setMaiaHumanMoves] = useState<Array<{ uci: string; prob: number }>>([]);
-  const [maiaHumanElo, setMaiaHumanElo] = useState<number>(1500);
+  const [maiaTargetElo, setMaiaTargetElo] = useState<number>(() =>
+    readInitialMaiaElo(userElo, eloSource)
+  );
+  const [sfTargetElo, setSfTargetElo] = useState<number | 'max'>(() =>
+    readInitialSfElo(userElo)
+  );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LAB_MAIA_ELO_KEY, String(maiaTargetElo));
+    } catch {
+      // ignore storage errors
+    }
+  }, [maiaTargetElo]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LAB_SF_ELO_KEY, String(sfTargetElo));
+    } catch {
+      // ignore storage errors
+    }
+  }, [sfTargetElo]);
+
+  useEffect(() => {
+    if (is960 || !maiaReady) {
+      setMaiaHumanMoves([]);
+      return;
+    }
+    let cancelled = false;
+    void maiaEngine.predict(fen, maiaTargetElo, maiaTargetElo).then((pred) => {
+      if (cancelled || !pred) return;
+      setMaiaHumanMoves(pred.moves.slice(0, 4));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [maiaTargetElo, fen, is960, maiaReady]);
   const [weaponName, setWeaponName] = useState('');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [activeLeak, setActiveLeak] = useState<OpeningLeakNode | null>(null);
@@ -229,17 +324,6 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     analyzeAbortRef.current = controller;
     setAnalyzing(true);
     setEvalDepth(0);
-    setMaiaHumanMoves([]);
-
-    // Run Maia-2 human reply predictions in parallel (non-blocking)
-    if (!freestyle && maiaEngine.isReady()) {
-      const normElo = normalizeEloForMaia(userElo, eloSource);
-      setMaiaHumanElo(normElo);
-      void maiaEngine.predict(currentFen, normElo, normElo).then((pred) => {
-        if (seq !== evalSeqRef.current || !pred) return;
-        setMaiaHumanMoves(pred.moves.slice(0, 4));
-      });
-    }
 
     try {
       const turn = new Chess(currentFen).turn() as Color;
@@ -335,21 +419,27 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
       try {
         let reply: string | null = null;
         if (!freestyleSnapshot && sparEngine === 'maia' && maiaEngine.isReady()) {
-          reply = await maiaEngine.pickHumanMove(
-            fenSnapshot,
-            normalizeEloForMaia(userElo, eloSource)
-          );
+          reply = await maiaEngine.pickHumanMove(fenSnapshot, maiaTargetElo);
           if (sparSeq !== sparSeqRef.current || sparCtrl.signal.aborted) return;
         }
         if (!reply) {
-          const res = await stockfish.analyze(fenSnapshot, {
-            depth: 12,
-            multiPv: 1,
-            movetime: 1200,
-            is960: freestyleSnapshot,
-            signal: sparCtrl.signal,
-          });
-          reply = res.bestMove;
+          if (sfTargetElo === 'max') {
+            const res = await stockfish.analyze(fenSnapshot, {
+              depth: 12,
+              multiPv: 1,
+              movetime: 1200,
+              is960: freestyleSnapshot,
+              signal: sparCtrl.signal,
+            });
+            reply = res.bestMove;
+          } else {
+            reply = await stockfish.getSparringMove(fenSnapshot, {
+              targetElo: sfTargetElo,
+              movetime: 400,
+              is960: freestyleSnapshot,
+              signal: sparCtrl.signal,
+            });
+          }
         }
         if (sparSeq !== sparSeqRef.current || sparCtrl.signal.aborted || !reply) return;
         const replyMv = applyUciMove(chess, reply);
@@ -373,7 +463,7 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
         }
       }
     })();
-  }, [sparMode, userColor, fen, startFen, movesUci.length, is960, sparEngine]);
+  }, [sparMode, userColor, fen, startFen, movesUci.length, is960, sparEngine, maiaTargetElo, sfTargetElo]);
 
   const handleMove = async (from: string, to: string, promotion?: string) => {
     if (sparringReply) {
@@ -421,18 +511,27 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
       try {
         let reply: string | null = null;
         if (!is960 && sparEngine === 'maia' && maiaEngine.isReady()) {
-          reply = await maiaEngine.pickHumanMove(nextFen, normalizeEloForMaia(userElo, eloSource));
+          reply = await maiaEngine.pickHumanMove(nextFen, maiaTargetElo);
           if (sparSeq !== sparSeqRef.current || sparCtrl.signal.aborted) return;
         }
         if (!reply) {
-          const res = await stockfish.analyze(nextFen, {
-            depth: 12,
-            multiPv: 1,
-            movetime: 1200,
-            is960,
-            signal: sparCtrl.signal,
-          });
-          reply = res.bestMove;
+          if (sfTargetElo === 'max') {
+            const res = await stockfish.analyze(nextFen, {
+              depth: 12,
+              multiPv: 1,
+              movetime: 1200,
+              is960,
+              signal: sparCtrl.signal,
+            });
+            reply = res.bestMove;
+          } else {
+            reply = await stockfish.getSparringMove(nextFen, {
+              targetElo: sfTargetElo,
+              movetime: 400,
+              is960,
+              signal: sparCtrl.signal,
+            });
+          }
         }
         if (sparSeq !== sparSeqRef.current || sparCtrl.signal.aborted) return;
         const replyMv = reply ? applyUciMove(chess, reply) : null;
@@ -793,6 +892,44 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
             </div>
           )}
 
+          {sparMode &&
+            (!is960 && maiaReady && sparEngine === 'maia' ? (
+              <select
+                value={maiaTargetElo}
+                onChange={(e) => {
+                  sfx.play('toggle');
+                  setMaiaTargetElo(Number(e.target.value));
+                }}
+                aria-label="Maia Elo"
+                title="Maia-2 Elo (Lichess scale: ~1500 ≈ ~1250 Chess.com)"
+                className="h-8 rounded-full bg-[#18201c] px-2.5 font-mono text-[11px] font-semibold text-[#d4b483] outline-none ring-1 ring-white/10 transition hover:bg-[#2a3730] focus:ring-[#d4b483]/50 cursor-pointer"
+              >
+                {MAIA_ELO_OPTIONS.map((elo) => (
+                  <option key={elo} value={elo} className="bg-[#18201c] text-[#e8ece6]">
+                    {elo}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <select
+                value={sfTargetElo}
+                onChange={(e) => {
+                  sfx.play('toggle');
+                  const val = e.target.value;
+                  setSfTargetElo(val === 'max' ? 'max' : Number(val));
+                }}
+                aria-label="Stockfish sparring Elo"
+                title="Stockfish opponent strength (Lab eval lines stay full strength)"
+                className="h-8 rounded-full bg-[#18201c] px-2.5 font-mono text-[11px] font-semibold text-[#d4b483] outline-none ring-1 ring-white/10 transition hover:bg-[#2a3730] focus:ring-[#d4b483]/50 cursor-pointer"
+              >
+                {STOCKFISH_ELO_OPTIONS.map((elo) => (
+                  <option key={elo} value={elo} className="bg-[#18201c] text-[#e8ece6]">
+                    {elo === 'max' ? 'Max' : elo}
+                  </option>
+                ))}
+              </select>
+            ))}
+
           <button
             type="button"
             onClick={() => {
@@ -1011,25 +1148,47 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
             </div>
           )}
 
-          {!is960 && maiaHumanMoves.length > 0 && (
+          {!is960 && (maiaReady || maiaHumanMoves.length > 0) && (
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-[#85948b]">
-                Human Replies (~{maiaHumanElo})
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#85948b]">
+                  <span>Human Replies</span>
+                  {maiaReady && (
+                    <select
+                      value={maiaTargetElo}
+                      onChange={(e) => {
+                        sfx.play('toggle');
+                        setMaiaTargetElo(Number(e.target.value));
+                      }}
+                      aria-label="Human replies Maia Elo"
+                      title="Maia-2 Elo (Lichess scale: ~1500 ≈ ~1250 Chess.com)"
+                      className="rounded-full bg-[#18201c] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#d4b483] outline-none ring-1 ring-white/10 transition hover:bg-[#2a3730] focus:ring-[#d4b483]/50 cursor-pointer"
+                    >
+                      {MAIA_ELO_OPTIONS.map((elo) => (
+                        <option key={elo} value={elo} className="bg-[#18201c] text-[#e8ece6]">
+                          {elo}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {maiaHumanMoves.map((hm) => (
-                  <button
-                    key={hm.uci}
-                    type="button"
-                    disabled={sparringReply || hm.uci.length < 4}
-                    onClick={() => handleMove(hm.uci.slice(0, 2), hm.uci.slice(2, 4), hm.uci[4])}
-                    className="flex items-center gap-1.5 rounded-full bg-[#18201c] px-3 py-1 font-mono text-[11px] text-[#e8ece6] transition hover:bg-[#2a3730] disabled:opacity-35 cursor-pointer"
-                  >
-                    <span>{formatUciMove(fen, hm.uci, notationStyle)}</span>
-                    <span className="text-[#7fb069]">{Math.round(hm.prob * 100)}%</span>
-                  </button>
-                ))}
-              </div>
+              {maiaHumanMoves.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {maiaHumanMoves.map((hm) => (
+                    <button
+                      key={hm.uci}
+                      type="button"
+                      disabled={sparringReply || hm.uci.length < 4}
+                      onClick={() => handleMove(hm.uci.slice(0, 2), hm.uci.slice(2, 4), hm.uci[4])}
+                      className="flex items-center gap-1.5 rounded-full bg-[#18201c] px-3 py-1 font-mono text-[11px] text-[#e8ece6] transition hover:bg-[#2a3730] disabled:opacity-35 cursor-pointer"
+                    >
+                      <span>{formatUciMove(fen, hm.uci, notationStyle)}</span>
+                      <span className="text-[#7fb069]">{Math.round(hm.prob * 100)}%</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
