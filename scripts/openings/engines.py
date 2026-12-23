@@ -273,13 +273,29 @@ class Lc0Oracle:
         self.cache = cache
         self.backend = backend
         self._proc = None
+        self._stderr_path = Path("/tmp/lc0_oracle_stderr.log")
+        self._stderr_fh = None
         self._lock = threading.Lock()
+
+    def _tail_stderr(self, max_chars: int = 1200) -> str:
+        try:
+            if self._stderr_path.exists():
+                return self._stderr_path.read_text(encoding="utf-8", errors="ignore")[-max_chars:].strip()
+        except Exception:
+            pass
+        return ""
 
     def _ensure_proc(self):
         import subprocess
 
         if self._proc is not None and self._proc.poll() is None:
             return self._proc
+        if self._stderr_fh is not None:
+            try:
+                self._stderr_fh.close()
+            except Exception:
+                pass
+        self._stderr_fh = self._stderr_path.open("w", encoding="utf-8")
         args = [
             self.binary_path,
             f"--weights={self.weights_path}",
@@ -293,7 +309,7 @@ class Lc0Oracle:
             args,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=self._stderr_fh,
             text=True,
             bufsize=1,
         )
@@ -302,13 +318,17 @@ class Lc0Oracle:
         self._proc.stdin.flush()
         while True:
             line = self._proc.stdout.readline()
-            if not line or line.strip() == "uciok":
+            if not line:
+                raise RuntimeError(f"Lc0 exited during uci init. stderr={self._tail_stderr()}")
+            if line.strip() == "uciok":
                 break
         self._proc.stdin.write("isready\n")
         self._proc.stdin.flush()
         while True:
             line = self._proc.stdout.readline()
-            if not line or line.strip() == "readyok":
+            if not line:
+                raise RuntimeError(f"Lc0 exited during isready. stderr={self._tail_stderr()}")
+            if line.strip() == "readyok":
                 break
         return self._proc
 
@@ -322,6 +342,12 @@ class Lc0Oracle:
             except Exception:
                 self._proc.kill()
             self._proc = None
+        if self._stderr_fh is not None:
+            try:
+                self._stderr_fh.close()
+            except Exception:
+                pass
+            self._stderr_fh = None
 
     def analyze(self, fen: str, nodes: int = 8000) -> Dict[str, Any]:
         """Runs Lc0 BT4 search returning WDL win%, policy priors, and top moves."""

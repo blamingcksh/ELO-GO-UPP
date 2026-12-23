@@ -427,6 +427,7 @@ export const OpeningsArena: React.FC<OpeningsArenaProps> = ({
           const mv = applyUciMove(sim, oppUci);
           setBoardFen(sim.fen());
           setLastMove(mv ? [mv.from as Key, mv.to as Key] : undefined);
+          setGauntletWinProbs([52, 52]);
           setGauntletNodeKey(rootNode.children[oppUci] ?? null);
         }
       }
@@ -579,17 +580,23 @@ export const OpeningsArena: React.FC<OpeningsArenaProps> = ({
       setLastMove([from as Key, to as Key]);
 
       let nextOppKey: string | null = null;
+      let updatedProbs = [...gauntletWinProbs];
+      const prevWhite = updatedProbs[updatedProbs.length - 1] ?? 52;
+      let afterUserWhite = prevWhite;
       if (gauntletNodeKey && rep.nodes[gauntletNodeKey]?.kind === 'player') {
         const pNode = rep.nodes[gauntletNodeKey] as RepertoirePlayerNode;
-        const winAfter = rep.color === 'w' ? pNode.best.winStm : 100 - pNode.best.winStm;
+        const baseWhite = rep.color === 'w' ? pNode.best.winStm : 100 - pNode.best.winStm;
         const slip = playedUci === pNode.best.uci ? 0 : pNode.alts.some((a) => a.uci === playedUci) ? 0.4 : 4.5;
-        setGauntletWinProbs((prev) => [...prev, winAfter - slip]);
+        afterUserWhite = rep.color === 'w' ? baseWhite - slip : baseWhite + slip;
+        afterUserWhite = Math.max(0.5, Math.min(99.5, afterUserWhite));
         nextOppKey = pNode.next;
       }
+      updatedProbs.push(afterUserWhite);
+      setGauntletWinProbs(updatedProbs);
 
-      if (gauntletOffBookPlies >= 3 || chess.isGameOver() || chess.history().length >= 24) {
+      if (gauntletOffBookPlies >= 3 || chess.isGameOver() || updatedProbs.length >= 25) {
         setGauntletActive(false);
-        const report = computeGameOpeningReport(gauntletWinProbs, rep.color, 12);
+        const report = computeGameOpeningReport(updatedProbs, rep.color, 12);
         setGauntletSummary(
           report
             ? `Gauntlet Accuracy: ${report.openingAccuracyPct}% · Flawless to M${report.flawlessMoves}`
@@ -611,9 +618,19 @@ export const OpeningsArena: React.FC<OpeningsArenaProps> = ({
           const oppUci = pickAdversarialOpponentMove(oppNode, band, rep.primaryBand, weakness);
           if (oppUci) {
             const mv2 = applyUciMove(chess, oppUci);
+            const childKey = oppNode.children[oppUci] ?? null;
+            const childNode = childKey ? rep.nodes[childKey] : undefined;
+            const afterOppWhite =
+              childNode?.kind === 'player'
+                ? rep.color === 'w'
+                  ? childNode.best.winStm
+                  : 100 - childNode.best.winStm
+                : afterUserWhite;
+            updatedProbs = [...updatedProbs, afterOppWhite];
+            setGauntletWinProbs(updatedProbs);
             setBoardFen(chess.fen());
             setLastMove(mv2 ? [mv2.from as Key, mv2.to as Key] : undefined);
-            setGauntletNodeKey(oppNode.children[oppUci] ?? null);
+            setGauntletNodeKey(childKey);
             return;
           }
         }
@@ -625,7 +642,9 @@ export const OpeningsArena: React.FC<OpeningsArenaProps> = ({
           setBoardFen(chess.fen());
           setLastMove(mv2 ? [mv2.from as Key, mv2.to as Key] : undefined);
           const w = sfRes.lines[0]?.winProbStm ?? 50;
-          setGauntletWinProbs((prev) => [...prev, chess.turn() === 'w' ? w : 100 - w]);
+          const nextWhite = chess.turn() === 'w' ? w : 100 - w;
+          updatedProbs = [...updatedProbs, nextWhite];
+          setGauntletWinProbs(updatedProbs);
         }
         setGauntletNodeKey(null);
       } finally {
