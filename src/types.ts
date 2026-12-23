@@ -340,3 +340,139 @@ export interface WoodpeckerSetRecord {
   createdAt: number;
   updatedAt: number;
 }
+
+export type OpeningBandId = 'b1' | 'b2' | 'b3' | 'b4';
+
+export type DeviationTagCode = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+
+export type DeviationTagName =
+  | 'OFFBEAT_SOUND'
+  | 'HANGS_MATERIAL'
+  | 'EARLY_QUEEN'
+  | 'PREMATURE_ATTACK'
+  | 'PAWN_GRAB'
+  | 'GAMBIT'
+  | 'PASSIVE';
+
+// Compact tuple encoded by scripts/openings/compiler.py: [replyUci, deltaWinTenths, tagCode, pvStr]
+export type CompactResponseCard = [string, number, DeviationTagCode, string];
+
+export interface RepertoireBandStats {
+  efd: number;
+  coverageCurve: Record<string, number>;
+}
+
+export interface RepertoireBestMove {
+  uci: string;
+  cp: number;
+  winStm: number;
+  deltaWin: number;
+  pv: string[];
+}
+
+export interface RepertoireAltMove {
+  uci: string;
+  deltaWin: number;
+  cp: number;
+}
+
+export interface RepertoirePlayerNode {
+  kind: 'player';
+  fen: string;
+  ply: number;
+  reach: Partial<Record<OpeningBandId, number>>;
+  best: RepertoireBestMove;
+  alts: RepertoireAltMove[];
+  explanation?: string;
+  next: string | null;
+}
+
+export interface RepertoireOpponentNode {
+  kind: 'opponent';
+  fen: string;
+  ply: number;
+  reach: Partial<Record<OpeningBandId, number>>;
+  probs: Partial<Record<OpeningBandId, Record<string, number>>>;
+  children: Record<string, string>;
+  cards: Record<string, CompactResponseCard>;
+}
+
+export type RepertoireNode = RepertoirePlayerNode | RepertoireOpponentNode;
+
+export interface OpeningBlueprint {
+  structureKey: string;
+  nodes: number;
+  sampleFen: string;
+  pieceHomes: string[];
+}
+
+export interface CompiledRepertoire {
+  schemaVersion: number;
+  id: string;
+  name: string;
+  color: Color;
+  description?: string;
+  primaryBand: OpeningBandId;
+  deltaMaxWinPct: number;
+  budget: number;
+  root: string;
+  playerNodes: number;
+  opponentNodes: number;
+  bands: Partial<Record<OpeningBandId, RepertoireBandStats>>;
+  blueprints?: OpeningBlueprint[];
+  warnings?: string[];
+  nodes: Record<string, RepertoireNode>;
+}
+
+export interface OpeningManifestEntry {
+  id: string;
+  name: string;
+  color: Color;
+  file: string;
+  sizeBytes: number;
+  playerNodes: number;
+  opponentNodes: number;
+  bands: Partial<Record<OpeningBandId, RepertoireBandStats>>;
+}
+
+export interface OpeningManifest {
+  schemaVersion: number;
+  primaryBand: OpeningBandId;
+  repertoires: OpeningManifestEntry[];
+}
+
+export interface RepertoireProgressRecord {
+  id: string; // `${repId}|${nodeKey}`
+  repId: string;
+  nodeKey: string;
+  card: Card;
+  recentResults: Array<{ ok: boolean; ms: number; at: number }>;
+  attempts: number;
+  correct: number;
+  locked: boolean;
+  due: number;
+  overrideMoveUci?: string;
+  tagStats?: Partial<Record<DeviationTagName, { attempts: number; correct: number }>>;
+}
+
+export interface CustomRepertoirePatch {
+  nodeKey: string;
+  fen: string;
+  ply: number;
+  opponentMoveUci: string;
+  replyUci: string;
+  pvUci: string[];
+  deltaWinPct: number;
+  source: 'device_patch' | 'pgn_import';
+  createdAt: number;
+  gameId?: string;
+}
+
+export interface CustomRepertoireRecord {
+  id: string;
+  repId: string;
+  color: Color;
+  name: string;
+  patches: CustomRepertoirePatch[];
+  updatedAt: number;
+}

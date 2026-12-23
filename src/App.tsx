@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  BookOpen,
   Brain,
   Crosshair,
   Home,
@@ -27,6 +28,7 @@ import type {
   GameRecord,
   MomentRecord,
   NoveltyRecord,
+  RepertoireProgressRecord,
   SkillProfileRecord,
   SparringPositionRecord,
   StructureDepthRecord,
@@ -37,6 +39,7 @@ import { CognitiveGym, type GymMode } from './views/CognitiveGym';
 import { CommandDeck, type NavTab } from './views/CommandDeck';
 import { IsomorphicQueue } from './views/IsomorphicQueue';
 import { NoveltyForge } from './views/NoveltyForge';
+import { OpeningsArena } from './views/OpeningsArena';
 
 export function App() {
   const [tab, setTab] = useState<NavTab>('deck');
@@ -51,6 +54,7 @@ export function App() {
   const [novelties, setNovelties] = useState<NoveltyRecord[]>([]);
   const [sparringPositions, setSparringPositions] = useState<SparringPositionRecord[]>([]);
   const [woodpeckerSets, setWoodpeckerSets] = useState<WoodpeckerSetRecord[]>([]);
+  const [openingDueCount, setOpeningDueCount] = useState(0);
   const [booted, setBooted] = useState(false);
   const [soundOn, setSoundOn] = useState(() => sfx.isEnabled());
   const notationStyle = useNotationStyle();
@@ -62,7 +66,7 @@ export function App() {
   const [gymInitialMode, setGymInitialMode] = useState<GymMode | undefined>(undefined);
 
   const refreshData = useCallback(async () => {
-    const [p, g, m, f, s, n, sp, wp] = await Promise.all([
+    const [p, g, m, f, s, n, sp, wp, repProg] = await Promise.all([
       ensureSkillProfile(),
       db.games.orderBy('playedAt').reverse().toArray(),
       db.moments.toArray(),
@@ -71,6 +75,7 @@ export function App() {
       db.novelties.orderBy('createdAt').reverse().toArray(),
       db.sparringPositions.orderBy('createdAt').reverse().toArray(),
       db.woodpeckerSets.orderBy('updatedAt').reverse().toArray(),
+      db.repertoireProgress.toArray().catch(() => [] as RepertoireProgressRecord[]),
     ]);
     const gameTime = new Map(g.map((rec) => [rec.id, rec.playedAt]));
     const sortedMoments = [...m].sort((a, b) => {
@@ -87,7 +92,9 @@ export function App() {
     setNovelties(n);
     setSparringPositions(sp);
     setWoodpeckerSets(wp);
-    setNowTick(Date.now());
+    const ts = Date.now();
+    setOpeningDueCount(repProg.filter((r) => r.attempts > 0 && r.due <= ts).length);
+    setNowTick(ts);
   }, []);
 
   useEffect(() => {
@@ -137,6 +144,7 @@ export function App() {
     { id: 'autopsy', label: 'Review', icon: Crosshair, badge: pendingMomentsCount || undefined },
     { id: 'fsrs', label: 'Repeat', icon: Layers, badge: dueFsrsCount || undefined },
     { id: 'gym', label: 'Gym', icon: Brain },
+    { id: 'openings', label: 'Openings', icon: BookOpen, badge: openingDueCount || undefined },
     { id: 'forge', label: 'Lab', icon: Sparkles },
   ];
 
@@ -317,6 +325,14 @@ export function App() {
                 userElo={forensics.estimatedUserElo}
                 eloSource={forensics.eloSource}
                 initialMode={gymInitialMode}
+                onRefreshData={refreshData}
+              />
+            )}
+            {tab === 'openings' && (
+              <OpeningsArena
+                games={games}
+                userElo={forensics.estimatedUserElo}
+                eloSource={forensics.eloSource}
                 onRefreshData={refreshData}
               />
             )}

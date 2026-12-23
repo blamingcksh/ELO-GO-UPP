@@ -1,11 +1,13 @@
 import Dexie, { type Table } from 'dexie';
 import type {
   CorpusItem,
+  CustomRepertoireRecord,
   FailureMode,
   FsrsCardRecord,
   GameRecord,
   MomentRecord,
   NoveltyRecord,
+  RepertoireProgressRecord,
   SkillProfileRecord,
   SparringPositionRecord,
   StructureDepthRecord,
@@ -22,6 +24,8 @@ export class CrucibleDatabase extends Dexie {
   novelties!: Table<NoveltyRecord, string>;
   sparringPositions!: Table<SparringPositionRecord, string>;
   woodpeckerSets!: Table<WoodpeckerSetRecord, string>;
+  repertoireProgress!: Table<RepertoireProgressRecord, string>;
+  customRepertoires!: Table<CustomRepertoireRecord, string>;
 
   constructor() {
     super('CrucibleDB');
@@ -44,6 +48,19 @@ export class CrucibleDatabase extends Dexie {
       novelties: 'id, createdAt',
       sparringPositions: 'id, kind, gameId, createdAt',
       woodpeckerSets: 'id, updatedAt',
+    });
+    this.version(3).stores({
+      games: 'id, source, playedAt, analyzed',
+      moments: 'id, gameId, lens, solved, due',
+      fsrsCards: 'id, originMomentId, due, stage',
+      corpus: 'id, rating, *motifs',
+      skillProfile: 'id',
+      structureDepth: 'structureHash',
+      novelties: 'id, createdAt',
+      sparringPositions: 'id, kind, gameId, createdAt',
+      woodpeckerSets: 'id, updatedAt',
+      repertoireProgress: 'id, repId, due, locked',
+      customRepertoires: 'id, color, updatedAt',
     });
   }
 }
@@ -206,6 +223,8 @@ export async function clearAllUserData(): Promise<void> {
       db.novelties,
       db.sparringPositions,
       db.woodpeckerSets,
+      db.repertoireProgress,
+      db.customRepertoires,
     ],
     async () => {
       await Promise.all([
@@ -217,6 +236,8 @@ export async function clearAllUserData(): Promise<void> {
         db.novelties.clear(),
         db.sparringPositions.clear(),
         db.woodpeckerSets.clear(),
+        db.repertoireProgress.clear(),
+        db.customRepertoires.clear(),
         db.corpus.filter((c) => c.source === 'user_mined').delete(),
       ]);
       await db.skillProfile.put({ ...DEFAULT_SKILL_PROFILE, lastUpdated: Date.now() });
@@ -226,7 +247,7 @@ export async function clearAllUserData(): Promise<void> {
 
 export interface CrucibleBackupV1 {
   app: 'ELO-GO-UPP';
-  schemaVersion: 1 | 2;
+  schemaVersion: 1 | 2 | 3;
   exportedAt: string;
   data: {
     games: GameRecord[];
@@ -238,6 +259,8 @@ export interface CrucibleBackupV1 {
     novelties: NoveltyRecord[];
     sparringPositions?: SparringPositionRecord[];
     woodpeckerSets?: WoodpeckerSetRecord[];
+    repertoireProgress?: RepertoireProgressRecord[];
+    customRepertoires?: CustomRepertoireRecord[];
   };
 }
 
@@ -259,6 +282,8 @@ export async function exportDatabaseBackup(): Promise<CrucibleBackupV1> {
     novelties,
     sparringPositions,
     woodpeckerSets,
+    repertoireProgress,
+    customRepertoires,
   ] = await Promise.all([
     db.games.toArray(),
     db.moments.toArray(),
@@ -269,11 +294,13 @@ export async function exportDatabaseBackup(): Promise<CrucibleBackupV1> {
     db.novelties.toArray(),
     db.sparringPositions.toArray(),
     db.woodpeckerSets.toArray(),
+    db.repertoireProgress.toArray(),
+    db.customRepertoires.toArray(),
   ]);
 
   return {
     app: 'ELO-GO-UPP',
-    schemaVersion: 2,
+    schemaVersion: 3,
     exportedAt: new Date().toISOString(),
     data: {
       games,
@@ -285,6 +312,8 @@ export async function exportDatabaseBackup(): Promise<CrucibleBackupV1> {
       novelties,
       sparringPositions,
       woodpeckerSets,
+      repertoireProgress,
+      customRepertoires,
     },
   };
 }
@@ -304,7 +333,7 @@ export function parseAndValidateBackup(rawJson: string): CrucibleBackupV1 {
   const obj = parsed as Partial<CrucibleBackupV1>;
   if (
     obj.app !== 'ELO-GO-UPP' ||
-    (obj.schemaVersion !== 1 && obj.schemaVersion !== 2) ||
+    (obj.schemaVersion !== 1 && obj.schemaVersion !== 2 && obj.schemaVersion !== 3) ||
     !obj.data
   ) {
     throw new Error('Not a valid ELO GO UPP backup file.');
@@ -358,6 +387,21 @@ export function parseAndValidateBackup(rawJson: string): CrucibleBackupV1 {
     };
   });
 
+  const hydratedRepProgress: RepertoireProgressRecord[] = Array.isArray(d.repertoireProgress)
+    ? d.repertoireProgress.map((rec) => {
+        const dueDate = rec.card?.due ? new Date(rec.card.due) : new Date(rec.due || Date.now());
+        const lastReview = rec.card?.last_review ? new Date(rec.card.last_review) : undefined;
+        return {
+          ...rec,
+          card: {
+            ...rec.card,
+            due: dueDate,
+            last_review: lastReview,
+          },
+        };
+      })
+    : [];
+
   return {
     app: 'ELO-GO-UPP',
     schemaVersion: obj.schemaVersion,
@@ -372,6 +416,8 @@ export function parseAndValidateBackup(rawJson: string): CrucibleBackupV1 {
       novelties: d.novelties,
       sparringPositions: Array.isArray(d.sparringPositions) ? d.sparringPositions : [],
       woodpeckerSets: Array.isArray(d.woodpeckerSets) ? d.woodpeckerSets : [],
+      repertoireProgress: hydratedRepProgress,
+      customRepertoires: Array.isArray(d.customRepertoires) ? d.customRepertoires : [],
     },
   };
 }
@@ -388,6 +434,8 @@ export async function importDatabaseBackup(rawJson: string): Promise<RestoreSumm
     novelties,
     sparringPositions = [],
     woodpeckerSets = [],
+    repertoireProgress = [],
+    customRepertoires = [],
   } = backup.data;
 
   await db.transaction(
@@ -402,6 +450,8 @@ export async function importDatabaseBackup(rawJson: string): Promise<RestoreSumm
       db.novelties,
       db.sparringPositions,
       db.woodpeckerSets,
+      db.repertoireProgress,
+      db.customRepertoires,
     ],
     async () => {
       await Promise.all([
@@ -413,6 +463,8 @@ export async function importDatabaseBackup(rawJson: string): Promise<RestoreSumm
         db.novelties.clear(),
         db.sparringPositions.clear(),
         db.woodpeckerSets.clear(),
+        db.repertoireProgress.clear(),
+        db.customRepertoires.clear(),
         db.corpus.filter((c) => c.source === 'user_mined').delete(),
       ]);
 
@@ -433,6 +485,8 @@ export async function importDatabaseBackup(rawJson: string): Promise<RestoreSumm
       if (novelties.length > 0) await db.novelties.bulkPut(novelties);
       if (sparringPositions.length > 0) await db.sparringPositions.bulkPut(sparringPositions);
       if (woodpeckerSets.length > 0) await db.woodpeckerSets.bulkPut(woodpeckerSets);
+      if (repertoireProgress.length > 0) await db.repertoireProgress.bulkPut(repertoireProgress);
+      if (customRepertoires.length > 0) await db.customRepertoires.bulkPut(customRepertoires);
     }
   );
 

@@ -39,7 +39,7 @@ import type {
   TimeControlFilter,
 } from '../types';
 
-export type NavTab = 'deck' | 'autopsy' | 'fsrs' | 'gym' | 'forge';
+export type NavTab = 'deck' | 'autopsy' | 'fsrs' | 'gym' | 'openings' | 'forge';
 
 interface CommandDeckProps {
   profile: SkillProfileRecord;
