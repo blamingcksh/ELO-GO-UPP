@@ -21,6 +21,7 @@ import { db, updateSkillDna } from '../db/database';
 import { queueOpeningLeakToFsrs } from '../engine/fsrsManager';
 import { normalizeEloForMaia } from '../engine/maiaAdapter';
 import { maiaEngine } from '../engine/maiaEngine';
+import { lookupMaiaOpeningBook } from '../engine/maiaOpeningBook';
 import {
   formatMoveSequence,
   formatOpeningLeakLine,
@@ -393,6 +394,51 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     onClearPendingLeak?.();
   }, [pendingLeak?.id]);
 
+  const computeSparringReply = async (
+    targetFen: string,
+    plyCount: number,
+    freestyle: boolean,
+    signal: AbortSignal
+  ): Promise<string | null> => {
+    let reply: string | null = null;
+    if (!freestyle && sparEngine === 'maia' && maiaEngine.isReady()) {
+      const hasBook = Boolean(lookupMaiaOpeningBook(targetFen, maiaTargetElo));
+      if (hasBook || plyCount >= 8) {
+        reply = await maiaEngine.pickHumanMove(targetFen, maiaTargetElo);
+        if (signal.aborted) return null;
+      } else {
+        // Off-book during Maia-2's untrained early-ply window: use calibrated Stockfish development
+        reply = await stockfish.getSparringMove(targetFen, {
+          targetElo: Math.max(1000, Math.min(1900, maiaTargetElo - 150)),
+          movetime: 300,
+          is960: false,
+          signal,
+        });
+        if (signal.aborted) return null;
+      }
+    }
+    if (!reply) {
+      if (sfTargetElo === 'max') {
+        const res = await stockfish.analyze(targetFen, {
+          depth: 12,
+          multiPv: 1,
+          movetime: 1200,
+          is960: freestyle,
+          signal,
+        });
+        reply = res.bestMove;
+      } else {
+        reply = await stockfish.getSparringMove(targetFen, {
+          targetElo: sfTargetElo,
+          movetime: 400,
+          is960: freestyle,
+          signal,
+        });
+      }
+    }
+    return reply;
+  };
+
   useEffect(() => {
     if (!sparMode || sparInFlightRef.current) return;
     let chess: Chess;
@@ -417,30 +463,12 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
     setSparringReply(true);
     (async () => {
       try {
-        let reply: string | null = null;
-        if (!freestyleSnapshot && sparEngine === 'maia' && maiaEngine.isReady()) {
-          reply = await maiaEngine.pickHumanMove(fenSnapshot, maiaTargetElo);
-          if (sparSeq !== sparSeqRef.current || sparCtrl.signal.aborted) return;
-        }
-        if (!reply) {
-          if (sfTargetElo === 'max') {
-            const res = await stockfish.analyze(fenSnapshot, {
-              depth: 12,
-              multiPv: 1,
-              movetime: 1200,
-              is960: freestyleSnapshot,
-              signal: sparCtrl.signal,
-            });
-            reply = res.bestMove;
-          } else {
-            reply = await stockfish.getSparringMove(fenSnapshot, {
-              targetElo: sfTargetElo,
-              movetime: 400,
-              is960: freestyleSnapshot,
-              signal: sparCtrl.signal,
-            });
-          }
-        }
+        const reply = await computeSparringReply(
+          fenSnapshot,
+          movesSnapshot.length,
+          freestyleSnapshot,
+          sparCtrl.signal
+        );
         if (sparSeq !== sparSeqRef.current || sparCtrl.signal.aborted || !reply) return;
         const replyMv = applyUciMove(chess, reply);
         if (replyMv) {
@@ -509,30 +537,12 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
       sparAbortRef.current = sparCtrl;
       setSparringReply(true);
       try {
-        let reply: string | null = null;
-        if (!is960 && sparEngine === 'maia' && maiaEngine.isReady()) {
-          reply = await maiaEngine.pickHumanMove(nextFen, maiaTargetElo);
-          if (sparSeq !== sparSeqRef.current || sparCtrl.signal.aborted) return;
-        }
-        if (!reply) {
-          if (sfTargetElo === 'max') {
-            const res = await stockfish.analyze(nextFen, {
-              depth: 12,
-              multiPv: 1,
-              movetime: 1200,
-              is960,
-              signal: sparCtrl.signal,
-            });
-            reply = res.bestMove;
-          } else {
-            reply = await stockfish.getSparringMove(nextFen, {
-              targetElo: sfTargetElo,
-              movetime: 400,
-              is960,
-              signal: sparCtrl.signal,
-            });
-          }
-        }
+        const reply = await computeSparringReply(
+          nextFen,
+          nextUcis.length,
+          is960,
+          sparCtrl.signal
+        );
         if (sparSeq !== sparSeqRef.current || sparCtrl.signal.aborted) return;
         const replyMv = reply ? applyUciMove(chess, reply) : null;
         if (reply && replyMv) {

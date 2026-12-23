@@ -1,4 +1,5 @@
 import { MAIA_CACHE_NAME, MAIA_DEFAULT_MODEL_URL } from './maiaAdapter';
+import { lookupMaiaOpeningBook, sampleOpeningBookMove } from './maiaOpeningBook';
 import { normalizeEngineFen } from './positionCache';
 
 const MAX_MAIA_CACHE_ENTRIES = 1500;
@@ -399,6 +400,15 @@ class MaiaEngine {
     eloOppo: number = eloSelf
   ): Promise<MaiaPrediction | null> {
     if (!this.isReady()) return null;
+    const bookMoves = lookupMaiaOpeningBook(fen, eloSelf);
+    if (bookMoves && bookMoves.length > 0) {
+      const blackToMove = fen.trim().split(/\s+/)[1] === 'b';
+      return {
+        moves: bookMoves,
+        winProb: 0.52,
+        sideToMoveWinProb: blackToMove ? 0.48 : 0.52,
+      };
+    }
     const cacheKey = `${normalizeEngineFen(fen)}|${Math.round(eloSelf)}|${Math.round(eloOppo)}`;
     const cached = maiaPredictionCache.get(cacheKey);
     if (cached) {
@@ -440,6 +450,13 @@ class MaiaEngine {
     opts?: { temperature?: number; topK?: number }
   ): Promise<string | null> {
     if (!this.isReady()) return null;
+    const bookMoves = lookupMaiaOpeningBook(fen, elo);
+    if (bookMoves && bookMoves.length > 0) {
+      return sampleOpeningBookMove(bookMoves, {
+        temperature: opts?.temperature ?? 0.85,
+        topK: opts?.topK ?? 6,
+      });
+    }
     try {
       const res = await this.callWorker<{ uci: string; prob: number }>({
         type: 'sample',
