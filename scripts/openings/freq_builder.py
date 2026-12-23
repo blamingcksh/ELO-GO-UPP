@@ -433,10 +433,42 @@ def ingest_twic_range(
     return table
 
 
+_FAST_PGN_COMMENT_RE = re.compile(r"\{[^}]*\}")
+_FAST_PGN_MOVENUM_RE = re.compile(r"\d+\.+")
+_FAST_PGN_RESULT_RE = re.compile(r"^(?:1-0|0-1|1/2-1/2|\*)$")
+
+
+def _push_san_fast(board: "chess.Board", move_text: str, max_plies: int) -> Iterator[Tuple[str, str]]:
+    """~5x faster than chess.pgn.read_game for flat Lichess PGN move strings (no variations)."""
+    cleaned = _FAST_PGN_COMMENT_RE.sub(" ", move_text)
+    cleaned = _FAST_PGN_MOVENUM_RE.sub(" ", cleaned)
+    ply = 0
+    for tok in cleaned.split():
+        if ply >= max_plies:
+            break
+        if _FAST_PGN_RESULT_RE.match(tok):
+            break
+        if tok.startswith("$") or tok.startswith("(") or tok.endswith(")"):
+            continue
+        clean_tok = tok.rstrip("!?")
+        if not clean_tok:
+            continue
+        try:
+            mv = board.parse_san(clean_tok)
+        except Exception:
+            break
+        yield normalize_fen(board.fen()), mv.uci()
+        board.push(mv)
+        ply += 1
+
+
 def stream_lichess_pgn_zst(
     month: str,
     max_games_per_band: Optional[Dict[str, int]] = None,
     max_plies: int = 24,
+    max_scanned_games: int = 12_000_000,
+    checkpoint_dir: Optional[Path] = None,
+    checkpoint_every: int = 2_000_000,
 ) -> Dict[str, PositionFreqTable]:
     """Single-pass streaming reader over `database.lichess.org` (zero full-file disk storage).
 
@@ -455,11 +487,11 @@ def stream_lichess_pgn_zst(
         "b1": 250_000,
         "b2": 250_000,
         "b3": 250_000,
-        "b4_blitz": 150_000,
+        "b4_blitz": 25_000,
     }
     tables = {k: PositionFreqTable(k) for k in ("b1", "b2", "b3", "b4_blitz")}
     url = f"https://database.lichess.org/standard/lichess_db_standard_rated_{month}.pgn.zst"
-    print(f"[Lichess] Streaming {url}")
+    print(f"[Lichess] Streaming {url} (max_scanned_games={max_scanned_games:,}, caps={caps})")
 
     resp = requests.get(url, stream=True, timeout=60, headers={"User-Agent": TWIC_HEADERS["User-Agent"]})
     resp.raise_for_status()
@@ -471,6 +503,9 @@ def stream_lichess_pgn_zst(
     seen = 0
     try:
         while True:
+            if seen >= max_scanned_games:
+                print(f"[Lichess] Reached max_scanned_games={max_scanned_games:,} — stopping cleanly!")
+                break
             if all(tables[k].games_ingested >= caps.get(k, 0) for k in tables):
                 print("[Lichess] All band game caps reached — stopping stream early!")
                 break
@@ -522,27 +557,34 @@ def stream_lichess_pgn_zst(
                 move_lines.append(mline)
 
             seen += 1
+            # Log progress BEFORE skipping so output never goes silent once b1/b2/b3 fill up.
+            if seen % 200_000 == 0:
+                counts = ", ".join(f"{k}={tables[k].games_ingested:,}" for k in tables)
+                print(f"[Lichess] scanned {seen:,} games | {counts}", flush=True)
+
+            if checkpoint_dir is not None and checkpoint_every > 0 and seen % checkpoint_every == 0:
+                checkpoint_dir = Path(checkpoint_dir)
+                checkpoint_dir.mkdir(parents=True, exist_ok=True)
+                for k, tbl in tables.items():
+                    tbl.save_json_gz(checkpoint_dir / f"ckpt_{k}.json.gz")
+                print(f"[Lichess] checkpoint saved at {seen:,} games -> {checkpoint_dir}", flush=True)
+
             if target_key is None:
                 continue
             wx2 = _result_to_white_score_x2(headers.get("Result", ""))
             if wx2 is None:
                 continue
-            pgn_text = "".join(move_lines)
-            game = chess.pgn.read_game(io.StringIO(pgn_text))
-            if game is None:
-                continue
-            board = game.board()
+            pgn_text = " ".join(move_lines)
+            board = chess.Board()
             tbl = tables[target_key]
-            for ply, mv in enumerate(game.mainline_moves()):
-                if ply >= max_plies:
-                    break
-                tbl.add_move(normalize_fen(board.fen()), mv.uci(), wx2)
-                board.push(mv)
-            tbl.games_ingested += 1
-
-            if seen % 200_000 == 0:
-                counts = ", ".join(f"{k}={tables[k].games_ingested:,}" for k in tables)
-                print(f"[Lichess] scanned {seen:,} games | {counts}")
+            pushed = 0
+            for norm, uci in _push_san_fast(board, pgn_text, max_plies):
+                tbl.add_move(norm, uci, wx2)
+                pushed += 1
+            if pushed > 0:
+                tbl.games_ingested += 1
+    except KeyboardInterrupt:
+        print(f"[Lichess] Interrupted at {seen:,} games — returning collected tables safely!", flush=True)
     finally:
         reader.close()
         resp.close()
