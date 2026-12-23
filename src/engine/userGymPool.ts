@@ -90,6 +90,8 @@ export function extractUserGameGymPositions(
 
     const sim = createChessFromPgnStart(game.pgn);
     const maxSamplePly = Math.min(history.length - 4, 64);
+    // Start sampling at Move 9+ on normal games so rooks have castled/connected instead of corner-rook openings
+    const startSamplePly = history.length >= 26 ? 16 : 10;
     const opponent = game.userColor === 'w' ? game.black : game.white;
 
     for (let ply = 0; ply <= maxSamplePly; ply++) {
@@ -98,9 +100,9 @@ export function extractUserGameGymPositions(
       if (!move) break;
 
       const shouldSample =
-        ply >= 10 &&
+        ply >= startSamplePly &&
         sim.turn() === game.userColor &&
-        (ply - 10) % 4 <= 1 &&
+        (ply - startSamplePly) % 4 <= 1 &&
         !sim.inCheck() &&
         !sim.isGameOver();
 

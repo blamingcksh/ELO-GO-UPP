@@ -8,6 +8,7 @@ import { InteractiveLinePlayer } from '../../components/InteractiveLinePlayer';
 import { updateCalibration, updateSkillDna } from '../../db/database';
 import { formatMove, formatUciMove, useNotationStyle } from '../../engine/notation';
 import { computeBoardPhysics, moveToUci, withFlippedTurn } from '../../engine/physics';
+import { selectSpotLooseCandidate } from '../../engine/radarFilter';
 import { playChessMoveSound, sfx } from '../../engine/soundHaptics';
 import { scoreCpForColor, stockfish, winProbForColor } from '../../engine/stockfish';
 import { resolveGymCandidatePool, type GymPoolSource } from '../../engine/userGymPool';
@@ -113,68 +114,35 @@ async function buildRadarChallenge(
     }
   }
 
-  // Find clean non-pawn strictly undefended piece positions across shuffled active pool
+  // Find rich, active non-pawn undefended piece positions (filtering out corner-rook openings & sparse endgames)
   const activePool = resolveGymCandidatePool({
     libraryPool,
     userPool,
     source: poolSource,
     roundIdx,
   });
-  const shuffled = shuffleArray(activePool);
-  const nonPawnTargets = (fen: string): string[] => {
-    const c = new Chess(fen);
-    const t = c.turn() as Color;
-    const phys = computeBoardPhysics(fen, t);
-    return Array.from(new Set([...phys.enemyUndefendedSquares, ...phys.undefendedSquares])).filter(
-      (sq) => {
-        const piece = c.get(sq as Square);
-        return piece && piece.type !== 'p';
-      }
-    );
-  };
+  const selected = selectSpotLooseCandidate({
+    activePool,
+    libraryPool,
+    seenIds,
+  });
 
-  let chosen: CorpusItem | null = null;
-  let finalTargets: string[] = [];
-
-  for (const c of shuffled) {
-    if (seenIds.has(c.id)) continue;
-    const targets = nonPawnTargets(c.fen);
-    if (targets.length >= 1 && targets.length <= 4) {
-      chosen = c;
-      finalTargets = targets;
-      break;
-    }
-  }
-
-  if (!chosen) {
-    for (const item of activePool) seenIds.delete(item.id);
-    for (const c of shuffled) {
-      const targets = nonPawnTargets(c.fen);
-      if (targets.length >= 1 && targets.length <= 4) {
-        chosen = c;
-        finalTargets = targets;
-        break;
-      }
-    }
-  }
-
-  if (!chosen && activePool !== libraryPool) {
-    for (const c of shuffleArray(libraryPool)) {
-      const targets = nonPawnTargets(c.fen);
-      if (targets.length >= 1 && targets.length <= 4) {
-        chosen = c;
-        finalTargets = targets;
-        break;
-      }
-    }
-  }
-
-  const pick = chosen ?? shuffled[0] ?? libraryPool[0];
+  const pick = selected?.item ?? activePool[0] ?? libraryPool[0];
   seenIds.add(pick.id);
   const turn = new Chess(pick.fen).turn() as Color;
-  if (finalTargets.length === 0) {
-    finalTargets = nonPawnTargets(pick.fen);
-  }
+  const finalTargets =
+    selected?.targets ??
+    (() => {
+      const c = new Chess(pick.fen);
+      const t = c.turn() as Color;
+      const phys = computeBoardPhysics(pick.fen, t);
+      return Array.from(new Set([...phys.enemyUndefendedSquares, ...phys.undefendedSquares])).filter(
+        (sq) => {
+          const piece = c.get(sq as Square);
+          return Boolean(piece && piece.type !== 'p' && piece.type !== 'k');
+        }
+      );
+    })();
 
   return {
     kind: 'HANGING_SCAN',
