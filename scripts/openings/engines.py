@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import queue
 import re
@@ -235,7 +236,14 @@ class StockfishOracle:
         self.start()
         eng = self._pool.get()
         try:
-            info = eng.analyse(null_board, chess.engine.Limit(depth=depth))
+            # Suppress harmless python-chess warning about null move history.
+            ce_logger = logging.getLogger("chess.engine")
+            prev_lvl = ce_logger.level
+            ce_logger.setLevel(logging.ERROR)
+            try:
+                info = eng.analyse(null_board, chess.engine.Limit(depth=depth))
+            finally:
+                ce_logger.setLevel(prev_lvl)
             pv = [m.uci() for m in info.get("pv", [])]
             cp, _, win_opp = _score_to_cp_mate_win(info["score"], null_board.turn)
             out = {

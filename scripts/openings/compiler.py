@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import heapq
 import math
 import time
@@ -334,17 +335,29 @@ class OpeningCompiler:
         return {u: u_prob for u in sorted(legal)}
 
     def _merge_oracle_candidates(self, fen: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        t0 = time.perf_counter()
-        sf_lines = self.sf.analyze_multipv(
-            fen,
-            depth=self.profile.sf_depth,
-            multipv=self.profile.sf_multipv,
-        )
-        self.timings["sf_main"] += time.perf_counter() - t0
+        # Overlap CPU Stockfish MultiPV and A100 GPU Lc0 BT4 search concurrently.
+        def _run_sf():
+            t0 = time.perf_counter()
+            res = self.sf.analyze_multipv(
+                fen,
+                depth=self.profile.sf_depth,
+                multipv=self.profile.sf_multipv,
+            )
+            return res, time.perf_counter() - t0
 
-        t1 = time.perf_counter()
-        lc0_res = self.lc0.analyze(fen, nodes=self.profile.lc0_nodes)
-        self.timings["lc0_main"] += time.perf_counter() - t1
+        def _run_lc0():
+            t1 = time.perf_counter()
+            res = self.lc0.analyze(fen, nodes=self.profile.lc0_nodes)
+            return res, time.perf_counter() - t1
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            sf_fut = pool.submit(_run_sf)
+            lc0_fut = pool.submit(_run_lc0)
+            sf_lines, sf_dt = sf_fut.result()
+            lc0_res, lc0_dt = lc0_fut.result()
+
+        self.timings["sf_main"] += sf_dt
+        self.timings["lc0_main"] += lc0_dt
 
         by_uci: Dict[str, Dict[str, Any]] = {}
         for l in sf_lines:
@@ -410,6 +423,8 @@ class OpeningCompiler:
         self.timings["lc0_screen_1node"] += time.perf_counter() - t0
 
         cards: Dict[str, List[Any]] = {}
+        deep_queue: List[Tuple[str, "chess.Board", str, bool, float, str, List[str]]] = []
+
         for uci in skipped_moves:
             self.counts["cards_screened"] += 1
             b2 = board.copy()
@@ -433,37 +448,61 @@ class OpeningCompiler:
                 float(probs_by_band.get("b2", {}).get(uci, 0.0)),
             )
             is_priority_club = club_prob >= 0.05
-            is_non_trivial = is_priority_club or approx_drop < 18.0 or board.is_capture(chess.Move.from_uci(uci))
+            is_non_trivial = is_priority_club or approx_drop < 12.0
 
             reply_uci = c_screen.get("bestmove") or ""
             pv_list = c_screen.get("pv", []) or ([reply_uci] if reply_uci else [])
-            delta_win = approx_drop
 
             if is_non_trivial:
-                self.counts["cards_deep"] += 1
-                t2 = time.perf_counter()
-                sf_chk = self.sf.verify_move(child_fen, depth=self.profile.response_deep_sf_depth)
-                lc0_chk = self.lc0.analyze(child_fen, nodes=self.profile.response_deep_lc0_nodes)
-                self.timings["card_deep"] += time.perf_counter() - t2
+                deep_queue.append((uci, b2, child_fen, is_priority_club, approx_drop, reply_uci, pv_list))
+            else:
+                if not reply_uci or chess.Move.from_uci(reply_uci) not in b2.legal_moves:
+                    first_legal = next(iter(b2.legal_moves)).uci()
+                    reply_uci = first_legal
+                    pv_list = [first_legal]
+                tag_code = _classify_deviation_tag(board, uci, approx_drop)
+                cards[uci] = [
+                    reply_uci,
+                    round(approx_drop * 10),
+                    tag_code,
+                    " ".join(pv_list[:5]),
+                ]
+
+        # Stage 2: run deep SF + Lc0 checks in parallel across the Stockfish worker pool.
+        if deep_queue:
+            deep_workers = max(1, int(getattr(self.sf, "num_workers", 1)))
+
+            def _verify_one(item):
+                uci, b2, child_fen, is_priority_club, approx_drop, reply_uci, pv_list = item
+                sf_depth = self.profile.response_deep_sf_depth if is_priority_club else max(12, self.profile.response_deep_sf_depth - 2)
+                lc0_nodes = self.profile.response_deep_lc0_nodes if is_priority_club else max(1000, self.profile.response_deep_lc0_nodes // 2)
+                sf_chk = self.sf.verify_move(child_fen, depth=sf_depth)
+                lc0_chk = self.lc0.analyze(child_fen, nodes=lc0_nodes)
+                delta_win = approx_drop
                 if sf_chk.get("uci"):
                     reply_uci = sf_chk["uci"]
                     pv_list = sf_chk.get("pv", [reply_uci])[:5]
                     deep_you_win = 0.5 * (float(sf_chk["win_stm"]) + float(lc0_chk.get("win_stm", sf_chk["win_stm"])))
                     delta_win = max(0.0, parent_opp_win - (100.0 - deep_you_win))
+                if not reply_uci or chess.Move.from_uci(reply_uci) not in b2.legal_moves:
+                    first_legal = next(iter(b2.legal_moves)).uci()
+                    reply_uci = first_legal
+                    pv_list = [first_legal]
+                tag_code = _classify_deviation_tag(board, uci, delta_win)
+                return uci, [reply_uci, round(delta_win * 10), tag_code, " ".join(pv_list[:5])]
 
-            # Guarantee reply_uci is legal
-            if not reply_uci or chess.Move.from_uci(reply_uci) not in b2.legal_moves:
-                first_legal = next(iter(b2.legal_moves)).uci()
-                reply_uci = first_legal
-                pv_list = [first_legal]
+            t2 = time.perf_counter()
+            if deep_workers > 1 and len(deep_queue) > 1:
+                with ThreadPoolExecutor(max_workers=deep_workers) as pool:
+                    for uci, card in pool.map(_verify_one, deep_queue):
+                        cards[uci] = card
+            else:
+                for item in deep_queue:
+                    uci, card = _verify_one(item)
+                    cards[uci] = card
+            self.timings["card_deep"] += time.perf_counter() - t2
+            self.counts["cards_deep"] += len(deep_queue)
 
-            tag_code = _classify_deviation_tag(board, uci, delta_win)
-            cards[uci] = [
-                reply_uci,
-                round(delta_win * 10),
-                tag_code,
-                " ".join(pv_list[:5]),
-            ]
         return cards
 
     def _derive_blueprints(self, nodes: Dict[str, Any], user_color: str) -> List[Dict[str, Any]]:
