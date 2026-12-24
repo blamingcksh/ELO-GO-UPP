@@ -220,21 +220,25 @@ class StockfishOracle:
         self.hash_mb = max(32, hash_mb)
         self._pool: "queue.Queue[chess.engine.SimpleEngine]" = queue.Queue()
         self._all: List[Any] = []
+        self._start_lock = threading.Lock()
         self._started = False
 
     def start(self) -> None:
         if self._started:
             return
-        for _ in range(self.num_workers):
-            eng = chess.engine.SimpleEngine.popen_uci(self.binary_path)
-            eng.configure({
-                "Threads": self.threads_per_worker,
-                "Hash": self.hash_mb,
-                "UCI_ShowWDL": True,
-            })
-            self._all.append(eng)
-            self._pool.put(eng)
-        self._started = True
+        with self._start_lock:
+            if self._started:
+                return
+            for _ in range(self.num_workers):
+                eng = chess.engine.SimpleEngine.popen_uci(self.binary_path)
+                eng.configure({
+                    "Threads": self.threads_per_worker,
+                    "Hash": self.hash_mb,
+                    "UCI_ShowWDL": True,
+                })
+                self._all.append(eng)
+                self._pool.put(eng)
+            self._started = True
 
     def close(self) -> None:
         for eng in self._all:
