@@ -1,0 +1,159 @@
+{
+  "schemaVersion": 1,
+  "primaryBand": "b4",
+  "repertoires": [
+    {
+      "id": "white-e4-compact",
+      "name": "White 1.e4 Compact GM",
+      "color": "w",
+      "file": "rep-white-e4-compact.json",
+      "sizeBytes": 1991136,
+      "playerNodes": 500,
+      "opponentNodes": 499,
+      "bands": {
+        "b1": {
+          "efd": 3.75,
+          "coverageCurve": {
+            "m4": 45.7,
+            "m6": 22.1,
+            "m8": 7.5,
+            "m10": 0.4,
+            "m12": 0.0
+          }
+        },
+        "b2": {
+          "efd": 3.91,
+          "coverageCurve": {
+            "m4": 48.8,
+            "m6": 24.7,
+            "m8": 8.1,
+            "m10": 0.4,
+            "m12": 0.0
+          }
+        },
+        "b3": {
+          "efd": 4.17,
+          "coverageCurve": {
+            "m4": 56.4,
+            "m6": 30.0,
+            "m8": 8.4,
+            "m10": 0.4,
+            "m12": 0.0
+          }
+        },
+        "b4": {
+          "efd": 5.23,
+          "coverageCurve": {
+            "m4": 77.9,
+            "m6": 47.1,
+            "m8": 16.0,
+            "m10": 0.9,
+            "m12": 0.0
+          }
+        }
+      }
+    },
+    {
+      "id": "black-e5-two-knights-berlin",
+      "name": "Black 1...e5 (Two Knights & Spanish)",
+      "color": "b",
+      "file": "rep-black-e5-two-knights-berlin.json",
+      "sizeBytes": 1747242,
+      "playerNodes": 500,
+      "opponentNodes": 440,
+      "bands": {
+        "b1": {
+          "efd": 2.27,
+          "coverageCurve": {
+            "m4": 29.5,
+            "m6": 11.1,
+            "m8": 1.8,
+            "m10": 0.4,
+            "m12": 0.1
+          }
+        },
+        "b2": {
+          "efd": 2.3,
+          "coverageCurve": {
+            "m4": 31.2,
+            "m6": 13.3,
+            "m8": 2.8,
+            "m10": 0.8,
+            "m12": 0.2
+          }
+        },
+        "b3": {
+          "efd": 2.55,
+          "coverageCurve": {
+            "m4": 33.1,
+            "m6": 18.3,
+            "m8": 8.0,
+            "m10": 3.8,
+            "m12": 2.1
+          }
+        },
+        "b4": {
+          "efd": 3.84,
+          "coverageCurve": {
+            "m4": 42.2,
+            "m6": 37.1,
+            "m8": 30.0,
+            "m10": 20.0,
+            "m12": 9.7
+          }
+        }
+      }
+    },
+    {
+      "id": "black-d4-nimzo-qgd-ragozin",
+      "name": "Black Nimzo-Indian + QGD/Ragozin",
+      "color": "b",
+      "file": "rep-black-d4-nimzo-qgd-ragozin.json",
+      "sizeBytes": 2063032,
+      "playerNodes": 500,
+      "opponentNodes": 493,
+      "bands": {
+        "b1": {
+          "efd": 0.74,
+          "coverageCurve": {
+            "m4": 10.1,
+            "m6": 2.9,
+            "m8": 0.1,
+            "m10": 0.0,
+            "m12": 0.0
+          }
+        },
+        "b2": {
+          "efd": 0.91,
+          "coverageCurve": {
+            "m4": 12.5,
+            "m6": 3.8,
+            "m8": 0.2,
+            "m10": 0.0,
+            "m12": 0.0
+          }
+        },
+        "b3": {
+          "efd": 1.19,
+          "coverageCurve": {
+            "m4": 16.8,
+            "m6": 5.1,
+            "m8": 0.2,
+            "m10": 0.0,
+            "m12": 0.0
+          }
+        },
+        "b4": {
+          "efd": 1.95,
+          "coverageCurve": {
+            "m4": 29.7,
+            "m6": 8.5,
+            "m8": 0.4,
+            "m10": 0.0,
+            "m12": 0.0
+          }
+        }
+      }
+    }
+  ]
+}
