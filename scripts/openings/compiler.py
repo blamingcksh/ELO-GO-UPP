@@ -740,15 +740,19 @@ class OpeningCompiler:
                 prefetch_pool.shutdown(wait=True)
 
         # Clean dangling next/children pointing to unexpanded frontier nodes at budget cutoff
+        # and enforce strict ply monotonicity (ply(child) > ply(parent)) so back-transpositions
+        # (e.g. bishop/knight retreats) can never form a cycle in the DAG.
         for node in nodes.values():
+            src_ply = int(node.get("ply", 0))
             if node.get("kind") == "player":
-                if node.get("next") not in nodes:
+                nxt = node.get("next")
+                if nxt not in nodes or int(nodes[nxt].get("ply", 0)) <= src_ply:
                     node["next"] = None
             else:
                 kept_children: Dict[str, str] = {}
                 moved_to_cards: List[str] = []
                 for u, ck in list((node.get("children") or {}).items()):
-                    if ck in nodes:
+                    if ck in nodes and int(nodes[ck].get("ply", 0)) > src_ply:
                         kept_children[u] = ck
                     else:
                         moved_to_cards.append(u)

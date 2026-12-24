@@ -198,6 +198,11 @@ class TestOpeningCompilerCore(unittest.TestCase):
         errs_s = validate_repertoire(_make_valid_rep(), strict_delta=0.5, max_raw_bytes=50)
         self.assertTrue(any("too large" in e.lower() for e in errs_s))
 
+    def test_compiler_enforces_strict_ply_acyclic_cleanup(self) -> None:
+        src = (OPENINGS_DIR / "compiler.py").read_text(encoding="utf-8")
+        self.assertIn('int(nodes[nxt].get("ply", 0)) <= src_ply', src)
+        self.assertIn('int(nodes[ck].get("ply", 0)) > src_ply', src)
+
     def test_notebooks_are_valid_nbformat_v4_and_parseable_python(self) -> None:
         for nb_name in ("build_freq_tables_colab.ipynb", "compile_openings_colab.ipynb"):
             nb_path = OPENINGS_DIR / nb_name
