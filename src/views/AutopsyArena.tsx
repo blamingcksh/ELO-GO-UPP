@@ -1137,8 +1137,8 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
       </div>
 
       {/* Board-First Arena */}
-      <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
-        <div className="flex flex-col items-center">
+      <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[540px_minmax(0,1fr)]">
+        <div className="flex w-full flex-col items-center">
           <ChessBoard
             fen={fen}
             orientation={current.sideToPlay}
@@ -1169,7 +1169,7 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
         {/* Calm Kyoto Review Card */}
         <div
           {...cardSwipe.bind}
-          className="kyoto-surface swipe-surface flex flex-col justify-between gap-5 p-5 transition-transform duration-75 sm:p-6"
+          className="kyoto-surface swipe-surface flex min-w-0 flex-col justify-between gap-5 p-5 transition-transform duration-75 sm:p-6"
           style={{
             transform: cardSwipe.dragX < 0 ? `translateX(${cardSwipe.dragX * 0.25}px)` : undefined,
           }}

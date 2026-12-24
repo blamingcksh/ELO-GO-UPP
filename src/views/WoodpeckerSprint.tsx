@@ -330,8 +330,8 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
-        <div className="flex flex-col items-center">
+      <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[540px_minmax(0,1fr)]">
+        <div className="flex w-full flex-col items-center">
           <ChessBoard
             fen={fen}
             orientation={orientation}
@@ -345,7 +345,7 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
           />
         </div>
 
-        <div className="kyoto-surface space-y-4 p-5">
+        <div className="kyoto-surface min-w-0 space-y-4 p-5">
           <div className="flex items-baseline justify-between gap-2">
             <div>
               <div className="text-xl font-semibold text-[#e8ece6]">

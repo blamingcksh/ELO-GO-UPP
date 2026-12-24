@@ -16,6 +16,10 @@
 }
 
 @layer base {
+  html {
+    scrollbar-gutter: stable;
+  }
+
   :root {
     color-scheme: dark;
     font-family: 'Outfit', system-ui, -apple-system, sans-serif;

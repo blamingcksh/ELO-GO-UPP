@@ -72,17 +72,18 @@ export const BrowseView: React.FC<BrowseViewProps> = ({ rep, band }) => {
   }, [node, band, rep.primaryBand, rep.nodes]);
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,520px)_1fr]">
-      <div className="kyoto-surface p-3">
+    <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[540px_minmax(0,1fr)]">
+      <div className="flex w-full flex-col items-center">
         <ChessBoard
           fen={fen}
           orientation={rep.color}
           mode="viewOnly"
           lastMove={lastMove}
+          sizeClass="w-full max-w-[540px]"
         />
       </div>
 
-      <section className="kyoto-surface flex flex-col gap-3.5 p-4 sm:p-5">
+      <section className="kyoto-surface flex min-w-0 flex-col gap-3.5 p-4 sm:p-5">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-[#e8ece6]">Browse moves</h2>
           <div className="flex items-center gap-1.5">

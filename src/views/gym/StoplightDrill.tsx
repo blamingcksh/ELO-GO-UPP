@@ -423,8 +423,8 @@ export const StoplightDrill: React.FC<StoplightDrillProps> = ({
   const lowTime = clockMs < 10_000;
 
   return (
-    <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
-      <div className="flex flex-col items-center">
+    <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[540px_minmax(0,1fr)]">
+      <div className="flex w-full flex-col items-center">
         <ChessBoard
           fen={fen}
           orientation={current.orientation}
@@ -438,7 +438,7 @@ export const StoplightDrill: React.FC<StoplightDrillProps> = ({
         />
       </div>
 
-      <div className="kyoto-surface space-y-4 p-5">
+      <div className="kyoto-surface min-w-0 space-y-4 p-5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Timer className="h-4 w-4 text-[#7fb069]" />

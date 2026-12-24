@@ -510,8 +510,8 @@ export const VizDrill: React.FC<VizDrillProps> = ({
           : EMPTY_SHAPES;
 
     return (
-      <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
-        <div className="flex flex-col items-center">
+      <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[540px_minmax(0,1fr)]">
+        <div className="flex w-full flex-col items-center">
           <ChessBoard
             fen={vizRevealed ? (vizReplayFen ?? blindChallenge.hiddenFen) : blindChallenge.startFen}
             orientation={blindChallenge.orientation}
@@ -526,7 +526,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({
 
         <div
           {...vizSwipe.bind}
-          className="kyoto-surface swipe-surface flex flex-col justify-between gap-5 p-5 transition-transform duration-75"
+          className="kyoto-surface swipe-surface flex min-w-0 flex-col justify-between gap-5 p-5 transition-transform duration-75"
           style={{
             transform: vizSwipe.dragX < 0 ? `translateX(${vizSwipe.dragX * 0.25}px)` : undefined,
           }}
@@ -626,8 +626,8 @@ export const VizDrill: React.FC<VizDrillProps> = ({
     : EMPTY_SHAPES;
 
   return (
-    <div className="grid grid-cols-1 items-center gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
-      <div className="flex flex-col items-center">
+    <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[540px_minmax(0,1fr)]">
+      <div className="flex w-full flex-col items-center">
         <ChessBoard
           fen={vizRevealed ? (vizReplayFen ?? viz.finalFen) : viz.startFen}
           orientation={viz.orientation}
@@ -643,7 +643,7 @@ export const VizDrill: React.FC<VizDrillProps> = ({
 
       <div
         {...vizSwipe.bind}
-        className="kyoto-surface swipe-surface flex flex-col justify-between gap-5 p-5 transition-transform duration-75"
+        className="kyoto-surface swipe-surface flex min-w-0 flex-col justify-between gap-5 p-5 transition-transform duration-75"
         style={{
           transform: vizSwipe.dragX < 0 ? `translateX(${vizSwipe.dragX * 0.25}px)` : undefined,
         }}

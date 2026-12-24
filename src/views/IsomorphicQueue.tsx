@@ -663,8 +663,8 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
     <div className="space-y-4">
       {modeBar}
 
-      <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
-        <div className="flex flex-col items-center">
+      <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[540px_minmax(0,1fr)]">
+        <div className="flex w-full flex-col items-center">
           <ChessBoard
             fen={fen}
             orientation={orientation}
@@ -680,7 +680,7 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
 
         <div
           {...cardSwipe.bind}
-          className="kyoto-surface swipe-surface flex flex-col justify-between gap-5 p-5 transition-transform duration-75"
+          className="kyoto-surface swipe-surface flex min-w-0 flex-col justify-between gap-5 p-5 transition-transform duration-75"
           style={{
             transform: cardSwipe.dragX < 0 ? `translateX(${cardSwipe.dragX * 0.25}px)` : undefined,
           }}

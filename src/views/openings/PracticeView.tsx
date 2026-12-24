@@ -841,8 +841,8 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   void oppNodeObj;
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,520px)_1fr]">
-      <div className="kyoto-surface p-3">
+    <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[540px_minmax(0,1fr)]">
+      <div className="flex w-full flex-col items-center">
         <ChessBoard
           fen={boardFen}
           orientation={rep.color}
@@ -852,10 +852,11 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
           shapes={boardShapes}
           boardSyncKey={snapVersion}
           onMove={handleBoardMove}
+          sizeClass="w-full max-w-[540px]"
         />
       </div>
 
-      <section className="kyoto-surface flex flex-col gap-3.5 p-4 sm:p-5">
+      <section className="kyoto-surface flex min-w-0 flex-col gap-3.5 p-4 sm:p-5">
         {/* Status / Pause Card */}
         {phase === 'line-pause' ? (
           <div className="kyoto-inset space-y-3 p-4">

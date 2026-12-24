@@ -539,8 +539,8 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
         : 'bg-[#d96b52]/18 text-[#f08c75]';
 
   return (
-    <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(320px,540px)_1fr]">
-      <div className="flex flex-col items-center">
+    <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[540px_minmax(0,1fr)]">
+      <div className="flex w-full flex-col items-center">
         <ChessBoard
           fen={baitFen}
           orientation={boardOrientation}
@@ -561,7 +561,7 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
 
       <div
         {...baitSwipe.bind}
-        className="kyoto-surface swipe-surface flex flex-col justify-between gap-5 p-5 transition-transform duration-75"
+        className="kyoto-surface swipe-surface flex min-w-0 flex-col justify-between gap-5 p-5 transition-transform duration-75"
         style={{
           transform: baitSwipe.dragX !== 0 ? `translateX(${baitSwipe.dragX * 0.2}px)` : undefined,
         }}
