@@ -256,59 +256,93 @@ def _ingest_pgn_stream(
     if chess is None:
         raise RuntimeError("python-chess is required to ingest PGN files")
     processed = 0
+    pending: Optional[str] = None
     while max_games is None or processed < max_games:
-        headers = chess.pgn.read_headers(fh)
-        if headers is None:
-            break
-        targets: List[Tuple[PositionFreqTable, int]] = target_fn(headers)
-        if not targets:
-            # Skip game body cheaply without parsing moves.
-            game = chess.pgn.read_game(fh)
-            if game is None:
+        # Read headers directly (no chess.pgn.read_game overhead).
+        headers: Dict[str, str] = {}
+        while True:
+            if pending is not None:
+                line = pending
+                pending = None
+            else:
+                line = fh.readline()
+            if not line:
+                return processed
+            s = line.strip()
+            if not s:
+                if headers:
+                    break
+                continue
+            if s.startswith("[") and s.endswith('"]'):
+                sp = s.find(" ")
+                if sp > 1:
+                    headers[s[1:sp]] = s[sp + 2 : -2]
+            elif headers:
+                pending = line
                 break
-            continue
-        # Re-use parsed headers by reading the game body directly? read_headers already consumed headers.
-        # Read moves from the body lines directly!
+
+        # Read body lines cheaply without parsing moves unless target matches.
         body_lines: List[str] = []
         while True:
-            pos = fh.tell() if fh.seekable() else None
-            line = fh.readline()
+            if pending is not None:
+                line = pending
+                pending = None
+            else:
+                line = fh.readline()
             if not line:
                 break
-            stripped = line.strip()
-            if not stripped:
+            s = line.strip()
+            if not s:
                 if body_lines:
                     break
                 continue
-            if stripped.startswith("[") and body_lines:
-                if pos is not None:
-                    fh.seek(pos)
+            if s.startswith("[") and body_lines:
+                pending = line
                 break
             body_lines.append(line)
+
         if not body_lines:
+            continue
+        targets: List[Tuple[PositionFreqTable, int]] = target_fn(headers)
+        if not targets:
+            continue
+        if headers.get("SetUp") == "1":
             continue
         res = headers.get("Result", "")
         wx2 = _result_to_white_score_x2(res)
         if wx2 is None:
             continue
-        pgn_text = "".join(f'[{k} "{v}"]\n' for k, v in headers.items()) + "\n" + "".join(body_lines)
-        game = chess.pgn.read_game(io.StringIO(pgn_text))
-        if game is None or game.headers.get("SetUp") == "1":
-            continue
-        board = game.board()
-        for ply, mv in enumerate(game.mainline_moves()):
-            if ply >= max_plies:
-                break
-            norm = normalize_fen(board.fen())
-            uci = mv.uci()
-            for tbl, wt in targets:
-                tbl.add_move(norm, uci, wx2, weight=wt)
-            board.push(mv)
-        for tbl, _ in targets:
-            tbl.games_ingested += 1
-        processed += 1
-        if progress_every and processed % progress_every == 0:
-            print(f"  ...ingested {processed:,} matching games")
+
+        body_text = " ".join(body_lines)
+        pushed = 0
+        if "(" not in body_text and "{" not in body_text:
+            board = chess.Board()
+            for norm, uci in _push_san_fast(board, body_text, max_plies):
+                for tbl, wt in targets:
+                    tbl.add_move(norm, uci, wx2, weight=wt)
+                pushed += 1
+        else:
+            pgn_text = "".join(f'[{k} "{v}"]\n' for k, v in headers.items()) + "\n" + body_text
+            game = chess.pgn.read_game(io.StringIO(pgn_text))
+            if game is None:
+                continue
+            board = game.board()
+            for ply, mv in enumerate(game.mainline_moves()):
+                if ply >= max_plies:
+                    break
+                norm = normalize_fen(board.fen())
+                uci = mv.uci()
+                for tbl, wt in targets:
+                    tbl.add_move(norm, uci, wx2, weight=wt)
+                board.push(mv)
+                pushed += 1
+
+        if pushed > 0:
+            for tbl, _ in targets:
+                tbl.games_ingested += 1
+            processed += 1
+            if progress_every and processed % progress_every == 0:
+                print(f"  ...ingested {processed:,} matching games")
     return processed
 
 
