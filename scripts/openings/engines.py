@@ -48,6 +48,76 @@ def normalize_fen(fen: str) -> str:
     return f"{parts[0]} {parts[1]} {parts[2]}"
 
 
+_CASTLING_UCI_MAP: Dict[str, str] = {
+    "e1h1": "e1g1",
+    "e1a1": "e1c1",
+    "e8h8": "e8g8",
+    "e8a8": "e8c8",
+}
+
+
+def normalize_castling_uci(fen_or_board: Any, uci: str) -> str:
+    """Converts Lc0's king-captures-rook castling UCI (e1h1/e1a1/e8h8/e8a8) to standard UCI."""
+    mapped = _CASTLING_UCI_MAP.get(uci)
+    if mapped is None or chess is None:
+        return uci
+    board = chess.Board(fen_or_board) if isinstance(fen_or_board, str) else fen_or_board
+    from_sq = chess.parse_square(uci[:2])
+    piece = board.piece_at(from_sq)
+    if piece is not None and piece.piece_type == chess.KING:
+        return mapped
+    return uci
+
+
+def _normalize_lc0_result(fen: str, res: Dict[str, Any]) -> Dict[str, Any]:
+    """Ensures cached or fresh Lc0 outputs use standard castling UCI (e1g1/e1c1/e8g8/e8c8)."""
+    if chess is None or not res:
+        return res
+    # Fast path: only instantiate Board when a castling-style token is actually present.
+    has_raw = (
+        res.get("bestmove") in _CASTLING_UCI_MAP
+        or any(u in _CASTLING_UCI_MAP for u in (res.get("policy") or {}))
+        or any(m.get("uci") in _CASTLING_UCI_MAP for m in (res.get("top_moves") or []))
+        or any(u in _CASTLING_UCI_MAP for u in (res.get("pv") or []))
+    )
+    if not has_raw:
+        return res
+    board = chess.Board(fen)
+    bestmove = normalize_castling_uci(board, str(res.get("bestmove", "")))
+    pv_out: List[str] = []
+    b_pv = board.copy()
+    for mv_u in res.get("pv") or []:
+        norm_u = normalize_castling_uci(b_pv, str(mv_u))
+        pv_out.append(norm_u)
+        try:
+            mv = chess.Move.from_uci(norm_u)
+            if mv in b_pv.legal_moves:
+                b_pv.push(mv)
+            else:
+                break
+        except Exception:
+            break
+    policy_out: Dict[str, float] = {}
+    for u, p in (res.get("policy") or {}).items():
+        nu = normalize_castling_uci(board, str(u))
+        policy_out[nu] = max(policy_out.get(nu, 0.0), float(p))
+    top_out: List[Dict[str, Any]] = []
+    seen_top = set()
+    for m in res.get("top_moves") or []:
+        nu = normalize_castling_uci(board, str(m.get("uci", "")))
+        if nu in seen_top:
+            continue
+        seen_top.add(nu)
+        top_out.append({**m, "uci": nu})
+    return {
+        **res,
+        "bestmove": bestmove,
+        "pv": pv_out,
+        "policy": policy_out,
+        "top_moves": top_out,
+    }
+
+
 class EvalCache:
     """Append-only resumable JSONL cache for Drive checkpointing across Colab sessions."""
 
@@ -362,7 +432,7 @@ class Lc0Oracle:
         key = f"{normalize_fen(fen)}|lc0|n={nodes}"
         cached = self.cache.get(key)
         if cached is not None:
-            return cached
+            return _normalize_lc0_result(fen, cached)
 
         with self._lock:
             proc = self._ensure_proc()
@@ -428,13 +498,16 @@ class Lc0Oracle:
             for u in moves[:8]
         ]
 
-        out = {
-            "bestmove": bestmove,
-            "pv": pv,
-            "win_stm": round(win_stm, 3),
-            "policy": policy,
-            "top_moves": top_moves,
-        }
+        out = _normalize_lc0_result(
+            fen,
+            {
+                "bestmove": bestmove,
+                "pv": pv,
+                "win_stm": round(win_stm, 3),
+                "policy": policy,
+                "top_moves": top_moves,
+            },
+        )
         self.cache.put(key, out)
         return out
 

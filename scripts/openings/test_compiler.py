@@ -19,7 +19,14 @@ from scripts.openings.config import (
     TWIC_HEADERS,
     build_black_e5_spec,
 )
-from scripts.openings.engines import EvalCache, cp_to_win_pct, move_accuracy, normalize_fen
+from scripts.openings.engines import (
+    EvalCache,
+    _normalize_lc0_result,
+    cp_to_win_pct,
+    move_accuracy,
+    normalize_castling_uci,
+    normalize_fen,
+)
 from scripts.openings.freq_builder import PositionFreqTable, blend_tables, fnv1a_64
 from scripts.openings.validator import validate_repertoire
 
@@ -69,6 +76,21 @@ class TestOpeningCompilerCore(unittest.TestCase):
         self.assertGreaterEqual(move_accuracy(0.25), 98.8)
         self.assertGreaterEqual(move_accuracy(1.2), 94.6)
         self.assertEqual(move_accuracy(999.0), 0.0)
+
+    def test_lc0_castling_uci_normalization(self) -> None:
+        import scripts.openings.engines as eng_mod
+        if eng_mod.chess is None:
+            # Verify fast path safely skips when python-chess isn't installed locally.
+            self.assertEqual(normalize_castling_uci("any", "e1h1"), "e1h1")
+            return
+        fen_w = "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5"
+        self.assertEqual(normalize_castling_uci(fen_w, "e1h1"), "e1g1")
+        self.assertEqual(normalize_castling_uci(fen_w, "e1a1"), "e1c1")
+        res = _normalize_lc0_result(fen_w, {"bestmove": "e1h1", "pv": ["e1h1"], "policy": {"e1h1": 0.6}, "top_moves": [{"uci": "e1h1", "win_stm": 52.0}]})
+        self.assertEqual(res["bestmove"], "e1g1")
+        self.assertEqual(res["pv"], ["e1g1"])
+        self.assertIn("e1g1", res["policy"])
+        self.assertEqual(res["top_moves"][0]["uci"], "e1g1")
 
     def test_band4_2500_profile_and_twic_headers(self) -> None:
         b4 = BAND_PROFILES["b4"]

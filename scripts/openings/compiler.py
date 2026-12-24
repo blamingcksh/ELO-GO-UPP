@@ -15,7 +15,7 @@ except ImportError:  # pragma: no cover
 
 from . import OPENING_SCHEMA_VERSION
 from .config import BAND_PROFILES, TAG_CODES, BandId, BandProfile, RepertoireSpec
-from .engines import Lc0Oracle, Maia2Oracle, StockfishOracle, normalize_fen
+from .engines import Lc0Oracle, Maia2Oracle, StockfishOracle, normalize_castling_uci, normalize_fen
 from .freq_builder import PositionFreqTable
 
 BAND_IDS: Tuple[BandId, ...] = ("b1", "b2", "b3", "b4")
@@ -371,8 +371,9 @@ class OpeningCompiler:
                 "win_stm": float(l["win_stm"]),
             }
 
+        board_for_norm = chess.Board(fen)
         for m in lc0_res.get("top_moves", []) or []:
-            u = m["uci"]
+            u = normalize_castling_uci(board_for_norm, str(m["uci"]))
             if u in by_uci:
                 # Conservative soundness check: average SF & Lc0 WDL, penalizing big divergence.
                 sf_w = by_uci[u]["sf_win"]
@@ -380,9 +381,10 @@ class OpeningCompiler:
                 by_uci[u]["lc0_win"] = lc0_w
                 by_uci[u]["win_stm"] = min(0.5 * (sf_w + lc0_w), max(sf_w, lc0_w) - 0.1)
             else:
+                bm = normalize_castling_uci(board_for_norm, str(lc0_res.get("bestmove", "")))
                 by_uci[u] = {
                     "uci": u,
-                    "pv": lc0_res.get("pv", [u]) if u == lc0_res.get("bestmove") else [u],
+                    "pv": lc0_res.get("pv", [u]) if u == bm else [u],
                     "cp": 0,
                     "sf_win": float(m["win_stm"]),
                     "lc0_win": float(m["win_stm"]),
@@ -397,7 +399,10 @@ class OpeningCompiler:
             tb = self.lc0.analyze(fen, nodes=self.profile.lc0_tiebreak_nodes)
             self.timings["lc0_tiebreak"] += time.perf_counter() - t2
             self.counts["tiebreaks"] += 1
-            tb_map = {m["uci"]: float(m["win_stm"]) for m in (tb.get("top_moves") or [])}
+            tb_map = {
+                normalize_castling_uci(board_for_norm, str(m["uci"])): float(m["win_stm"])
+                for m in (tb.get("top_moves") or [])
+            }
             for c in candidates:
                 if c["uci"] in tb_map:
                     c["lc0_win"] = tb_map[c["uci"]]
