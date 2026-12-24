@@ -546,13 +546,46 @@ class OpeningCompiler:
         seen_structures: Set[str] = set()
         warnings: List[str] = []
 
-        # Priority queue: (-reach_b4, ply, fen, forced_entry_key)
+        # Priority queue: (-reach_b4, ply, fen)
         pq: List[Tuple[float, int, str]] = [(-1.0, 0, root_board.fen())]
         enqueued: Set[str] = {root_key}
         reach_b4: Dict[str, float] = {root_key: 1.0}
         player_count = 0
 
-        while pq and player_count < budget:
+        # Background Stockfish MultiPV prefetch keeps all workers saturated without changing DAG order.
+        sf_workers = max(1, int(getattr(self.sf, "num_workers", 1)))
+        prefetch_pool: Optional[ThreadPoolExecutor] = (
+            ThreadPoolExecutor(max_workers=sf_workers) if sf_workers > 1 else None
+        )
+        in_flight_sf: Dict[str, Any] = {}
+        user_turn_color = chess.WHITE if user_is_white else chess.BLACK
+
+        def _schedule_prefetch() -> None:
+            if prefetch_pool is None:
+                return
+            if len(in_flight_sf) >= sf_workers:
+                return
+            # Peek the top few heap entries without mutating pq ordering.
+            for _, p_ply, p_fen in sorted(pq[:16]):
+                if len(in_flight_sf) >= sf_workers:
+                    break
+                if p_ply >= spec.max_plies:
+                    continue
+                p_key = normalize_fen(p_fen)
+                if p_key in nodes or p_key in in_flight_sf:
+                    continue
+                pb = chess.Board(p_fen)
+                if pb.is_game_over() or pb.turn != user_turn_color:
+                    continue
+                in_flight_sf[p_key] = prefetch_pool.submit(
+                    self.sf.analyze_multipv,
+                    p_fen,
+                    self.profile.sf_depth,
+                    self.profile.sf_multipv,
+                )
+
+        try:
+          while pq and player_count < budget:
             neg_r, ply, fen = heapq.heappop(pq)
             key = normalize_fen(fen)
             if key in nodes or ply >= spec.max_plies:
@@ -561,8 +594,13 @@ class OpeningCompiler:
             if board.is_game_over():
                 continue
 
-            is_player_turn = board.turn == (chess.WHITE if user_is_white else chess.BLACK)
+            is_player_turn = board.turn == user_turn_color
             if is_player_turn:
+                # Drain prefetched SF future for this position first so _merge_oracle_candidates hits cache.
+                fut = in_flight_sf.pop(key, None)
+                if fut is not None:
+                    fut.result()
+                _schedule_prefetch()
                 candidates, sf_lines = self._merge_oracle_candidates(fen)
                 # Compute transposition & structure fit bonuses
                 transposes: Dict[str, bool] = {}
@@ -678,6 +716,7 @@ class OpeningCompiler:
                         enqueued.add(ck)
                         heapq.heappush(pq, (-reach_b4[ck], ply + 1, b2.fen()))
 
+                _schedule_prefetch()
                 skipped = [u for u in legal_moves if u not in children]
                 cards = self._build_response_cards(board, skipped, probs_by_band)
 
@@ -691,6 +730,9 @@ class OpeningCompiler:
                     "cards": cards,
                 }
                 self.counts["opponent_nodes"] += 1
+        finally:
+            if prefetch_pool is not None:
+                prefetch_pool.shutdown(wait=True)
 
         # Clean dangling next/children pointing to unexpanded frontier nodes at budget cutoff
         for node in nodes.values():
