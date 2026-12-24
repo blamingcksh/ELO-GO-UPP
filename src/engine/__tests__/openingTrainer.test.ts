@@ -8,12 +8,18 @@ import {
   buildReviewQueue,
   computeRepertoireEfd,
   computeSpeedFsrsGrade,
+  computeSubtreeNeed,
+  createInitialProgress,
   decodeResponseCard,
+  getNodeStatus,
   gradeOpeningMove,
   isNodeLocked,
   pickAdversarialOpponentMove,
+  pickMistakeDeviation,
+  pickPracticeReply,
   reconstructPathToNode,
   recommendBandForElo,
+  summarizeRepertoireProgress,
 } from '../openingTrainer';
 import { runRepertoireDoctor } from '../openingClosedLoop';
 
@@ -179,6 +185,65 @@ describe('openingTrainer', () => {
   it('runs Repertoire Doctor cleanly on synced games', () => {
     const report = runRepertoireDoctor([], 'w');
     expect(report.gamesCount).toBe(0);
-    expect(report.recommendation).toContain('White 1.e4');
+    expect(report.recommendation).toContain('White · 1.e4');
+  });
+
+  it('computes node status, subtree need, practice replies, mistakes, and summary', () => {
+    const rep = makeRep();
+    const now = 1_000_000;
+
+    // getNodeStatus
+    expect(getNodeStatus(undefined, now)).toBe('new');
+    const fresh = createInitialProgress('test-rep', 'n0', new Date(now));
+    expect(getNodeStatus(fresh, now)).toBe('new');
+    const dueRec: RepertoireProgressRecord = { ...fresh, attempts: 1, correct: 1, due: now - 10 };
+    expect(getNodeStatus(dueRec, now)).toBe('due');
+    const learnedRec: RepertoireProgressRecord = { ...fresh, attempts: 1, correct: 1, due: now + 60_000 };
+    expect(getNodeStatus(learnedRec, now)).toBe('learned');
+
+    // computeSubtreeNeed: n2 learned (0.1), n3 new (2), n0 learned (0.1)
+    const progMap = new Map<string, RepertoireProgressRecord>([
+      ['test-rep|n0', learnedRec],
+      ['test-rep|n2', { ...learnedRec, id: 'test-rep|n2', nodeKey: 'n2' }],
+    ]);
+    const need = computeSubtreeNeed(rep, progMap, now);
+    expect(need.get('n3')!).toBeGreaterThan(need.get('n2')!);
+    expect(need.get('n1')).toBeCloseTo(2, 2);
+    expect(need.get('n0')).toBeCloseTo(2.1, 2);
+
+    // pickPracticeReply favors higher-need branch (c7c5 -> n3) even though e7e5 is more popular
+    const picked = pickPracticeReply(rep, 'n1', 'b4', need, () => 0.9);
+    expect(picked).toBe('c7c5');
+    expect(pickPracticeReply(rep, 'n0', 'b4', need)).toBeNull();
+    expect(pickPracticeReply(rep, 'missing', 'b4', need)).toBeNull();
+    const validChildMoves = Object.keys(rep.nodes.n1.kind === 'opponent' ? rep.nodes.n1.children : {});
+    for (const r of [0, 0.25, 0.5, 0.99]) {
+      const m = pickPracticeReply(rep, 'n1', 'b4', need, () => r);
+      expect(validChildMoves).toContain(m);
+    }
+
+    // pickMistakeDeviation returns card with delta >= 3%, else null
+    const mistake = pickMistakeDeviation(rep, 'n1', () => 0);
+    expect(mistake).not.toBeNull();
+    expect(mistake!.uci).toBe('h7h5');
+    expect(mistake!.decoded.deltaWinPct).toBe(14.5);
+    expect(pickMistakeDeviation(rep, 'n0')).toBeNull();
+
+    const smallDeltaRep = makeRep();
+    if (smallDeltaRep.nodes.n1.kind === 'opponent') {
+      smallDeltaRep.nodes.n1.cards = { h7h5: ['d2d4', 20, 0, 'd2d4'] };
+    }
+    expect(pickMistakeDeviation(smallDeltaRep, 'n1')).toBeNull();
+
+    // summarizeRepertoireProgress: n0 due, n2 learned, n3 new -> total 3, learned 2, due 1
+    const sumMap = new Map<string, RepertoireProgressRecord>([
+      ['test-rep|n0', dueRec],
+      ['test-rep|n2', { ...learnedRec, id: 'test-rep|n2', nodeKey: 'n2' }],
+    ]);
+    expect(summarizeRepertoireProgress(rep, sumMap, now)).toEqual({
+      learned: 2,
+      total: 3,
+      due: 1,
+    });
   });
 });

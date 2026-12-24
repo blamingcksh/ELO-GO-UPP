@@ -29,10 +29,10 @@ export const TAG_NAMES: Record<DeviationTagCode, DeviationTagName> = {
 };
 
 export const TAG_LABELS: Record<DeviationTagName, string> = {
-  OFFBEAT_SOUND: 'Offbeat Sound',
-  HANGS_MATERIAL: 'Hangs Material',
+  OFFBEAT_SOUND: 'Unusual but fine move',
+  HANGS_MATERIAL: 'Hangs a piece/pawn',
   EARLY_QUEEN: 'Early Queen',
-  PREMATURE_ATTACK: 'Premature Attack',
+  PREMATURE_ATTACK: 'Attacks too early',
   PAWN_GRAB: 'Pawn Grab',
   GAMBIT: 'Gambit',
   PASSIVE: 'Passive',
@@ -412,4 +412,124 @@ export function recommendBandForElo(elo?: number | null, source?: string | null)
   if (lichessApprox >= 1800) return 'b3';
   if (lichessApprox >= 1400) return 'b2';
   return 'b1';
+}
+
+export type NodeStatus = 'new' | 'due' | 'learned';
+
+export function getNodeStatus(
+  rec: RepertoireProgressRecord | undefined,
+  now = Date.now()
+): NodeStatus {
+  if (!rec || rec.attempts === 0) return 'new';
+  return rec.due <= now ? 'due' : 'learned';
+}
+
+/**
+ * Bottom-up DP: how much unfinished work (new/due moves) is reachable below each node.
+ */
+export function computeSubtreeNeed(
+  rep: CompiledRepertoire,
+  progressMap: Map<string, RepertoireProgressRecord>,
+  now = Date.now()
+): Map<string, number> {
+  const ordered = Object.keys(rep.nodes).sort(
+    (a, b) => (rep.nodes[b].ply ?? 0) - (rep.nodes[a].ply ?? 0)
+  );
+  const memo = new Map<string, number>();
+
+  for (const key of ordered) {
+    const node = rep.nodes[key];
+    if (node.kind === 'player') {
+      const status = getNodeStatus(progressMap.get(`${rep.id}|${key}`), now);
+      const ownWeight = status === 'due' ? 3 : status === 'new' ? 2 : 0.1;
+      const childNeed = node.next ? memo.get(node.next) ?? 0 : 0;
+      memo.set(key, ownWeight + childNeed);
+    } else {
+      let maxChild = 0;
+      for (const childKey of Object.values(node.children)) {
+        const val = memo.get(childKey) ?? 0;
+        if (val > maxChild) maxChild = val;
+      }
+      memo.set(key, maxChild);
+    }
+  }
+
+  return memo;
+}
+
+/**
+ * Default Practice opponent reply picker: popularity at this rating level,
+ * nudged toward branches that still have new or due moves.
+ */
+export function pickPracticeReply(
+  rep: CompiledRepertoire,
+  oppKey: string,
+  band: OpeningBandId,
+  need: Map<string, number>,
+  rng: () => number = Math.random
+): string | null {
+  const node = rep.nodes[oppKey];
+  if (!node || node.kind !== 'opponent') return null;
+
+  const entries = Object.entries(node.children).filter(([, childKey]) => Boolean(rep.nodes[childKey]));
+  if (entries.length === 0) return null;
+
+  const pmap = node.probs[band] ?? node.probs[rep.primaryBand] ?? {};
+  const weighted = entries.map(([uci, childKey]) => {
+    const baseProb = Math.max(0.01, pmap[uci] ?? 0.01);
+    const w = Math.pow(baseProb, 0.7) * (0.15 + (need.get(childKey) ?? 0));
+    return { uci, w };
+  });
+
+  const total = weighted.reduce((acc, x) => acc + x.w, 0);
+  if (total <= 0) return weighted[0].uci;
+  let r = rng() * total;
+  for (const item of weighted) {
+    r -= item.w;
+    if (r <= 0) return item.uci;
+  }
+  return weighted[weighted.length - 1].uci;
+}
+
+/**
+ * Picks a known opponent mistake (delta >= 3% win rate) for the "Opponent sometimes blunders" toggle.
+ */
+export function pickMistakeDeviation(
+  rep: CompiledRepertoire,
+  oppKey: string,
+  rng: () => number = Math.random
+): { uci: string; decoded: DecodedResponseCard } | null {
+  const node = rep.nodes[oppKey];
+  if (!node || node.kind !== 'opponent') return null;
+
+  const candidates: Array<{ uci: string; decoded: DecodedResponseCard }> = [];
+  for (const [uci, rawCard] of Object.entries(node.cards)) {
+    const decoded = decodeResponseCard(rawCard);
+    if (decoded.replyUci.length >= 4 && decoded.deltaWinPct >= 3) {
+      candidates.push({ uci, decoded });
+    }
+  }
+  if (candidates.length === 0) return null;
+  const idx = Math.min(candidates.length - 1, Math.max(0, Math.floor(rng() * candidates.length)));
+  return candidates[idx];
+}
+
+export function summarizeRepertoireProgress(
+  rep: CompiledRepertoire,
+  progressMap: Map<string, RepertoireProgressRecord>,
+  now = Date.now()
+): { learned: number; total: number; due: number } {
+  let total = 0;
+  let learned = 0;
+  let due = 0;
+
+  for (const [key, node] of Object.entries(rep.nodes)) {
+    if (node.kind !== 'player') continue;
+    total++;
+    const status = getNodeStatus(progressMap.get(`${rep.id}|${key}`), now);
+    if (status !== 'new') learned++;
+    if (status === 'due') due++;
+  }
+
+  return { learned, total, due };
 }

@@ -446,11 +446,14 @@ export interface RepertoireProgressRecord {
   repId: string;
   nodeKey: string;
   card: Card;
-  recentResults: Array<{ ok: boolean; ms: number; at: number }>;
+  recentResults: Array<{ ok: boolean; ms: number; at: number; guided?: boolean }>;
   attempts: number;
   correct: number;
   locked: boolean;
   due: number;
+  stage?: 'learning' | 'graduated';
+  guidedViews?: number;
+  lastWrongUci?: string;
   overrideMoveUci?: string;
   tagStats?: Partial<Record<DeviationTagName, { attempts: number; correct: number }>>;
 }

@@ -183,8 +183,8 @@ export function runRepertoireDoctor(
       topFirstMoves: [],
       recommendation:
         color === 'w'
-          ? 'Start with White 1.e4 Compact GM (Italian + Rossolimo/Moscow).'
-          : 'Start with Black 1...e5 (Two Knights & Spanish) or Nimzo + QGD/Ragozin.',
+          ? 'Start with White · 1.e4 to build a reliable opening core.'
+          : 'Start with Black vs 1.e4 (…e5) or Black vs 1.d4 (Nimzo / QGD).',
     };
   }
 
@@ -258,10 +258,10 @@ export function runRepertoireDoctor(
   const scorePct = decided > 0 ? Math.round((scoreSum / decided) * 100) : 0;
   const weak =
     medianFlawlessMove !== null && medianFlawlessMove < 6
-      ? 'Lock Moves 1–6 in Learn + Review first to plug early slips.'
+      ? 'Keep practicing moves 1–6 — Practice automatically brings back early slips.'
       : avgOpeningAccPct !== null && avgOpeningAccPct < 92
-        ? 'Run Curveball + Speed Run on your highest-reach lines.'
-        : 'Strong foundation — switch Target Band up one tier and run Gauntlet.';
+        ? 'Keep reviewing in Practice — turn on “Mix in opponent blunders” to sharpen punishment.'
+        : 'Strong foundation — bump Opponents up a level to face tougher replies.';
 
   return {
     color,
@@ -283,6 +283,14 @@ export function bandLabel(band: OpeningBandId): string {
     case 'b3':
       return '1800–2200';
     case 'b4':
-      return '2500+ GM';
+      return '2400+ Master';
   }
+}
+
+export function bandTooltip(): string {
+  return (
+    'Ratings use Lichess Rapid. Chess.com Rapid is roughly 250 lower ' +
+    '(e.g. Lichess 1400 ≈ Chess.com 1150). 2400+ Master ≈ FIDE titled players. ' +
+    'This adjusts which opponent replies you face based on real games at that level.'
+  );
 }
