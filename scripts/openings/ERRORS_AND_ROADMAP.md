@@ -81,8 +81,22 @@ Locked GM spines wrongly rejected in v1 due to Bugs 1 & 2:
    - Stage 2 compares Stockfish `d14` parent vs Stockfish `d14–16` child (`cp_to_win_pct` scale), with Band 1–2 club priority threshold tightened to `>= 2%`.
 4. **Hard validator + notebook smoke test + manual spot-check (`validator.py`, `compile_openings_colab.ipynb`)**
    - Cell 3 asserts Lc0 `200`-node search returns `>= 2` visited `top_moves` with **distinct `win_stm` values** before starting any benchmark or compile.
-   - `validator.py` hard-fails on `len(pv) < 2` (non-terminal), `sfDeltaWin > 0.5`, `cp <= -200`, or minimax blunder plunges (`parent_cp >= -50 -> child_cp <= -150`).
-   - Every release also undergoes a canonical GM-line spot-check (`1.e4 e5/c5/e6/c6`, Fried Liver `4.Ng5 d7d5`, Nimzo `1.d4 Nf6 2.c4 e6 3.Nc3 Bb4`, etc.).
+   - `validator.py` hard-fails on `len(pv) < 2` (non-terminal), `sfDeltaWin > 0.5`, extreme SF/Lc0 disagreement (`deltaWin > 5.0`), `cp <= -200`, or minimax blunder plunges (`parent_cp >= -50 -> child_cp <= -150`).
+   - Every release also undergoes a canonical GM-line spot-check (`1.e4 e5/c5/e6/c6`, Fried Liver `4.Ng5 d7d5`, `1.d4 g8f6`, etc.).
+
+### Measured v2 Audit Results (Option A on Colab Pro NVIDIA L4, 12 vCPUs)
+
+| Repertoire | Player / Opp | Size | Compile time | `min_cp` | `zero_cp` | `short_pv` | `max_sfDeltaWin` | Band 4 EFD |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `white-e4-compact` | 500 / 494 | 1,729.8 KB | 6,341s | **-11** | 3 | **0** | **0.46%** | **8.29** |
+| `black-e5-two-knights-berlin` | 500 / 435 | 1,631.4 KB | 5,803s | **-34** | 61 | **0** | **0.46%** | **4.00** |
+| `black-d4-nimzo-qgd-ragozin` | 500 / 490 | 1,851.7 KB | 5,325s | **-42** | 46 | **0** | **0.46%** | **3.10** |
+
+Notes from the v2 compile:
+- Colab fell back from A100 to **NVIDIA L4** (`23 GB VRAM`, `52.96 GB RAM`, `12 vCPUs` — ~4× cheaper CU/hr with zero quality loss).
+- `d8396fa` allowed SF-sound SF-vs-Lc0 disagreement (`sfDeltaWin <= 0.5%`, `deltaWin <= 5.0%`) and removed the discarded Stage 2 Lc0 2k card call (~35% faster).
+- Because strict `sfDeltaWin <= 0.5%` was enforced, a few lower-ranked locked spines were automatically upgraded to pure SF #1 GM mainlines (e.g., White `3.Bc4` → **Ruy Lopez `3.Bb5`**, vs Sicilian **`3.Bb5` Rossolimo** kept at `+40 cp`, vs French `3.Nd2` → `3.Nc3`, vs Caro-Kann `2.Nf3` → `2.d4`; Black `1.d4 Nf6 2.c4 e6` → **Slav `2...c6`**, `1.c4` → `1...e5`, `1.Nf3` → `1...d5`).
+- Cell 2 of `compile_openings_colab.ipynb` now copies executables & weights off Drive FUSE (`noexec`) to `/tmp/bin/` with `chmod 0o755` so future runs never hit `PermissionError`.
 
 ---
 

@@ -30,9 +30,21 @@ describe('compiled openings bundle integrity', () => {
       for (const [k, node] of Object.entries(rep.nodes)) {
         if (node.kind === 'player') {
           expect(node.best.uci.length, `missing best.uci at ${k}`).toBeGreaterThanOrEqual(4);
-          expect(node.best.deltaWin, `unsound best move at ${k}`).toBeLessThanOrEqual(
-            rep.deltaMaxWinPct + 1e-6
-          );
+          expect(node.best.pv.length, `short pv at ${k}`).toBeGreaterThanOrEqual(2);
+          expect(node.best.cp, `losing cp at ${k}`).toBeGreaterThan(-200);
+          const sfDelta = (node.best as { sfDeltaWin?: number }).sfDeltaWin;
+          if (typeof sfDelta === 'number') {
+            expect(sfDelta, `SF-unsound best move at ${k}`).toBeLessThanOrEqual(
+              rep.deltaMaxWinPct + 1e-6
+            );
+            expect(node.best.deltaWin, `extreme SF/Lc0 divergence at ${k}`).toBeLessThanOrEqual(
+              Math.max(5.0, rep.deltaMaxWinPct) + 1e-6
+            );
+          } else {
+            expect(node.best.deltaWin, `unsound best move at ${k}`).toBeLessThanOrEqual(
+              rep.deltaMaxWinPct + 1e-6
+            );
+          }
         } else {
           const overlap = Object.keys(node.children).filter((u) => u in node.cards);
           expect(overlap, `overlap at ${k}`).toHaveLength(0);

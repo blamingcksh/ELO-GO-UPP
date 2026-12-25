@@ -1,54 +1,55 @@
 {
   "schemaVersion": 1,
   "primaryBand": "b4",
+  "preset": "option_a_d22",
   "repertoires": [
     {
       "id": "white-e4-compact",
       "name": "White 1.e4 Compact GM",
       "color": "w",
       "file": "rep-white-e4-compact.json",
-      "sizeBytes": 1991136,
+      "sizeBytes": 1771275,
       "playerNodes": 500,
-      "opponentNodes": 499,
+      "opponentNodes": 494,
       "bands": {
         "b1": {
-          "efd": 3.75,
+          "efd": 3.23,
           "coverageCurve": {
-            "m4": 45.7,
-            "m6": 22.1,
-            "m8": 7.5,
-            "m10": 0.4,
-            "m12": 0.0
+            "m4": 35.6,
+            "m6": 9.2,
+            "m8": 2.8,
+            "m10": 0.8,
+            "m12": 0.3
           }
         },
         "b2": {
-          "efd": 3.91,
+          "efd": 3.46,
           "coverageCurve": {
-            "m4": 48.8,
-            "m6": 24.7,
-            "m8": 8.1,
-            "m10": 0.4,
-            "m12": 0.0
+            "m4": 38.7,
+            "m6": 15.0,
+            "m8": 4.2,
+            "m10": 1.2,
+            "m12": 0.3
           }
         },
         "b3": {
-          "efd": 4.17,
+          "efd": 4.31,
           "coverageCurve": {
-            "m4": 56.4,
-            "m6": 30.0,
-            "m8": 8.4,
-            "m10": 0.4,
-            "m12": 0.0
+            "m4": 53.2,
+            "m6": 30.4,
+            "m8": 13.0,
+            "m10": 4.6,
+            "m12": 1.3
           }
         },
         "b4": {
-          "efd": 5.23,
+          "efd": 8.29,
           "coverageCurve": {
-            "m4": 77.9,
-            "m6": 47.1,
-            "m8": 16.0,
-            "m10": 0.9,
-            "m12": 0.0
+            "m4": 87.2,
+            "m6": 80.4,
+            "m8": 66.0,
+            "m10": 41.9,
+            "m12": 26.0
           }
         }
       }
@@ -58,48 +59,48 @@
       "name": "Black 1...e5 (Two Knights & Spanish)",
       "color": "b",
       "file": "rep-black-e5-two-knights-berlin.json",
-      "sizeBytes": 1747242,
+      "sizeBytes": 1670521,
       "playerNodes": 500,
-      "opponentNodes": 440,
+      "opponentNodes": 435,
       "bands": {
         "b1": {
-          "efd": 2.27,
+          "efd": 2.36,
           "coverageCurve": {
             "m4": 29.5,
-            "m6": 11.1,
-            "m8": 1.8,
-            "m10": 0.4,
-            "m12": 0.1
+            "m6": 11.8,
+            "m8": 3.6,
+            "m10": 1.0,
+            "m12": 0.3
           }
         },
         "b2": {
-          "efd": 2.3,
+          "efd": 2.42,
           "coverageCurve": {
             "m4": 31.2,
-            "m6": 13.3,
-            "m8": 2.8,
-            "m10": 0.8,
-            "m12": 0.2
+            "m6": 15.7,
+            "m8": 5.0,
+            "m10": 1.5,
+            "m12": 0.4
           }
         },
         "b3": {
-          "efd": 2.55,
+          "efd": 2.59,
           "coverageCurve": {
             "m4": 33.1,
-            "m6": 18.3,
-            "m8": 8.0,
-            "m10": 3.8,
-            "m12": 2.1
+            "m6": 21.6,
+            "m8": 8.6,
+            "m10": 2.6,
+            "m12": 0.8
           }
         },
         "b4": {
-          "efd": 3.84,
+          "efd": 4.0,
           "coverageCurve": {
             "m4": 42.2,
-            "m6": 37.1,
-            "m8": 30.0,
-            "m10": 20.0,
-            "m12": 9.7
+            "m6": 39.5,
+            "m8": 31.5,
+            "m10": 22.5,
+            "m12": 12.3
           }
         }
       }
@@ -109,48 +110,48 @@
       "name": "Black Nimzo-Indian + QGD/Ragozin",
       "color": "b",
       "file": "rep-black-d4-nimzo-qgd-ragozin.json",
-      "sizeBytes": 2063032,
+      "sizeBytes": 1896179,
       "playerNodes": 500,
-      "opponentNodes": 493,
+      "opponentNodes": 490,
       "bands": {
         "b1": {
-          "efd": 0.74,
+          "efd": 0.71,
           "coverageCurve": {
-            "m4": 10.1,
-            "m6": 2.9,
-            "m8": 0.1,
+            "m4": 7.7,
+            "m6": 1.5,
+            "m8": 0.3,
             "m10": 0.0,
             "m12": 0.0
           }
         },
         "b2": {
-          "efd": 0.91,
+          "efd": 0.97,
           "coverageCurve": {
-            "m4": 12.5,
-            "m6": 3.8,
-            "m8": 0.2,
-            "m10": 0.0,
+            "m4": 12.0,
+            "m6": 3.2,
+            "m8": 0.6,
+            "m10": 0.1,
             "m12": 0.0
           }
         },
         "b3": {
-          "efd": 1.19,
+          "efd": 1.34,
           "coverageCurve": {
-            "m4": 16.8,
-            "m6": 5.1,
-            "m8": 0.2,
-            "m10": 0.0,
-            "m12": 0.0
+            "m4": 18.4,
+            "m6": 6.3,
+            "m8": 1.3,
+            "m10": 0.2,
+            "m12": 0.1
           }
         },
         "b4": {
-          "efd": 1.95,
+          "efd": 3.1,
           "coverageCurve": {
-            "m4": 29.7,
-            "m6": 8.5,
-            "m8": 0.4,
-            "m10": 0.0,
-            "m12": 0.0
+            "m4": 43.7,
+            "m6": 29.4,
+            "m8": 14.9,
+            "m10": 4.5,
+            "m12": 1.1
           }
         }
       }
