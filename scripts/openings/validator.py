@@ -103,17 +103,21 @@ def validate_repertoire(
             elif legal_set is not None and best_uci not in legal_set:
                 errors.append(f"Player node {key}: illegal best move {best_uci}")
 
-            if not isinstance(delta, (int, float)) or delta > strict_delta + 1e-6:
-                errors.append(
-                    f"Player node {key}: best move {best_uci} deltaWin={delta} exceeds strict_delta={strict_delta}"
-                )
-
             if "sfDeltaWin" in best:
                 sf_delta = best.get("sfDeltaWin")
                 if not isinstance(sf_delta, (int, float)) or sf_delta > strict_delta + 1e-6:
                     errors.append(
                         f"Player node {key}: best move {best_uci} sfDeltaWin={sf_delta} exceeds strict_delta={strict_delta}"
                     )
+                max_disagree = max(5.0, strict_delta)
+                if not isinstance(delta, (int, float)) or delta > max_disagree + 1e-6:
+                    errors.append(
+                        f"Player node {key}: best move {best_uci} deltaWin={delta} exceeds max_disagree={max_disagree}"
+                    )
+            elif not isinstance(delta, (int, float)) or delta > strict_delta + 1e-6:
+                errors.append(
+                    f"Player node {key}: best move {best_uci} deltaWin={delta} exceeds strict_delta={strict_delta}"
+                )
 
             pv = best.get("pv", [])
             if not isinstance(pv, list) or len(pv) < 2:

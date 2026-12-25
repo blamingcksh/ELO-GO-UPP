@@ -262,9 +262,20 @@ class TestOpeningCompilerCore(unittest.TestCase):
         errs_pv = validate_repertoire(short_pv, strict_delta=0.5)
         self.assertTrue(any("short PV" in e for e in errs_pv))
 
-        # 2. sfDeltaWin > strict_delta
+        # 2. SF-sound disagreement passes; extreme deltaWin or unsound sfDeltaWin fails
+        ok_disagree = _make_valid_rep()
+        ok_disagree["nodes"]["start w KQkq"]["best"]["sfDeltaWin"] = 0.0
+        ok_disagree["nodes"]["start w KQkq"]["best"]["deltaWin"] = 2.3
+        self.assertEqual(validate_repertoire(ok_disagree, strict_delta=0.5), [])
+
+        bad_extreme = _make_valid_rep()
+        bad_extreme["nodes"]["start w KQkq"]["best"]["sfDeltaWin"] = 0.0
+        bad_extreme["nodes"]["start w KQkq"]["best"]["deltaWin"] = 5.5
+        self.assertTrue(any("max_disagree" in e for e in validate_repertoire(bad_extreme, strict_delta=0.5)))
+
         bad_sf = _make_valid_rep()
-        bad_sf["nodes"]["start w KQkq"]["best"]["sfDeltaWin"] = 0.8
+        bad_sf["nodes"]["start w KQkq"]["best"]["sfDeltaWin"] = 0.6
+        bad_sf["nodes"]["start w KQkq"]["best"]["deltaWin"] = 0.2
         errs_sf = validate_repertoire(bad_sf, strict_delta=0.5)
         self.assertTrue(any("sfDeltaWin" in e for e in errs_sf))
 
@@ -292,8 +303,9 @@ class TestOpeningCompilerCore(unittest.TestCase):
         self.assertTrue(any("Blunder plunge" in e for e in errs_p))
 
     def test_validator_catches_delta_cycle_and_size(self) -> None:
-        # 1. Soundness violation (> 0.5%)
+        # 1. Legacy soundness violation (> 0.5% without sfDeltaWin)
         bad_delta = _make_valid_rep()
+        bad_delta["nodes"]["start w KQkq"]["best"].pop("sfDeltaWin", None)
         bad_delta["nodes"]["start w KQkq"]["best"]["deltaWin"] = 0.9
         errs = validate_repertoire(bad_delta, strict_delta=0.5)
         self.assertTrue(any("exceeds strict_delta" in e for e in errs))

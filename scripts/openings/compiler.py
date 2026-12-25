@@ -560,9 +560,6 @@ class OpeningCompiler:
                 uci, b2, child_fen, is_priority_club, approx_drop, reply_uci, pv_list = item
                 sf_depth = self.profile.response_deep_sf_depth if is_priority_club else max(12, self.profile.response_deep_sf_depth - 2)
                 sf_chk = self.sf.verify_move(child_fen, depth=sf_depth)
-                if is_priority_club:
-                    lc0_nodes = self.profile.response_deep_lc0_nodes
-                    self.lc0.analyze(child_fen, nodes=lc0_nodes)
                 delta_win = approx_drop
                 if sf_chk.get("uci"):
                     reply_uci = sf_chk["uci"]
