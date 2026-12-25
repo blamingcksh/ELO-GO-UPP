@@ -3,10 +3,16 @@ import { Chess, type Move } from 'chess.js';
 import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
 import { RotateCcw, Swords } from 'lucide-react';
+import { createEmptyCard, Rating } from 'ts-fsrs';
 import { ChessBoard } from '../../components/ChessBoard';
+import {
+  closestSfPreset,
+  EngineOpponentControl,
+} from '../../components/EngineOpponentControl';
 import { SwipeNextPill } from '../../components/GestureControls';
 import { CORE_ENDGAMES } from '../../data/coreEndgames';
-import { db, updateSkillDna } from '../../db/database';
+import { db } from '../../db/database';
+import { recordPillarEvidence } from '../../engine/learnerModel';
 import { normalizeEloForMaia } from '../../engine/maiaAdapter';
 import { maiaEngine } from '../../engine/maiaEngine';
 import { applyUciMove, oppositeColor } from '../../engine/physics';
@@ -16,6 +22,12 @@ import {
   formatRapidClock,
   pickSparringOpponentElo,
 } from '../../engine/sparringEngine';
+import {
+  getCardRetrievability,
+  isLeechCard,
+  recordReviewLog,
+  scheduleCard,
+} from '../../engine/srsCore';
 import { scoreCpForColor, stockfish, winProbForColor } from '../../engine/stockfish';
 import { useSwipe } from '../../hooks/useGestures';
 import type { GameRecord, SparringPositionRecord } from '../../types';
@@ -53,10 +65,23 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
     });
   }, []);
 
-  const list = useMemo(
-    () => (source === 'my_games' && sparringPositions.length > 0 ? sparringPositions : CORE_ENDGAMES),
-    [source, sparringPositions]
-  );
+  const list = useMemo(() => {
+    const raw =
+      source === 'my_games' && sparringPositions.length > 0 ? sparringPositions : CORE_ENDGAMES;
+    if (source !== 'my_games' || sparringPositions.length === 0) return raw;
+    const now = Date.now();
+    return [...raw].sort((a, b) => {
+      const dueA = a.due ?? 0;
+      const dueB = b.due ?? 0;
+      const aIsDue = dueA <= now;
+      const bIsDue = dueB <= now;
+      if (aIsDue !== bIsDue) return aIsDue ? -1 : 1;
+      const rA = getCardRetrievability('conversion_sparring', a.card, now);
+      const rB = getCardRetrievability('conversion_sparring', b.card, now);
+      if (Math.abs(rA - rB) > 0.01) return rA - rB;
+      return dueA - dueB;
+    });
+  }, [source, sparringPositions]);
   const effectiveSource: ConvertSource =
     source === 'my_games' && sparringPositions.length > 0 ? 'my_games' : 'endgames';
 
@@ -71,9 +96,12 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
   const [status, setStatus] = useState<'playing' | 'won' | 'lost'>('playing');
   const [resultMsg, setResultMsg] = useState<string | null>(null);
   const [snapVersion, setSnapVersion] = useState(0);
-  const [opponentElo, setOpponentElo] = useState(() =>
-    pickSparringOpponentElo(current.targetElo ?? userElo, current.goal)
+  const defaultOppElo = pickSparringOpponentElo(current.targetElo ?? userElo, current.goal);
+  const [maiaElo, setMaiaElo] = useState(() =>
+    Math.min(1900, Math.max(1100, Math.round(normalizeEloForMaia(defaultOppElo, eloSource) / 100) * 100))
   );
+  const [sfElo, setSfElo] = useState<number | 'max'>(() => closestSfPreset(defaultOppElo));
+  const opponentElo = opponentMode === 'maia' ? maiaElo : sfElo === 'max' ? 2800 : sfElo;
 
   const domCountRef = useRef(0);
   const slippedCountRef = useRef(0);
@@ -101,7 +129,11 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
     setStatus('playing');
     setResultMsg(null);
     setSnapVersion((v) => v + 1);
-    setOpponentElo(pickSparringOpponentElo(rec.targetElo ?? userElo, rec.goal));
+    const nextOpp = pickSparringOpponentElo(rec.targetElo ?? userElo, rec.goal);
+    setMaiaElo(
+      Math.min(1900, Math.max(1100, Math.round(normalizeEloForMaia(nextOpp, eloSource) / 100) * 100))
+    );
+    setSfElo(closestSfPreset(nextOpp));
   };
 
   useEffect(() => {
@@ -152,17 +184,44 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
     sfx.play(outcome === 'won' ? 'solve' : 'wrong');
 
     if (current.kind !== 'CORE_ENDGAME' && typeof db.sparringPositions?.update === 'function') {
+      const now = new Date();
+      const baseCard = current.card ?? createEmptyCard(now);
+      const rBefore = getCardRetrievability('conversion_sparring', baseCard, now);
+      const grade = outcome === 'won' ? Rating.Good : Rating.Again;
+      const nextCard = scheduleCard('conversion_sparring', baseCard, grade, now).card;
+      const leech = isLeechCard(nextCard);
       await db.sparringPositions
         .update(current.id, {
           attempts: current.attempts + 1,
           solvedCount: current.solvedCount + (outcome === 'won' ? 1 : 0),
-          lastPlayedAt: Date.now(),
+          lastPlayedAt: now.getTime(),
+          card: nextCard,
+          due: nextCard.due.getTime(),
+          leech,
         })
         .catch(() => undefined);
+      void recordReviewLog({
+        cardId: current.id,
+        domain: 'conversion_sparring',
+        pillar: 'conversionClock',
+        rating: grade as 1 | 2 | 3 | 4,
+        elapsedMs: Math.max(0, Math.round(current.initialClockSec * 1000 - clockMs)),
+        hints: 0,
+        wasLapse: outcome === 'lost',
+        retrievabilityBefore: rBefore,
+        contextMode: 'sparring',
+        at: now.getTime(),
+      });
     }
 
-    const dnaKey = current.goal === 'hold' ? 'steelmanSurvival' : 'quietAttack';
-    await updateSkillDna(dnaKey, outcome === 'won' ? 22 : -10, outcome === 'won');
+    const legacyDnaKey = current.goal === 'hold' ? 'steelmanSurvival' : 'quietAttack';
+    await recordPillarEvidence('conversionClock', {
+      solved: outcome === 'won',
+      quality: outcome === 'won' ? 'good' : 'fail',
+      source: 'drill',
+      legacyDnaKey,
+      legacyDelta: outcome === 'won' ? 22 : -10,
+    });
     await onRefreshData();
   };
 
@@ -380,36 +439,17 @@ export const ConversionDrill: React.FC<ConversionDrillProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {maiaReady && (
-            <div className="inline-flex rounded-full bg-[#18201c] p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => {
-                  if (opponentMode !== 'stockfish') sfx.play('toggle');
-                  setOpponentMode('stockfish');
-                }}
-                className={`rounded-full px-2.5 py-1 font-medium transition cursor-pointer ${
-                  opponentMode === 'stockfish' ? 'bg-[#2a3730] text-[#e8ece6]' : 'text-[#a8b5ac]'
-                }`}
-              >
-                Stockfish
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (opponentMode !== 'maia') sfx.play('toggle');
-                  setOpponentMode('maia');
-                }}
-                className={`rounded-full px-2.5 py-1 font-medium transition cursor-pointer ${
-                  opponentMode === 'maia' ? 'bg-[#7fb069] font-semibold text-[#111614]' : 'text-[#a8b5ac]'
-                }`}
-              >
-                Maia
-              </button>
-            </div>
-          )}
+          <EngineOpponentControl
+            engine={opponentMode}
+            maiaReady={maiaReady}
+            maiaElo={maiaElo}
+            sfElo={sfElo}
+            onChangeEngine={setOpponentMode}
+            onChangeMaiaElo={setMaiaElo}
+            onChangeSfElo={setSfElo}
+          />
           <span className="rounded-full bg-[#212c26] px-2.5 py-1 font-mono text-[11px] text-[#c5d1c9]">
-            ~{opponentElo} · +{current.incrementSec}s
+            +{current.incrementSec}s
           </span>
           <span
             title="Clock starts on first move and pauses while engine replies"

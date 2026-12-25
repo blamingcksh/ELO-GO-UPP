@@ -281,17 +281,19 @@ async function getTrapCandidates(
 async function forgeTrapFromItem(
   item: CorpusItem,
   analyzer: EngineAnalyzer,
-  maiaOpts?: { userElo?: number | null; eloSource?: GameRecord['source'] | null; maiaPredictor?: MaiaMovePredictor }
+  maiaOpts?: { userElo?: number | null; eloSource?: GameRecord['source'] | null; maiaPredictor?: MaiaMovePredictor },
+  signal?: AbortSignal
 ): Promise<DynamicBaitChallenge | null> {
+  if (signal?.aborted) return null;
   const candidates = await getTrapCandidates(item.fen, item.pvUci[0] ?? '', maiaOpts);
-  if (candidates.length === 0) return null;
+  if (candidates.length === 0 || signal?.aborted) return null;
 
   let beforeWinMover: number | null = null;
   let moverColor: Color = 'w';
   try {
     const baseChess = new Chess(item.fen);
     moverColor = baseChess.turn() as Color;
-    const beforeRes = await analyzer.analyze(item.fen, { depth: 13, multiPv: 1, movetime: 800 });
+    const beforeRes = await analyzer.analyze(item.fen, { depth: 13, multiPv: 1, movetime: 800, signal });
     const beforeLine = beforeRes.lines[0];
     if (!beforeLine) return null;
     beforeWinMover = winProbForColor(beforeLine, moverColor, moverColor);
@@ -301,6 +303,7 @@ async function forgeTrapFromItem(
   }
 
   for (const cand of candidates.slice(0, 2)) {
+    if (signal?.aborted) return null;
     const sim = new Chess(item.fen);
     const mv = sim.move({ from: cand.from, to: cand.to, promotion: cand.promotion });
     if (!mv) continue;
@@ -309,7 +312,7 @@ async function forgeTrapFromItem(
     const afterTurn = sim.turn() as Color;
 
     try {
-      const afterRes = await analyzer.analyze(afterFen, { depth: 13, multiPv: 1, movetime: 800 });
+      const afterRes = await analyzer.analyze(afterFen, { depth: 13, multiPv: 1, movetime: 800, signal });
       const line = afterRes.lines[0];
       if (!line || line.pv.length === 0) continue;
 
@@ -387,10 +390,12 @@ function forgeRealFromLibraryItem(item: CorpusItem): DynamicBaitChallenge | null
 
 async function forgeRealFromUserPosition(
   item: CorpusItem,
-  analyzer: EngineAnalyzer
+  analyzer: EngineAnalyzer,
+  signal?: AbortSignal
 ): Promise<DynamicBaitChallenge | null> {
+  if (signal?.aborted) return null;
   try {
-    const res = await analyzer.analyze(item.fen, { depth: 13, multiPv: 1, movetime: 800 });
+    const res = await analyzer.analyze(item.fen, { depth: 13, multiPv: 1, movetime: 800, signal });
     const line = res.lines[0];
     if (!line || !res.bestMove || line.pv.length < 2) return null;
 
@@ -431,11 +436,12 @@ async function forgeRealFromUserPosition(
 
 export async function forgeAntiEinstellungFromItem(
   item: CorpusItem,
-  analyzer: EngineAnalyzer = stockfish
+  analyzer: EngineAnalyzer = stockfish,
+  signal?: AbortSignal
 ): Promise<DynamicBaitChallenge | null> {
-  if (item.pvUci.length < 2) return null;
+  if (item.pvUci.length < 2 || signal?.aborted) return null;
   try {
-    const res = await analyzer.analyze(item.fen, { depth: 14, multiPv: 3, movetime: 1000 });
+    const res = await analyzer.analyze(item.fen, { depth: 14, multiPv: 3, movetime: 1000, signal });
     if (res.lines.length < 2) return null;
     const [line1, line2] = res.lines;
     const bestUci = line1.pv[0];
@@ -497,6 +503,7 @@ export async function generateBaitChallenge(params: {
   eloSource?: GameRecord['source'] | null;
   maiaPredictor?: MaiaMovePredictor;
   analyzer?: EngineAnalyzer;
+  signal?: AbortSignal;
 }): Promise<DynamicBaitChallenge> {
   const {
     libraryPool,
@@ -504,7 +511,7 @@ export async function generateBaitChallenge(params: {
     userBaits,
     curatedBaits,
     source,
-    roundIdx,
+    roundIdx: _roundIdx,
     seenIds,
     wantSound = Math.random() < 0.5,
     modeFilter = 'all',
@@ -512,17 +519,16 @@ export async function generateBaitChallenge(params: {
     eloSource,
     maiaPredictor,
     analyzer = stockfish,
+    signal,
   } = params;
   const maiaOpts = maiaPredictor ? { userElo, eloSource, maiaPredictor } : undefined;
 
-  const tryAntiEinstellung =
-    modeFilter === 'beat_good_move' || (modeFilter === 'all' && roundIdx % 4 === 2);
-
-  if (tryAntiEinstellung && libraryPool.length > 0) {
+  // Explicit "beat_good_move" mode requires MultiPV Stockfish forging
+  if (modeFilter === 'beat_good_move' && libraryPool.length > 0 && !signal?.aborted) {
     const shuffled = shuffleCopy(libraryPool.filter((c) => c.pvUci.length >= 2));
-    const maxTries = modeFilter === 'beat_good_move' ? 8 : 4;
-    for (const item of shuffled.slice(0, maxTries)) {
-      const forged = await forgeAntiEinstellungFromItem(item, analyzer);
+    for (const item of shuffled.slice(0, 8)) {
+      if (signal?.aborted) break;
+      const forged = await forgeAntiEinstellungFromItem(item, analyzer, signal);
       if (forged && !seenIds.has(forged.id)) {
         seenIds.add(forged.id);
         return forged;
@@ -530,25 +536,50 @@ export async function generateBaitChallenge(params: {
     }
   }
 
-  const tryUserGames = source === 'my_games' || (source === 'mix' && roundIdx % 3 === 0);
-
-  if (tryUserGames) {
+  // 1. Precomputed user game baits FIRST (0 ms, zero Stockfish)
+  if (source === 'my_games' || source === 'mix') {
     const unseenBaits = shuffleCopy(userBaits.filter((b) => !seenIds.has(b.id)));
     const matchingBait =
-      unseenBaits.find((b) => b.isSound === wantSound) ??
-      (source === 'my_games' ? unseenBaits[0] : undefined);
+      unseenBaits.find((b) => b.isSound === wantSound) ?? unseenBaits[0];
     if (matchingBait) {
       seenIds.add(matchingBait.id);
       return matchingBait;
     }
+  }
 
+  // 2. Instant library "real" moves (0 ms, zero Stockfish) when sound desired
+  if (source !== 'my_games' && wantSound && libraryPool.length > 0) {
+    const shuffledLib = shuffleCopy(libraryPool);
+    for (const libItem of shuffledLib.slice(0, 40)) {
+      if (libItem.pvUci.length < 2 || seenIds.has(`dyn-real-${libItem.id}`)) continue;
+      const picked = forgeRealFromLibraryItem(libItem);
+      if (picked) {
+        seenIds.add(picked.id);
+        return picked;
+      }
+    }
+  }
+
+  // 3. Precomputed curated baits (0 ms, zero Stockfish)
+  if (source !== 'my_games') {
+    const unseenCurated = shuffleCopy(curatedBaits.filter((b) => !seenIds.has(b.id)));
+    const chosenCurated = unseenCurated.find((b) => b.isSound === wantSound) ?? unseenCurated[0];
+    if (chosenCurated) {
+      seenIds.add(chosenCurated.id);
+      return wrapCuratedBait(chosenCurated);
+    }
+  }
+
+  // 4. Stockfish forging ONLY when precomputed user/curated baits are exhausted
+  if (!signal?.aborted && (source === 'my_games' || source === 'mix') && userPool.length > 0) {
     const unseenUserPositions = shuffleCopy(
       userPool.filter((u) => !seenIds.has(`dyn-trap-${u.id}`) && !seenIds.has(`dyn-user-real-${u.id}`))
     );
     for (const uItem of unseenUserPositions.slice(0, 4)) {
+      if (signal?.aborted) break;
       const forged = wantSound
-        ? await forgeRealFromUserPosition(uItem, analyzer)
-        : await forgeTrapFromItem(uItem, analyzer, maiaOpts);
+        ? await forgeRealFromUserPosition(uItem, analyzer, signal)
+        : await forgeTrapFromItem(uItem, analyzer, maiaOpts, signal);
       if (forged && !seenIds.has(forged.id)) {
         seenIds.add(forged.id);
         return forged;
@@ -556,39 +587,22 @@ export async function generateBaitChallenge(params: {
     }
   }
 
-  // Library / Curated route (~25% curated mix, ~75% dynamic from 1,552-puzzle library)
-  const useCuratedFirst = Math.random() < 0.25;
-  if (!useCuratedFirst && libraryPool.length > 0) {
-    if (wantSound) {
-      const shuffledLib = shuffleCopy(libraryPool);
-      for (const libItem of shuffledLib.slice(0, 40)) {
-        if (libItem.pvUci.length < 2 || seenIds.has(`dyn-real-${libItem.id}`)) continue;
-        const picked = forgeRealFromLibraryItem(libItem);
-        if (picked) {
-          seenIds.add(picked.id);
-          return picked;
-        }
-      }
-    } else {
-      const shuffledLib = shuffleCopy(libraryPool);
-      for (const libItem of shuffledLib.slice(0, 5)) {
-        const forgedTrap = await forgeTrapFromItem(libItem, analyzer, maiaOpts);
-        if (forgedTrap && !seenIds.has(forgedTrap.id)) {
-          seenIds.add(forgedTrap.id);
-          return forgedTrap;
-        }
+  if (!signal?.aborted && libraryPool.length > 0) {
+    const shuffledLib = shuffleCopy(libraryPool);
+    for (const libItem of shuffledLib.slice(0, 4)) {
+      if (signal?.aborted) break;
+      const forgedTrap = await forgeTrapFromItem(libItem, analyzer, maiaOpts, signal);
+      if (forgedTrap && !seenIds.has(forgedTrap.id)) {
+        seenIds.add(forgedTrap.id);
+        return forgedTrap;
       }
     }
   }
 
-  // Fallback to unseen curated baits matching wantSound (or any curated bait)
-  let unseenCurated = shuffleCopy(curatedBaits.filter((b) => !seenIds.has(b.id)));
-  if (unseenCurated.length === 0) {
-    for (const b of curatedBaits) seenIds.delete(b.id);
-    unseenCurated = shuffleCopy(curatedBaits);
-  }
-  const chosenCurated =
-    unseenCurated.find((b) => b.isSound === wantSound) ?? unseenCurated[0] ?? curatedBaits[0];
+  // Final wrap-around over curated baits
+  for (const b of curatedBaits) seenIds.delete(b.id);
+  const pool = shuffleCopy(curatedBaits);
+  const chosenCurated = pool.find((b) => b.isSound === wantSound) ?? pool[0] ?? curatedBaits[0];
   seenIds.add(chosenCurated.id);
   return wrapCuratedBait(chosenCurated);
 }

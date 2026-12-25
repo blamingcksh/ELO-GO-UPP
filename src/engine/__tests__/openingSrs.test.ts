@@ -10,6 +10,8 @@ import {
   isTroubleSpot,
   MAX_ACTIVE_LEARNING,
   pickNextSrsCard,
+  RETEST_GAP_CARDS,
+  RETEST_MIN_TIME_MS,
   summarizeSrsState,
 } from '../openingSrs';
 import { createInitialProgress } from '../openingTrainer';
@@ -97,32 +99,27 @@ function makeChainRep(): CompiledRepertoire {
 
 describe('openingSrs', () => {
   it('computes personal pace ignoring guided views and clamping extremes', () => {
-    // Sparse data -> 3000ms default
     expect(computePersonalPaceMs([])).toBe(3000);
 
     const base = createInitialProgress('chain-rep', 'p0', new Date(1000));
-    // Guided samples should be ignored
     const guidedOnly: RepertoireProgressRecord = {
       ...base,
       recentResults: Array.from({ length: 10 }, (_, i) => ({ ok: true, ms: 900, at: i, guided: true })),
     };
     expect(computePersonalPaceMs([guidedOnly])).toBe(3000);
 
-    // Very fast unguided -> clamped to 1800ms
     const fast: RepertoireProgressRecord = {
       ...base,
       recentResults: Array.from({ length: 10 }, (_, i) => ({ ok: true, ms: 1000, at: i })),
     };
     expect(computePersonalPaceMs([fast])).toBe(1800);
 
-    // Very slow unguided -> clamped to 4500ms
     const slow: RepertoireProgressRecord = {
       ...base,
       recentResults: Array.from({ length: 10 }, (_, i) => ({ ok: true, ms: 9000, at: i })),
     };
     expect(computePersonalPaceMs([slow])).toBe(4500);
 
-    // Mid-range unguided -> exact median
     const mid: RepertoireProgressRecord = {
       ...base,
       recentResults: Array.from({ length: 9 }, (_, i) => ({ ok: true, ms: 2400 + i * 100, at: i })),
@@ -130,7 +127,7 @@ describe('openingSrs', () => {
     expect(computePersonalPaceMs([mid])).toBe(2800);
   });
 
-  it('transitions new -> guided -> unguided pass/miss accurately', () => {
+  it('caps guided->immediate recall at Good and derives stage strictly from FSRS card state', () => {
     const now = new Date('2026-12-24T12:00:00Z');
     const paceMs = 3000;
 
@@ -149,26 +146,28 @@ describe('openingSrs', () => {
     expect(g.record.stage).toBe('learning');
     expect(g.record.guidedViews).toBe(1);
     expect(g.record.attempts).toBe(0);
+    expect(RETEST_GAP_CARDS).toBe(4);
 
-    // 2. Unguided fast recall graduates with Easy interval
+    // 2. Fast unguided recall right after guided encoding is capped at Good ('solid') & stays learning
     const pass = applySrsAttempt({
       existing: g.record,
       repId: 'chain-rep',
       nodeKey: 'p0',
       mode: 'unguided',
       outcome: 'perfect',
-      elapsedMs: 1500,
+      elapsedMs: 1000,
       paceMs,
       now,
     });
-    expect(pass.rating).toBe('instant');
+    expect(pass.rating).toBe('solid');
     expect(pass.needsSessionRetest).toBe(false);
-    expect(pass.record.stage).toBe('graduated');
+    expect(pass.record.stage).toBe('learning');
     expect(pass.record.attempts).toBe(1);
     expect(pass.record.correct).toBe(1);
-    expect(pass.nextIntervalLabel).toContain('Next review in');
+    expect(pass.record.due - now.getTime()).toBeLessThan(86_400_000);
 
-    // 3. Unguided slow recall -> Hard
+    // 3. Unguided slow recall -> Hard (sandbox bypassed because due <= now)
+    const afterDue = new Date(pass.record.due + 60_000);
     const slow = applySrsAttempt({
       existing: pass.record,
       repId: 'chain-rep',
@@ -177,14 +176,14 @@ describe('openingSrs', () => {
       outcome: 'perfect',
       elapsedMs: 6500,
       paceMs,
-      now: new Date(now.getTime() + 86_400_000),
+      now: afterDue,
     });
     expect(slow.rating).toBe('slow');
     expect(slow.needsSessionRetest).toBe(false);
 
     // 4. Unguided miss -> learning, records lastWrongUci, queues retest
     const miss = applySrsAttempt({
-      existing: pass.record,
+      existing: slow.record,
       repId: 'chain-rep',
       nodeKey: 'p0',
       mode: 'unguided',
@@ -192,7 +191,7 @@ describe('openingSrs', () => {
       elapsedMs: 4000,
       paceMs,
       playedWrongUci: 'd2d3',
-      now: new Date(now.getTime() + 2 * 86_400_000),
+      now: new Date(slow.record.due + 60_000),
     });
     expect(miss.rating).toBe('missed');
     expect(miss.needsSessionRetest).toBe(true);
@@ -236,13 +235,12 @@ describe('openingSrs', () => {
     expect(formatInterval(21 * 86_400_000)).toBe('in 3 weeks');
   });
 
-  it('chains new moves up to MAX_ACTIVE_LEARNING then switches to unguided re-test', () => {
+  it('chains new moves up to MAX_ACTIVE_LEARNING then honors persisted gap before retest', () => {
     const rep = makeChainRep();
     const prog = new Map<string, RepertoireProgressRecord>();
     const session = createSrsSessionState();
     const now = Date.now();
 
-    // First card is root p0, guided new move
     const c1 = pickNextSrsCard({
       rep,
       band: 'b4',
@@ -257,7 +255,6 @@ describe('openingSrs', () => {
     expect(c1?.guided).toBe(true);
     expect(c1?.reason).toBe('new');
 
-    // Teach p0, p2, p4 (MAX_ACTIVE_LEARNING = 3)
     const keys = ['p0', 'p2', 'p4'];
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
@@ -272,7 +269,11 @@ describe('openingSrs', () => {
       });
       prog.set(r.record.id, r.record);
       session.cardsDone++;
-      session.retestQueue.set(k, { readyAt: session.cardsDone + 2, wasMiss: false });
+      session.retestQueue.set(k, {
+        readyAt: session.cardsDone + RETEST_GAP_CARDS,
+        readyAfterMs: now + RETEST_MIN_TIME_MS,
+        wasMiss: false,
+      });
 
       const nxt = pickNextSrsCard({
         rep,
@@ -290,7 +291,7 @@ describe('openingSrs', () => {
         expect(nxt?.guided).toBe(true);
         expect(nxt?.reason).toBe('new');
       } else {
-        // After 3rd new move, must pause/switch to re-test p0 without arrow
+        // After MAX_ACTIVE_LEARNING, p6 (still unseen) is gated and p0 is queued as earliest fallback
         expect(nxt?.kind).toBe('switch');
         expect(nxt?.nextNodeKey).toBe('p0');
         expect(nxt?.guided).toBe(false);
@@ -305,7 +306,6 @@ describe('openingSrs', () => {
     const session = createSrsSessionState();
     const now = Date.now();
 
-    // Teach only p0 -> p4 is NOT eligible yet (p2 unseen)
     const g0 = applySrsAttempt({
       repId: rep.id,
       nodeKey: 'p0',
@@ -331,7 +331,6 @@ describe('openingSrs', () => {
     });
     expect(pickWithoutPrereq?.nextNodeKey).not.toBe('p4');
 
-    // Once p2 is seen, leak at p4 jumps to front
     const g2 = applySrsAttempt({
       repId: rep.id,
       nodeKey: 'p2',
@@ -355,7 +354,6 @@ describe('openingSrs', () => {
     expect(pickWithPrereq?.nextNodeKey).toBe('p4');
     expect(pickWithPrereq?.reason).toBe('game_leak');
 
-    // Real-game leak detection & clearing after clean unguided answer
     const game: GameRecord = {
       id: 'g1',
       source: 'lichess',
@@ -386,7 +384,6 @@ describe('openingSrs', () => {
     const clearedLeaks = buildActiveGameLeakMap([game], rep, new Map([[solvedAfter.record.id, solvedAfter.record]]));
     expect(clearedLeaks.has('p0')).toBe(false);
 
-    // summarizeSrsState counts learned, due, and trouble nodes
     const missRec: RepertoireProgressRecord = {
       ...g2.record,
       attempts: 3,
@@ -401,8 +398,8 @@ describe('openingSrs', () => {
       ],
     };
     const summaryMap = new Map<string, RepertoireProgressRecord>([
-      [g0.record.id, g0.record], // learning, 0 attempts -> due=1, learned=0
-      [missRec.id, missRec], // trouble, 3 attempts -> due=2, learned=1
+      [g0.record.id, g0.record],
+      [missRec.id, missRec],
     ]);
     const summary = summarizeSrsState(rep, summaryMap, 3000, now);
     expect(summary.total).toBe(4);

@@ -1,32 +1,40 @@
 import React, { useMemo, useState } from 'react';
-import { Play, Sparkles } from 'lucide-react';
+import { createEmptyCard } from 'ts-fsrs';
+import { Play, Sparkles, Zap } from 'lucide-react';
 import { db } from '../../db/database';
 import { formatUciMove, useNotationStyle } from '../../engine/notation';
 import {
   auditGameAgainstRepertoire,
+  createPatchFromCompiledCard,
   generateDevicePatch,
   type GameRepertoireAudit,
 } from '../../engine/openingClosedLoop';
 import { sfx } from '../../engine/soundHaptics';
 import type {
   CompiledRepertoire,
+  CustomRepertoirePatch,
   CustomRepertoireRecord,
   GameRecord,
+  RepertoireProgressRecord,
 } from '../../types';
 
 interface RecentGamesViewProps {
   games: GameRecord[];
   rep: CompiledRepertoire;
+  progressMap: Map<string, RepertoireProgressRecord>;
   customReps: CustomRepertoireRecord[];
   onCustomRepsChange: (next: CustomRepertoireRecord[]) => void;
+  onSaveProgress: (rec: RepertoireProgressRecord) => Promise<void>;
   onPracticeNode: (nodeKey: string) => void;
 }
 
 export const RecentGamesView: React.FC<RecentGamesViewProps> = ({
   games,
   rep,
+  progressMap,
   customReps,
   onCustomRepsChange,
+  onSaveProgress,
   onPracticeNode,
 }) => {
   const notationStyle = useNotationStyle();
@@ -36,42 +44,67 @@ export const RecentGamesView: React.FC<RecentGamesViewProps> = ({
   const audits = useMemo<GameRepertoireAudit[]>(() => {
     const out: GameRepertoireAudit[] = [];
     for (const g of games) {
-      const a = auditGameAgainstRepertoire(g, rep);
+      const a = auditGameAgainstRepertoire(g, rep, progressMap);
       if (a && a.exitReason !== 'completed') out.push(a);
     }
     return out.slice(0, 12);
-  }, [games, rep]);
+  }, [games, rep, progressMap]);
+
+  const persistPatchAndSeedSrs = async (audit: GameRepertoireAudit, patch: CustomRepertoirePatch) => {
+    const id = `custom-${rep.id}`;
+    const existing = customReps.find((c) => c.id === id);
+    const nextRec: CustomRepertoireRecord = {
+      id,
+      repId: rep.id,
+      color: rep.color,
+      name: `${rep.name} (Added fixes)`,
+      patches: [...(existing?.patches ?? []).filter((p) => p.nodeKey !== patch.nodeKey), patch],
+      updatedAt: Date.now(),
+    };
+    await db.customRepertoires.put(nextRec);
+    onCustomRepsChange([...customReps.filter((c) => c.id !== id), nextRec]);
+
+    const now = new Date();
+    const progId = `${rep.id}|${patch.nodeKey}`;
+    const existingProg = progressMap.get(progId);
+    await onSaveProgress({
+      id: progId,
+      repId: rep.id,
+      nodeKey: patch.nodeKey,
+      card: existingProg?.card ?? createEmptyCard(now),
+      recentResults: existingProg?.recentResults ?? [],
+      attempts: existingProg?.attempts ?? 0,
+      correct: existingProg?.correct ?? 0,
+      locked: false,
+      due: now.getTime(),
+      stage: 'learning',
+      source: 'custom_patch',
+    });
+
+    sfx.play('solve');
+    const oppMove = audit.exitMoveUci
+      ? formatUciMove(audit.exitFen, audit.exitMoveUci, notationStyle)
+      : 'that move';
+    const replyMove = formatUciMove(patch.fen, patch.replyUci, notationStyle);
+    const srcLabel = patch.source === 'compiled_card' ? 'GM reply' : 'fix';
+    setPatchMsg(
+      `Saved ${srcLabel} for move ${audit.exitMoveNumber}: against ${oppMove}, play ${replyMove} (added to Practice).`
+    );
+  };
 
   const handleFindBestReply = async (audit: GameRepertoireAudit) => {
     if (patchingGameId) return;
     setPatchingGameId(audit.gameId);
     setPatchMsg(null);
     try {
-      const patch = await generateDevicePatch(audit, 16);
+      const patch = audit.compiledCard
+        ? createPatchFromCompiledCard(audit, audit.compiledCard)
+        : await generateDevicePatch(audit, 16);
       if (!patch) {
         setPatchMsg('Could not find a reply for that position.');
         return;
       }
-      const id = `custom-${rep.id}`;
-      const existing = customReps.find((c) => c.id === id);
-      const nextRec: CustomRepertoireRecord = {
-        id,
-        repId: rep.id,
-        color: rep.color,
-        name: `${rep.name} (Added fixes)`,
-        patches: [...(existing?.patches ?? []).filter((p) => p.nodeKey !== patch.nodeKey), patch],
-        updatedAt: Date.now(),
-      };
-      await db.customRepertoires.put(nextRec);
-      onCustomRepsChange([...customReps.filter((c) => c.id !== id), nextRec]);
-      sfx.play('solve');
-      const oppMove = audit.exitMoveUci
-        ? formatUciMove(audit.exitFen, audit.exitMoveUci, notationStyle)
-        : 'that move';
-      const replyMove = formatUciMove(patch.fen, patch.replyUci, notationStyle);
-      setPatchMsg(
-        `Saved a fix for move ${audit.exitMoveNumber}: against ${oppMove}, play ${replyMove}.`
-      );
+      await persistPatchAndSeedSrs(audit, patch);
     } finally {
       setPatchingGameId(null);
     }
@@ -140,8 +173,16 @@ export const RecentGamesView: React.FC<RecentGamesViewProps> = ({
                   onClick={() => void handleFindBestReply(a)}
                   className="flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-[#212c26] px-3.5 text-xs font-semibold text-[#d4b483] transition hover:bg-[#2a3730] disabled:opacity-45 cursor-pointer"
                 >
-                  <Sparkles className="h-3 w-3" />
-                  {patchingGameId === a.gameId ? 'Checking…' : 'Find best reply'}
+                  {a.compiledCard ? (
+                    <Zap className="h-3 w-3 text-[#7fb069]" />
+                  ) : (
+                    <Sparkles className="h-3 w-3" />
+                  )}
+                  {patchingGameId === a.gameId
+                    ? 'Checking…'
+                    : a.compiledCard
+                      ? 'Save GM reply'
+                      : 'Find best reply'}
                 </button>
               )}
             </div>

@@ -1,4 +1,5 @@
 import type { CompiledRepertoire, OpeningManifest } from '../types';
+import { isConstrainedMobileDevice } from './stockfish';
 
 export const OPENINGS_CACHE_NAME = 'elo-go-upp-openings-v2';
 export const OPENINGS_PROGRESS_VERSION = '2';
@@ -6,6 +7,15 @@ export const OPENINGS_PROGRESS_VERSION_KEY = 'elo_go_upp_openings_progress_versi
 
 const memoryRepCache = new Map<string, CompiledRepertoire>();
 let cacheCleanupDone = false;
+
+/**
+ * Bounded LRU capacity for parsed opening JSON trees:
+ * - 1 active repertoire on constrained mobile / 4 GB iPad
+ * - 2 on desktop
+ */
+export function getOpeningCacheLimit(isMobile = isConstrainedMobileDevice()): number {
+  return isMobile ? 1 : 2;
+}
 
 async function cleanupLegacyOpeningCaches(): Promise<void> {
   if (cacheCleanupDone || typeof window === 'undefined' || !('caches' in window)) return;
@@ -61,11 +71,22 @@ export async function loadCompiledRepertoire(
   bypassCache = false
 ): Promise<CompiledRepertoire | null> {
   const file = fileOrId.endsWith('.json') ? fileOrId : `rep-${fileOrId}.json`;
+  const limit = getOpeningCacheLimit();
   if (!bypassCache && memoryRepCache.has(file)) {
-    return memoryRepCache.get(file)!;
+    const hit = memoryRepCache.get(file)!;
+    // Refresh LRU order
+    memoryRepCache.delete(file);
+    memoryRepCache.set(file, hit);
+    return hit;
   }
   const rep = await fetchJsonWithCache<CompiledRepertoire>(file, bypassCache);
   if (!rep || !rep.nodes || !rep.root) return null;
+  memoryRepCache.delete(file);
+  while (memoryRepCache.size >= limit) {
+    const oldestKey = memoryRepCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    memoryRepCache.delete(oldestKey);
+  }
   memoryRepCache.set(file, rep);
   return rep;
 }

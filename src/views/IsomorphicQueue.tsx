@@ -6,13 +6,15 @@ import type { Key } from 'chessground/types';
 import { ChessBoard } from '../components/ChessBoard';
 import { HoldButton, SwipeNextPill } from '../components/GestureControls';
 import { InteractiveLinePlayer } from '../components/InteractiveLinePlayer';
-import { incrementSessionsCompleted, updateSkillDna } from '../db/database';
+import { incrementSessionsCompleted } from '../db/database';
 import {
   formatNextDue,
   gradeAndAdvanceCard,
   resolveReviewDrill,
+  sortDueFsrsCards,
   type ResolvedFsrsDrill,
 } from '../engine/fsrsManager';
+import { recordPillarEvidence } from '../engine/learnerModel';
 import {
   formatDrillTitle,
   formatMotifLabel,
@@ -26,6 +28,7 @@ import {
   formatNudgeFeedback,
   formatRejectReasonDetail,
   judgeStandardPuzzleMove,
+  judgeSteelmanMove,
   type PuzzleEvalBaseline,
 } from '../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
@@ -43,6 +46,8 @@ interface IsomorphicQueueProps {
   repeatSeconds?: number;
   thinkLockSeconds?: number;
   targetRating?: number;
+  hideModeBar?: boolean;
+  onBackToTrain?: () => void;
   onRefreshData: () => Promise<void>;
   onGoToAutopsy: () => void;
 }
@@ -73,6 +78,8 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   repeatSeconds = 25,
   thinkLockSeconds = 0,
   targetRating,
+  hideModeBar = false,
+  onBackToTrain,
   onRefreshData,
   onGoToAutopsy,
 }) => {
@@ -82,7 +89,11 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
   const [earlyIdx, setEarlyIdx] = useState(0);
   const [pinnedCardId, setPinnedCardId] = useState<string | null>(null);
   const now = nowProp ?? Date.now();
-  const dueCards = useMemo(() => allCards.filter((c) => c.due <= now), [allCards, now]);
+  const dueCards = useMemo(
+    () => sortDueFsrsCards(allCards.filter((c) => c.due <= now), now),
+    [allCards, now]
+  );
+  const isPracticeSandbox = dueCards.length === 0 && practiceEarly;
   const activePool = dueCards.length > 0 ? dueCards : practiceEarly ? allCards : [];
 
   const stageCounts = useMemo(() => {
@@ -329,15 +340,19 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
     const clean = !failed && wrongCount === 0 && totalHints === 0 && secondsLeft > 0;
     const wasLastDue = dueCards.length === 1 && dueCards[0]?.id === activeCard.id;
 
-    const { updated, rating } = await gradeAndAdvanceCard(
+    const targetUserPlies = Math.max(1, Math.min(3, Math.ceil(drill.pvUci.length / 2)));
+    const { updated, rating, sandbox } = await gradeAndAdvanceCard(
       activeCard,
       {
         solvedFirstTry: !failed && wrongCount === 0,
-        hintsUsed: failed ? 2 : totalHints,
+        hintsUsed: totalHints,
+        failed,
+        targetUserPlies,
         timeTakenSec: timeTaken,
         timeLimitSec: timeLimit,
       },
-      drill.corpusId
+      drill.corpusId,
+      { practiceAheadSandbox: isPracticeSandbox }
     );
     const ratingNames: Record<number, string> = {
       1: 'Retry soon',
@@ -348,14 +363,21 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
     if (!failed) {
       sfx.play('solve');
     }
-    setGradeLabel(`${ratingNames[rating] ?? 'Saved'} · Next: ${STAGE_LABEL[updated.stage]}`);
-    setNextDueText(formatNextDue(updated.due));
-    await updateSkillDna(
-      'isomorphicTransfer',
-      failed || secondsLeft === 0 ? -10 : clean ? 18 : 6,
-      !failed
+    setGradeLabel(
+      sandbox
+        ? 'Sandbox · schedule preserved'
+        : `${ratingNames[rating] ?? 'Saved'} · Next: ${STAGE_LABEL[updated.stage]}`
     );
-    if (wasLastDue) {
+    setNextDueText(sandbox ? 'Unchanged' : formatNextDue(updated.due));
+    const pillar = activeCard.cardKind === 'steelman_defense' ? 'conversionClock' : 'tacticalSpeed';
+    await recordPillarEvidence(pillar, {
+      solved: !failed,
+      quality: failed ? 'fail' : clean ? 'perfect' : 'hard',
+      source: 'srs',
+      legacyDnaKey: activeCard.cardKind === 'steelman_defense' ? 'steelmanSurvival' : 'isomorphicTransfer',
+      legacyDelta: failed || secondsLeft === 0 ? -10 : clean ? 18 : 6,
+    });
+    if (wasLastDue && !sandbox) {
       await incrementSessionsCompleted();
     }
     await onRefreshData();
@@ -398,6 +420,87 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
     const targetUserPlies = Math.max(1, Math.min(3, Math.ceil(drill.pvUci.length / 2)));
     setCheckingEngine(true);
     try {
+      const isSteelman = activeCard?.cardKind === 'steelman_defense';
+      if (isSteelman) {
+        const sRes = await judgeSteelmanMove({
+          fen,
+          from,
+          to,
+          promotion,
+          sideToPlay: orientation,
+          bestPvUci: activePv,
+          steelmanPliesDone: pliesProved,
+          onOriginalPv: pvStep === 0 || playedLineRef.current.length === 0,
+          startFen: drill.fen,
+          precomputedLines: drill.precomputedLines,
+          precomputedBranches: drill.precomputedBranches,
+          signal: controller.signal,
+        });
+        if (runId !== activeRunIdRef.current) return;
+        if (sRes.outcome === 'illegal') {
+          setSnapVersion((v) => v + 1);
+          return;
+        }
+        if (sRes.outcome === 'engine_error') {
+          setSnapVersion((v) => v + 1);
+          setFeedback({ type: 'info', text: sRes.message });
+          return;
+        }
+        if (sRes.outcome === 'wrong') {
+          sfx.play('wrong');
+          setSnapVersion((v) => v + 1);
+          const nextWrong = wrongCount + 1;
+          setWrongCount(nextWrong);
+          if (nextWrong >= MAX_STRIKES) {
+            await finishCard(2, true, 'strikes');
+            return;
+          }
+          setFeedback({
+            type: 'error',
+            text: `${formatMove(sRes.move, { style: notationStyle })} drops ${sRes.dropPct.toFixed(0)}% (1 try left)`,
+          });
+          return;
+        }
+        playChessMoveSound(sRes.move, sRes.inCheck);
+        setFen(sRes.nextFen);
+        setLastMove(sRes.oppLastMove ?? sRes.lastMove);
+        setFeedback(null);
+        const stepMoves = [moveToUci(sRes.move)];
+        if (sRes.oppMove) stepMoves.push(moveToUci(sRes.oppMove));
+        const nextPlayed = [...playedLineRef.current, ...stepMoves];
+        playedLineRef.current = nextPlayed;
+        setPlayedLineUci(nextPlayed);
+
+        if (sRes.outcome === 'solved') {
+          if (sRes.oppMove) {
+            if (replySoundTimerRef.current !== null) window.clearTimeout(replySoundTimerRef.current);
+            replySoundTimerRef.current = window.setTimeout(
+              () => playChessMoveSound(sRes.oppMove!, Boolean(sRes.oppInCheck)),
+              110
+            );
+          }
+          branchContinuationRef.current = [];
+          setBranchContinuationPv([]);
+          setPliesProved(sRes.userMovesSurvived);
+          setFeedback({
+            type: 'success',
+            text: `Held (${formatMove(sRes.move, { style: notationStyle, inCheck: sRes.inCheck })})`,
+          });
+          await finishCard(hintsUsed, false);
+          return;
+        }
+        if (replySoundTimerRef.current !== null) window.clearTimeout(replySoundTimerRef.current);
+        replySoundTimerRef.current = window.setTimeout(
+          () => playChessMoveSound(sRes.oppMove, sRes.oppInCheck),
+          110
+        );
+        branchContinuationRef.current = sRes.nextContinuationPv;
+        setBranchContinuationPv(sRes.nextContinuationPv);
+        setPliesProved(sRes.nextSteelmanPlies);
+        setFeedback({ type: 'info', text: 'Keep holding' });
+        return;
+      }
+
       const res = await judgeStandardPuzzleMove({
         fen,
         from,
@@ -518,7 +621,23 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
     }
   };
 
-  const modeBar = (
+  const modeBar = hideModeBar ? (
+    onBackToTrain ? (
+      <div className="mb-4 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            sfx.play('toggle');
+            onBackToTrain();
+          }}
+          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#18201c] px-3 text-xs font-medium text-[#b8c6bd] transition hover:bg-[#212c26] hover:text-[#e8ece6] cursor-pointer"
+        >
+          ← Train
+        </button>
+        <span className="font-mono text-xs text-[#85948b]">Tactics SRS</span>
+      </div>
+    ) : null
+  ) : (
     <div className="mb-4 flex items-center justify-between gap-2">
       <div className="inline-flex rounded-full bg-[#18201c] p-1 text-xs">
         <button
@@ -691,13 +810,22 @@ export const IsomorphicQueue: React.FC<IsomorphicQueueProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <span
                     className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                      activeCard.stage === 'ANCHOR'
-                        ? 'bg-[#d96b52]/20 text-[#f08c75]'
-                        : 'bg-[#7fb069]/20 text-[#9ad082]'
+                      activeCard.cardKind === 'steelman_defense'
+                        ? 'bg-[#d4b483]/20 text-[#d4b483]'
+                        : activeCard.stage === 'ANCHOR'
+                          ? 'bg-[#d96b52]/20 text-[#f08c75]'
+                          : 'bg-[#7fb069]/20 text-[#9ad082]'
                     }`}
                   >
-                    {STAGE_LABEL[activeCard.stage]}
+                    {activeCard.cardKind === 'steelman_defense'
+                      ? 'Survival Defense'
+                      : STAGE_LABEL[activeCard.stage]}
                   </span>
+                  {isPracticeSandbox && (
+                    <span className="rounded-full bg-[#212c26] px-2.5 py-0.5 text-[10px] font-medium text-[#d4b483]">
+                      Sandbox · schedule preserved
+                    </span>
+                  )}
                   {solved && transformBadge && (
                     <span className="rounded-full bg-[#212c26] px-2.5 py-0.5 text-[10px] font-medium text-[#d4b483]">
                       {transformBadge}

@@ -155,8 +155,9 @@ export function buildVizPrompt(params: {
   orientation: Color;
   pvUci: string[];
   roundIdx: number;
+  preferredKinds?: VizPromptKind[];
 }): VizPromptResult {
-  const { startFen, finalFen, orientation, pvUci, roundIdx } = params;
+  const { startFen, finalFen, orientation, pvUci, roundIdx, preferredKinds } = params;
   const sim = new Chess(finalFen);
   const nextTurn = sim.turn() as Color;
   const nextSide = nextTurn === 'w' ? 'White' : 'Black';
@@ -416,6 +417,12 @@ export function buildVizPrompt(params: {
   }
 
   if (candidates.length > 0) {
+    if (preferredKinds && preferredKinds.length > 0) {
+      const preferred = candidates.filter((c) => preferredKinds.includes(c.kind));
+      if (preferred.length > 0) {
+        return preferred[roundIdx % preferred.length];
+      }
+    }
     return candidates[roundIdx % candidates.length];
   }
 

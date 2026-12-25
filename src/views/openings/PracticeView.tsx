@@ -4,6 +4,8 @@ import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
 import { ArrowRight, CheckCircle2, ChevronDown, Lightbulb, Settings2 } from 'lucide-react';
 import { ChessBoard } from '../../components/ChessBoard';
+import { incrementSessionsCompleted } from '../../db/database';
+import { recordPillarEvidence } from '../../engine/learnerModel';
 import {
   formatMoveSequence,
   formatUciMove,
@@ -15,6 +17,7 @@ import {
   isNodeSeen,
   pickNextSrsCard,
   RETEST_GAP_CARDS,
+  RETEST_MIN_TIME_MS,
   type GameLeakInfo,
   type NextSrsCard,
   type SrsCardReason,
@@ -28,6 +31,10 @@ import {
 } from '../../engine/openingTrainer';
 import { applyUciMove, moveToUci } from '../../engine/physics';
 import { playChessMoveSound, sfx } from '../../engine/soundHaptics';
+import {
+  loadPersistedRetestState,
+  savePersistedRetestState,
+} from '../../engine/srsCore';
 import type {
   Color,
   CompiledRepertoire,
@@ -63,6 +70,7 @@ interface ActiveCard {
   nodeKey: string;
   guided: boolean;
   reason: SrsCardReason;
+  contextMode?: 'path' | 'cold' | 'curveball';
   leakInfo?: GameLeakInfo;
   allCaughtUp?: boolean;
 }
@@ -147,6 +155,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   const lineGenRef = useRef(0);
   const sessionRef = useRef(createSrsSessionState());
   const blunderTriggeredInRunRef = useRef(false);
+  const unguidedReviewsCompletedRef = useRef(0);
 
   // Refs avoid resetting the active session when progress updates mid-line
   const progressMapRef = useRef(progressMap);
@@ -196,7 +205,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
 
       const rootFen = r.nodes[r.root]?.fen ?? new Chess().fen();
 
-      if (card.pathUci.length === 0) {
+      if (card.pathUci.length === 0 || card.contextMode === 'cold') {
         setBoardFen(targetNode.fen || rootFen);
         setLastMove(undefined);
         setLineMoves([]);
@@ -204,6 +213,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
           nodeKey: card.nextNodeKey,
           guided: card.guided,
           reason: card.reason,
+          contextMode: card.contextMode,
           leakInfo: card.leakInfo,
           allCaughtUp: card.allCaughtUp,
         });
@@ -218,6 +228,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
         nodeKey: card.nextNodeKey,
         guided: card.guided,
         reason: card.reason,
+        contextMode: card.contextMode,
         leakInfo: card.leakInfo,
         allCaughtUp: card.allCaughtUp,
       });
@@ -295,9 +306,27 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     []
   );
 
-  // Reset session when repertoire changes
+  // Hydrate persisted retest queue when repertoire changes (survives tab switches)
   useEffect(() => {
-    sessionRef.current = createSrsSessionState();
+    let cancelled = false;
+    const fresh = createSrsSessionState();
+    sessionRef.current = fresh;
+    void loadPersistedRetestState(rep.id).then((persisted) => {
+      if (cancelled) return;
+      fresh.cardsDone = persisted.cardsDone;
+      for (const e of persisted.entries) {
+        if (rep.nodes[e.nodeKey]?.kind === 'player') {
+          fresh.retestQueue.set(e.nodeKey, {
+            readyAt: e.readyAt,
+            readyAfterMs: e.readyAfterMs,
+            wasMiss: e.wasMiss,
+          });
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [rep.id]);
 
   // Start first card on mount, repertoire switch, or focused node jump
@@ -427,6 +456,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
             nodeKey: chainCard.nextNodeKey,
             guided: chainCard.guided,
             reason: chainCard.reason,
+            contextMode: chainCard.contextMode,
             leakInfo: chainCard.leakInfo,
           });
           setFeedback(null);
@@ -490,12 +520,29 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
       outcome: 'wrong',
       elapsedMs,
       paceMs: paceMsRef.current,
+      ply: activePlayerNode.ply,
+      contextMode: activeCard.contextMode,
+      source: existing?.source,
       playedWrongUci: wrongUci,
+      logReview: true,
       now: new Date(),
     });
     void onSaveProgress(res.record);
+    const session = sessionRef.current;
+    session.cardsDone++;
+    session.retestQueue.set(activeCard.nodeKey, {
+      readyAt: session.cardsDone + RETEST_GAP_CARDS,
+      readyAfterMs: Date.now() + RETEST_MIN_TIME_MS,
+      wasMiss: true,
+    });
+    void savePersistedRetestState(rep.id, session.cardsDone, session.retestQueue);
+    void recordPillarEvidence('openingMastery', {
+      solved: false,
+      quality: 'fail',
+      source: 'srs',
+    });
     setMissedCurrentCard(true);
-    setSchedulePill({ tone: 'bad', text: 'Missed · Testing again in 2 moves' });
+    setSchedulePill({ tone: 'bad', text: `Missed · Testing again in ${RETEST_GAP_CARDS} cards` });
     setRunStats((prev) => ({
       ...prev,
       moves: prev.moves + 1,
@@ -604,22 +651,55 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
             outcome: 'perfect',
             elapsedMs,
             paceMs: paceMsRef.current,
+            ply: activePlayerNode.ply,
+            contextMode: activeCard.contextMode,
+            source: existing?.source,
+            practiceAheadSandbox: Boolean(activeCard.allCaughtUp),
+            logReview: !activeCard.guided,
             now: new Date(),
           });
-          void onSaveProgress(res.record);
-          nextMap.set(res.record.id, res.record);
+          if (!res.sandbox) {
+            void onSaveProgress(res.record);
+            nextMap.set(res.record.id, res.record);
+          }
           session.cardsDone++;
           if (res.needsSessionRetest) {
             session.retestQueue.set(activeCard.nodeKey, {
               readyAt: session.cardsDone + RETEST_GAP_CARDS,
+              readyAfterMs: Date.now() + RETEST_MIN_TIME_MS,
               wasMiss: false,
             });
           } else {
             session.retestQueue.delete(activeCard.nodeKey);
           }
+          void savePersistedRetestState(rep.id, session.cardsDone, session.retestQueue);
 
-          if (res.rating === 'guided') {
-            setSchedulePill({ tone: 'info', text: 'Learned · Testing from memory in 2 moves' });
+          if (!activeCard.guided && !res.sandbox) {
+            unguidedReviewsCompletedRef.current++;
+            if (unguidedReviewsCompletedRef.current % 10 === 0) {
+              void incrementSessionsCompleted();
+            }
+            void recordPillarEvidence('openingMastery', {
+              solved: true,
+              quality:
+                res.rating === 'instant'
+                  ? 'perfect'
+                  : res.rating === 'solid'
+                    ? 'good'
+                    : 'hard',
+              source: 'srs',
+            });
+          }
+
+          if (res.sandbox) {
+            setSchedulePill({ tone: 'info', text: res.nextIntervalLabel });
+            setRunStats((prev) => ({
+              ...prev,
+              moves: prev.moves + 1,
+              rightFirstTry: prev.rightFirstTry + 1,
+            }));
+          } else if (res.rating === 'guided') {
+            setSchedulePill({ tone: 'info', text: `Learned · Testing from memory in ${RETEST_GAP_CARDS} cards` });
             setRunStats((prev) => ({
               ...prev,
               moves: prev.moves + 1,
@@ -659,8 +739,10 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
           session.cardsDone++;
           session.retestQueue.set(activeCard.nodeKey, {
             readyAt: session.cardsDone + RETEST_GAP_CARDS,
+            readyAfterMs: Date.now() + RETEST_MIN_TIME_MS,
             wasMiss: true,
           });
+          void savePersistedRetestState(rep.id, session.cardsDone, session.retestQueue);
         }
 
         // Optional: occasionally mix in an opponent blunder after a clean move
@@ -742,10 +824,39 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
         sfx.play('toggle');
         setSnapVersion((v) => v + 1);
         const expectedFormatted = formatUciMove(boardFen, verdict.expectedUci, notationStyle);
+        let altScheduleNote = '';
+        if (!activeCard.guided && !missedCurrentCard) {
+          const altRes = applySrsAttempt({
+            existing,
+            repId: rep.id,
+            nodeKey: activeCard.nodeKey,
+            mode: 'unguided',
+            outcome: 'sound_alt',
+            elapsedMs,
+            paceMs: paceMsRef.current,
+            ply: activePlayerNode.ply,
+            contextMode: activeCard.contextMode,
+            source: existing?.source,
+            practiceAheadSandbox: Boolean(activeCard.allCaughtUp),
+            logReview: true,
+            now: new Date(),
+          });
+          if (!altRes.sandbox) {
+            void onSaveProgress(altRes.record);
+            sessionRef.current.retestQueue.delete(activeCard.nodeKey);
+            void savePersistedRetestState(
+              rep.id,
+              sessionRef.current.cardsDone,
+              sessionRef.current.retestQueue
+            );
+          }
+          altScheduleNote = ` ${altRes.nextIntervalLabel}.`;
+          setSchedulePill({ tone: 'warn', text: `Sound alternative · ${altRes.nextIntervalLabel}` });
+        }
         setFeedback({
           tone: 'warn',
           title: 'Also a good move!',
-          detail: `The main plan here is ${expectedFormatted}.`,
+          detail: `The main plan here is ${expectedFormatted}.${altScheduleNote}`,
           altUci: playedUci,
         });
         return;
@@ -949,9 +1060,16 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                   SETTING UP…
                 </span>
               ) : (
-                <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-wide ${activeBadge.cls}`}>
-                  {activeBadge.label}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-wide ${activeBadge.cls}`}>
+                    {activeBadge.label}
+                  </span>
+                  {activeCard?.contextMode === 'cold' && (
+                    <span className="rounded-full bg-[#212c26] px-2 py-0.5 text-[10px] font-medium text-[#d4b483]">
+                      Cold Start
+                    </span>
+                  )}
+                </div>
               )}
               <span className="font-mono text-xs text-[#85948b]">Move {currentMoveNumber}</span>
             </div>

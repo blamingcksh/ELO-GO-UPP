@@ -1,4 +1,4 @@
-import { fsrs, generatorParameters, Rating } from 'ts-fsrs';
+import { Rating } from 'ts-fsrs';
 import type {
   CompiledRepertoire,
   GameRecord,
@@ -14,17 +14,22 @@ import {
   isNodeLocked,
   reconstructPathToNode,
 } from './openingTrainer';
-
-export const srsFsrs = fsrs(
-  generatorParameters({
-    request_retention: 0.92,
-    maximum_interval: 180,
-    enable_fuzz: true,
-  })
-);
+import {
+  chooseOpeningContextMode,
+  computeNormalizedOpeningPaceMs,
+  computeOpeningGrade,
+  deriveOpeningStage,
+  getCardRetrievability,
+  isLeechCard,
+  isPracticeAhead,
+  recordReviewLog,
+  scheduleCard,
+  scoreCardPriority,
+} from './srsCore';
 
 export const MAX_ACTIVE_LEARNING = 3;
-export const RETEST_GAP_CARDS = 2;
+export const RETEST_GAP_CARDS = 4;
+export const RETEST_MIN_TIME_MS = 10 * 60_000;
 
 export function isNodeSeen(rec: RepertoireProgressRecord | undefined): boolean {
   return Boolean(rec && ((rec.guidedViews ?? 0) > 0 || rec.attempts > 0));
@@ -128,15 +133,22 @@ export interface ApplySrsAttemptParams {
   outcome: 'perfect' | 'sound_alt' | 'wrong';
   elapsedMs: number;
   paceMs: number;
+  ply?: number;
+  contextMode?: 'path' | 'cold' | 'curveball';
+  source?: RepertoireProgressRecord['source'];
   playedWrongUci?: string;
+  practiceAheadSandbox?: boolean;
+  logReview?: boolean;
   now?: Date;
 }
 
 export interface ApplySrsAttemptResult {
   record: RepertoireProgressRecord;
   rating: SrsAttemptRating;
+  fsrsRating?: 1 | 2 | 3 | 4;
   nextIntervalLabel: string;
   needsSessionRetest: boolean;
+  sandbox?: boolean;
 }
 
 export function applySrsAttempt(params: ApplySrsAttemptParams): ApplySrsAttemptResult {
@@ -148,12 +160,18 @@ export function applySrsAttempt(params: ApplySrsAttemptParams): ApplySrsAttemptR
     outcome,
     elapsedMs,
     paceMs,
+    ply = 4,
+    contextMode = 'path',
+    source,
     playedWrongUci,
+    practiceAheadSandbox = false,
+    logReview = false,
     now = new Date(),
   } = params;
   const base = existing ?? createInitialProgress(repId, nodeKey, now);
   const safeMs = Math.max(0, Math.round(elapsedMs));
   const nowMs = now.getTime();
+  const domain = source === 'deviation_card' ? 'opening_deviation_punish' : 'opening_node';
 
   if (mode === 'guided') {
     const record: RepertoireProgressRecord = {
@@ -161,71 +179,108 @@ export function applySrsAttempt(params: ApplySrsAttemptParams): ApplySrsAttemptR
       stage: 'learning',
       guidedViews: (base.guidedViews ?? 0) + 1,
       due: nowMs,
+      lastContext: contextMode,
+      ...(source ? { source } : {}),
       recentResults: [...base.recentResults, { ok: true, ms: safeMs, at: nowMs, guided: true }].slice(-10),
     };
     return {
       record,
       rating: 'guided',
-      nextIntervalLabel: 'Testing from memory in 2 moves',
+      nextIntervalLabel: `Testing from memory in ${RETEST_GAP_CARDS} cards`,
       needsSessionRetest: true,
+      sandbox: false,
     };
   }
 
-  if (outcome === 'wrong') {
-    const nextCard = srsFsrs.next(base.card, now, Rating.Again as unknown as 1 | 2 | 3 | 4).card;
-    const record: RepertoireProgressRecord = {
-      ...base,
-      card: nextCard,
-      recentResults: [...base.recentResults, { ok: false, ms: safeMs, at: nowMs, guided: false }].slice(-10),
-      attempts: base.attempts + 1,
-      stage: 'learning',
-      lastWrongUci: playedWrongUci ?? base.lastWrongUci,
-      due: nextCard.due.getTime(),
-      locked: false,
-    };
+  const lastGuidedAtMs = base.recentResults
+    .filter((r) => r.guided)
+    .reduce((max, r) => Math.max(max, r.at), 0);
+
+  const retrievabilityBefore = getCardRetrievability(domain, base.card, now);
+  const { grade, rating } = computeOpeningGrade({
+    card: base.card,
+    outcome,
+    elapsedMs: safeMs,
+    paceMs,
+    ply,
+    now,
+    lastGuidedAtMs: lastGuidedAtMs > 0 ? lastGuidedAtMs : undefined,
+  });
+
+  const sandbox = Boolean(practiceAheadSandbox || isPracticeAhead(base.card, nowMs));
+  if (sandbox) {
+    if (logReview) {
+      void recordReviewLog({
+        cardId: base.id,
+        domain,
+        pillar: 'openingMastery',
+        rating: grade as 1 | 2 | 3 | 4,
+        elapsedMs: safeMs,
+        hints: 0,
+        wasLapse: outcome === 'wrong',
+        retrievabilityBefore,
+        contextMode: source === 'deviation_card' ? 'deviation' : contextMode,
+        at: nowMs,
+      });
+    }
     return {
-      record,
-      rating: 'missed',
-      nextIntervalLabel: 'Testing again in 2 moves',
-      needsSessionRetest: true,
+      record: base,
+      rating,
+      fsrsRating: grade as 1 | 2 | 3 | 4,
+      nextIntervalLabel: 'Practice sandbox · schedule preserved',
+      needsSessionRetest: false,
+      sandbox: true,
     };
   }
 
-  let fsrsRating: Rating;
-  let rating: SrsAttemptRating;
-  if (outcome === 'sound_alt') {
-    fsrsRating = Rating.Hard;
-    rating = 'slow';
-  } else if (elapsedMs <= paceMs * 0.85) {
-    fsrsRating = Rating.Easy;
-    rating = 'instant';
-  } else if (elapsedMs <= paceMs * 1.75) {
-    fsrsRating = Rating.Good;
-    rating = 'solid';
-  } else {
-    fsrsRating = Rating.Hard;
-    rating = 'slow';
-  }
+  const nextCard = scheduleCard(domain, base.card, grade, now).card;
+  const stage = deriveOpeningStage(nextCard);
+  const ok = outcome !== 'wrong';
 
-  const nextCard = srsFsrs.next(base.card, now, fsrsRating as unknown as 1 | 2 | 3 | 4).card;
   const nextRec: RepertoireProgressRecord = {
     ...base,
     card: nextCard,
-    recentResults: [...base.recentResults, { ok: true, ms: safeMs, at: nowMs, guided: false }].slice(-10),
+    recentResults: [...base.recentResults, { ok, ms: safeMs, at: nowMs, guided: false }].slice(-10),
     attempts: base.attempts + 1,
-    correct: base.correct + 1,
-    stage: 'graduated',
-    lastWrongUci: undefined,
+    correct: base.correct + (ok ? 1 : 0),
+    stage,
+    lastContext: contextMode,
+    ...(source ? { source } : {}),
+    lastWrongUci: ok ? undefined : playedWrongUci ?? base.lastWrongUci,
     due: nextCard.due.getTime(),
     locked: false,
+    leech: false,
   };
-  nextRec.locked = isNodeLocked(nextRec);
+
+  const trouble = computeTroubleScore(nextRec, paceMs);
+  nextRec.leech = isLeechCard(nextCard, trouble);
+  const lockPaceLimitMs = Math.round(computeNormalizedOpeningPaceMs(paceMs, ply) * 1.15);
+  nextRec.locked = ok ? isNodeLocked(nextRec, lockPaceLimitMs) : false;
+
+  if (logReview) {
+    void recordReviewLog({
+      cardId: nextRec.id,
+      domain,
+      pillar: 'openingMastery',
+      rating: grade as 1 | 2 | 3 | 4,
+      elapsedMs: safeMs,
+      hints: 0,
+      wasLapse: grade === Rating.Again,
+      retrievabilityBefore,
+      contextMode: source === 'deviation_card' ? 'deviation' : contextMode,
+      at: nowMs,
+    });
+  }
 
   return {
     record: nextRec,
     rating,
-    nextIntervalLabel: `Next review ${formatInterval(nextCard.due.getTime() - nowMs)}`,
-    needsSessionRetest: false,
+    fsrsRating: grade as 1 | 2 | 3 | 4,
+    nextIntervalLabel: ok
+      ? `Next review ${formatInterval(nextCard.due.getTime() - nowMs)}`
+      : `Testing again in ${RETEST_GAP_CARDS} cards`,
+    needsSessionRetest: outcome === 'wrong',
+    sandbox: false,
   };
 }
 
@@ -245,7 +300,7 @@ export function buildActiveGameLeakMap(
   const sorted = [...games].sort((a, b) => b.playedAt - a.playedAt);
 
   for (const g of sorted) {
-    const audit = auditGameAgainstRepertoire(g, rep);
+    const audit = auditGameAgainstRepertoire(g, rep, progressMap);
     if (!audit || audit.exitReason !== 'user_deviation') continue;
     if (leaks.has(audit.exitNodeKey)) continue;
 
@@ -266,9 +321,15 @@ export function buildActiveGameLeakMap(
   return leaks;
 }
 
+export interface RetestEntry {
+  readyAt: number;
+  readyAfterMs: number;
+  wasMiss: boolean;
+}
+
 export interface SrsSessionState {
   cardsDone: number;
-  retestQueue: Map<string, { readyAt: number; wasMiss: boolean }>;
+  retestQueue: Map<string, RetestEntry>;
 }
 
 export function createSrsSessionState(): SrsSessionState {
@@ -294,6 +355,7 @@ export type NextSrsCard =
       nextNodeKey: string;
       guided: boolean;
       reason: SrsCardReason;
+      contextMode?: 'path' | 'cold' | 'curveball';
       leakInfo?: GameLeakInfo;
     }
   | {
@@ -302,6 +364,7 @@ export type NextSrsCard =
       pathUci: string[];
       guided: boolean;
       reason: SrsCardReason;
+      contextMode?: 'path' | 'cold' | 'curveball';
       leakInfo?: GameLeakInfo;
       allCaughtUp?: boolean;
     };
@@ -339,7 +402,15 @@ interface CandidateInfo {
   score: number;
   guided: boolean;
   reason: SrsCardReason;
+  contextMode: 'path' | 'cold' | 'curveball';
   leakInfo?: GameLeakInfo;
+}
+
+function nodeHasCurveball(rep: CompiledRepertoire, node: RepertoirePlayerNode): boolean {
+  if (!node.next) return false;
+  const opp = rep.nodes[node.next];
+  if (!opp || opp.kind !== 'opponent') return false;
+  return Object.values(opp.cards).some((c) => c[1] >= 30);
 }
 
 export interface PickNextSrsCardParams {
@@ -351,6 +422,7 @@ export interface PickNextSrsCardParams {
   gameLeakMap: Map<string, GameLeakInfo>;
   currentNodeKey?: string | null;
   now?: number;
+  random?: () => number;
 }
 
 export function pickNextSrsCard(params: PickNextSrsCardParams): NextSrsCard | null {
@@ -363,6 +435,7 @@ export function pickNextSrsCard(params: PickNextSrsCardParams): NextSrsCard | nu
     gameLeakMap,
     currentNodeKey = null,
     now = Date.now(),
+    random = Math.random,
   } = params;
 
   const reachMap = computeBandReachMap(rep, band);
@@ -370,24 +443,23 @@ export function pickNextSrsCard(params: PickNextSrsCardParams): NextSrsCard | nu
 
   let hasOverdueRetest = false;
   for (const entry of session.retestQueue.values()) {
-    if (entry.readyAt <= session.cardsDone - 2) {
+    if (entry.readyAt <= session.cardsDone || (entry.readyAfterMs > 0 && now >= entry.readyAfterMs)) {
       hasOverdueRetest = true;
       break;
     }
   }
 
-  const classify = (key: string, allowEarlyRetest: boolean): CandidateInfo | null => {
+  const classify = (key: string): CandidateInfo | null => {
     const node = rep.nodes[key];
     if (!node || node.kind !== 'player') return null;
     const rec = progressMap.get(`${rep.id}|${key}`);
 
-    // Bucket 1: in-session re-tests (newly learned or just missed)
+    // Bucket 1: in-session re-tests — enforce genuine inter-trial lag (cards or wall time)
     const retest = session.retestQueue.get(key);
     if (retest) {
       const ready =
-        allowEarlyRetest ||
         retest.readyAt <= session.cardsDone ||
-        session.retestQueue.size >= MAX_ACTIVE_LEARNING;
+        (retest.readyAfterMs > 0 && now >= retest.readyAfterMs);
       return {
         key,
         bucket: 1,
@@ -395,6 +467,7 @@ export function pickNextSrsCard(params: PickNextSrsCardParams): NextSrsCard | nu
         score: 1000 - retest.readyAt,
         guided: false,
         reason: retest.wasMiss ? 'retry' : 'retest',
+        contextMode: 'path',
       };
     }
 
@@ -409,22 +482,30 @@ export function pickNextSrsCard(params: PickNextSrsCardParams): NextSrsCard | nu
         score: 500 + (reachMap.get(key) ?? 0) * 100,
         guided: !seen,
         reason: 'game_leak',
+        contextMode: 'path',
         leakInfo,
       };
     }
 
-    // Bucket 3: due reviews, persisted learning cards, and trouble spots
+    // Bucket 3: due reviews, persisted learning cards, and trouble spots (R(t) prioritized)
     if (rec && (rec.stage === 'learning' || (rec.attempts > 0 && rec.due <= now))) {
       const trouble = computeTroubleScore(rec, paceMs);
-      const overdueHrs = Math.max(0, (now - rec.due) / 3_600_000);
-      const score = trouble * 2 + Math.min(60, overdueHrs * 2) + (reachMap.get(key) ?? 0) * 40;
+      const priority = scoreCardPriority({
+        domain: rec.source === 'deviation_card' ? 'opening_deviation_punish' : 'opening_node',
+        card: rec.card,
+        now,
+        troubleScore: trouble,
+        reach: reachMap.get(key) ?? 0,
+      });
+      const contextMode = chooseOpeningContextMode(rec.card, nodeHasCurveball(rep, node), random);
       return {
         key,
         bucket: 3,
         ready: true,
-        score,
+        score: priority,
         guided: false,
         reason: isTroubleSpot(rec, paceMs) ? 'trouble' : 'review',
+        contextMode,
       };
     }
 
@@ -440,6 +521,7 @@ export function pickNextSrsCard(params: PickNextSrsCardParams): NextSrsCard | nu
         score,
         guided: true,
         reason: 'new',
+        contextMode: 'path',
       };
     }
 
@@ -456,7 +538,7 @@ export function pickNextSrsCard(params: PickNextSrsCardParams): NextSrsCard | nu
       let bestChain: (CandidateInfo & { oppMoveUci: string; chainScore: number }) | null = null;
       for (const [oppUci, childKey] of Object.entries(oppNode.children)) {
         if (childKey === currentNodeKey || rep.nodes[childKey]?.kind !== 'player') continue;
-        const cand = classify(childKey, true);
+        const cand = classify(childKey);
         if (!cand || !cand.ready) continue;
         const chainScore = cand.score + (pmap[oppUci] ?? 0) * 20;
         if (
@@ -475,17 +557,18 @@ export function pickNextSrsCard(params: PickNextSrsCardParams): NextSrsCard | nu
           nextNodeKey: bestChain.key,
           guided: bestChain.guided,
           reason: bestChain.reason,
+          contextMode: bestChain.contextMode,
           leakInfo: bestChain.leakInfo,
         };
       }
     }
   }
 
-  // Step B: Switch to the highest-priority card across the repertoire
+  // Step B: Switch to the highest-priority ready card across the repertoire
   let best: CandidateInfo | null = null;
   for (const [key, node] of Object.entries(rep.nodes)) {
     if (node.kind !== 'player') continue;
-    const cand = classify(key, false);
+    const cand = classify(key);
     if (!cand || !cand.ready) continue;
     if (
       !best ||
@@ -503,11 +586,12 @@ export function pickNextSrsCard(params: PickNextSrsCardParams): NextSrsCard | nu
       pathUci: reconstructPathToNode(rep, best.key, band),
       guided: best.guided,
       reason: best.reason,
+      contextMode: best.contextMode,
       leakInfo: best.leakInfo,
     };
   }
 
-  // Fallback 1: earliest pending item in retestQueue
+  // Fallback 1: only when NO other ready card exists, pull earliest pending item in retestQueue
   let earliestKey: string | null = null;
   let earliestAt = Infinity;
   for (const [key, entry] of session.retestQueue.entries()) {
@@ -524,6 +608,7 @@ export function pickNextSrsCard(params: PickNextSrsCardParams): NextSrsCard | nu
       pathUci: reconstructPathToNode(rep, earliestKey, band),
       guided: false,
       reason: entry.wasMiss ? 'retry' : 'retest',
+      contextMode: 'path',
     };
   }
 
@@ -550,6 +635,7 @@ export function pickNextSrsCard(params: PickNextSrsCardParams): NextSrsCard | nu
     pathUci: reconstructPathToNode(rep, aheadKey, band),
     guided: !isNodeSeen(progressMap.get(`${rep.id}|${aheadKey}`)),
     reason: 'ahead',
+    contextMode: 'path',
     allCaughtUp: true,
   };
 }

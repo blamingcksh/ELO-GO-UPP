@@ -1,4 +1,9 @@
 import Dexie, { type Table } from 'dexie';
+import { State } from 'ts-fsrs';
+import {
+  OPENINGS_PROGRESS_VERSION,
+  OPENINGS_PROGRESS_VERSION_KEY,
+} from '../engine/openingLoader';
 import type {
   CorpusItem,
   CustomRepertoireRecord,
@@ -8,9 +13,12 @@ import type {
   MomentRecord,
   NoveltyRecord,
   RepertoireProgressRecord,
+  ReviewLogRecord,
+  SessionStateRecord,
   SkillProfileRecord,
   SparringPositionRecord,
   StructureDepthRecord,
+  TrainingSessionRecord,
   WoodpeckerSetRecord,
 } from '../types';
 
@@ -26,6 +34,9 @@ export class CrucibleDatabase extends Dexie {
   woodpeckerSets!: Table<WoodpeckerSetRecord, string>;
   repertoireProgress!: Table<RepertoireProgressRecord, string>;
   customRepertoires!: Table<CustomRepertoireRecord, string>;
+  reviewLogs!: Table<ReviewLogRecord, number>;
+  trainingSessions!: Table<TrainingSessionRecord, string>;
+  sessionState!: Table<SessionStateRecord, string>;
 
   constructor() {
     super('CrucibleDB');
@@ -62,6 +73,57 @@ export class CrucibleDatabase extends Dexie {
       repertoireProgress: 'id, repId, due, locked',
       customRepertoires: 'id, color, updatedAt',
     });
+    this.version(4)
+      .stores({
+        games: 'id, source, playedAt, analyzed',
+        moments: 'id, gameId, lens, solved, due',
+        fsrsCards: 'id, originMomentId, due, stage, cardKind',
+        corpus: 'id, rating, *motifs',
+        skillProfile: 'id',
+        structureDepth: 'structureHash',
+        novelties: 'id, createdAt',
+        sparringPositions: 'id, kind, gameId, due, createdAt',
+        woodpeckerSets: 'id, updatedAt',
+        repertoireProgress: 'id, repId, due, locked, stage',
+        customRepertoires: 'id, color, updatedAt',
+        reviewLogs: '++id, cardId, domain, pillar, rating, at',
+        trainingSessions: 'id, mode, startedAt, completedAt',
+        sessionState: 'id',
+      })
+      .upgrade(async (tx) => {
+        const momentRows = (await tx.table('moments').toArray()) as MomentRecord[];
+        const momentById = new Map(momentRows.map((m) => [m.id, m]));
+
+        await tx
+          .table('fsrsCards')
+          .toCollection()
+          .modify((c: FsrsCardRecord) => {
+            const origin = momentById.get(c.originMomentId);
+            if (!c.cardKind) {
+              c.cardKind =
+                origin?.lens === 'STEELMAN_DUEL' ? 'steelman_defense' : 'tactical_transfer';
+            }
+            if (!c.maiaTag && origin?.maiaInsight?.tag) {
+              c.maiaTag = origin.maiaInsight.tag;
+            }
+            if (!c.steelmanReplyUci && origin?.steelmanReplyUci) {
+              c.steelmanReplyUci = origin.steelmanReplyUci;
+            }
+            c.leech = (c.card?.lapses ?? 0) >= 6;
+          });
+
+        await tx
+          .table('repertoireProgress')
+          .toCollection()
+          .modify((r: RepertoireProgressRecord) => {
+            if (r.card?.state === State.Review) {
+              r.stage = 'graduated';
+            } else if (r.attempts > 0 || (r.guidedViews ?? 0) > 0) {
+              r.stage = 'learning';
+            }
+            r.leech = (r.card?.lapses ?? 0) >= 6;
+          });
+      });
   }
 }
 
@@ -201,13 +263,26 @@ export async function incrementSessionsCompleted(): Promise<SkillProfileRecord> 
 }
 
 export async function deleteGameAndMoments(gameId: string): Promise<void> {
-  await db.transaction('rw', [db.games, db.moments, db.sparringPositions], async () => {
-    await Promise.all([
-      db.games.delete(gameId),
-      db.moments.where('gameId').equals(gameId).delete(),
-      db.sparringPositions.where('gameId').equals(gameId).delete(),
-    ]);
-  });
+  await db.transaction(
+    'rw',
+    [db.games, db.moments, db.sparringPositions, db.fsrsCards, db.corpus],
+    async () => {
+      const gameMoments = await db.moments.where('gameId').equals(gameId).toArray();
+      const momentIds = gameMoments.map((m) => m.id);
+      const minedCorpusIds = momentIds.map((id) => `mined-${id}`);
+
+      const ops: Promise<unknown>[] = [
+        db.games.delete(gameId),
+        db.moments.where('gameId').equals(gameId).delete(),
+        db.sparringPositions.where('gameId').equals(gameId).delete(),
+      ];
+      if (momentIds.length > 0) {
+        ops.push(db.fsrsCards.where('originMomentId').anyOf(momentIds).delete());
+        ops.push(db.corpus.bulkDelete(minedCorpusIds));
+      }
+      await Promise.all(ops);
+    }
+  );
 }
 
 export async function clearAllUserData(): Promise<void> {
@@ -225,6 +300,9 @@ export async function clearAllUserData(): Promise<void> {
       db.woodpeckerSets,
       db.repertoireProgress,
       db.customRepertoires,
+      db.reviewLogs,
+      db.trainingSessions,
+      db.sessionState,
     ],
     async () => {
       await Promise.all([
@@ -238,6 +316,9 @@ export async function clearAllUserData(): Promise<void> {
         db.woodpeckerSets.clear(),
         db.repertoireProgress.clear(),
         db.customRepertoires.clear(),
+        db.reviewLogs.clear(),
+        db.trainingSessions.clear(),
+        db.sessionState.clear(),
         db.corpus.filter((c) => c.source === 'user_mined').delete(),
       ]);
       await db.skillProfile.put({ ...DEFAULT_SKILL_PROFILE, lastUpdated: Date.now() });
@@ -247,7 +328,8 @@ export async function clearAllUserData(): Promise<void> {
 
 export interface CrucibleBackupV1 {
   app: 'ELO-GO-UPP';
-  schemaVersion: 1 | 2 | 3;
+  schemaVersion: 1 | 2 | 3 | 4;
+  openingsProgressVersion?: string;
   exportedAt: string;
   data: {
     games: GameRecord[];
@@ -261,6 +343,9 @@ export interface CrucibleBackupV1 {
     woodpeckerSets?: WoodpeckerSetRecord[];
     repertoireProgress?: RepertoireProgressRecord[];
     customRepertoires?: CustomRepertoireRecord[];
+    reviewLogs?: ReviewLogRecord[];
+    trainingSessions?: TrainingSessionRecord[];
+    sessionState?: SessionStateRecord[];
   };
 }
 
@@ -269,6 +354,7 @@ export interface RestoreSummary {
   moments: number;
   fsrsCards: number;
   novelties: number;
+  droppedStaleOpeningProgress?: boolean;
 }
 
 export async function exportDatabaseBackup(): Promise<CrucibleBackupV1> {
@@ -284,6 +370,9 @@ export async function exportDatabaseBackup(): Promise<CrucibleBackupV1> {
     woodpeckerSets,
     repertoireProgress,
     customRepertoires,
+    reviewLogs,
+    trainingSessions,
+    sessionState,
   ] = await Promise.all([
     db.games.toArray(),
     db.moments.toArray(),
@@ -296,11 +385,15 @@ export async function exportDatabaseBackup(): Promise<CrucibleBackupV1> {
     db.woodpeckerSets.toArray(),
     db.repertoireProgress.toArray(),
     db.customRepertoires.toArray(),
+    db.reviewLogs.toArray(),
+    db.trainingSessions.toArray(),
+    db.sessionState.toArray(),
   ]);
 
   return {
     app: 'ELO-GO-UPP',
-    schemaVersion: 3,
+    schemaVersion: 4,
+    openingsProgressVersion: OPENINGS_PROGRESS_VERSION,
     exportedAt: new Date().toISOString(),
     data: {
       games,
@@ -314,6 +407,9 @@ export async function exportDatabaseBackup(): Promise<CrucibleBackupV1> {
       woodpeckerSets,
       repertoireProgress,
       customRepertoires,
+      reviewLogs,
+      trainingSessions,
+      sessionState,
     },
   };
 }
@@ -333,7 +429,10 @@ export function parseAndValidateBackup(rawJson: string): CrucibleBackupV1 {
   const obj = parsed as Partial<CrucibleBackupV1>;
   if (
     obj.app !== 'ELO-GO-UPP' ||
-    (obj.schemaVersion !== 1 && obj.schemaVersion !== 2 && obj.schemaVersion !== 3) ||
+    (obj.schemaVersion !== 1 &&
+      obj.schemaVersion !== 2 &&
+      obj.schemaVersion !== 3 &&
+      obj.schemaVersion !== 4) ||
     !obj.data
   ) {
     throw new Error('Not a valid ELO GO UPP backup file.');
@@ -402,9 +501,45 @@ export function parseAndValidateBackup(rawJson: string): CrucibleBackupV1 {
       })
     : [];
 
+  const hydratedSparring: SparringPositionRecord[] = Array.isArray(d.sparringPositions)
+    ? d.sparringPositions.map((rec) => {
+        if (!rec.card) return rec;
+        const dueDate = new Date(rec.card.due);
+        const lastReview = rec.card.last_review ? new Date(rec.card.last_review) : undefined;
+        if (Number.isNaN(dueDate.getTime())) {
+          const { card: _drop, ...rest } = rec;
+          return rest;
+        }
+        return {
+          ...rec,
+          card: {
+            ...rec.card,
+            due: dueDate,
+            last_review: lastReview && !Number.isNaN(lastReview.getTime()) ? lastReview : undefined,
+          },
+        };
+      })
+    : [];
+
+  const validReviewLogs: ReviewLogRecord[] = Array.isArray(d.reviewLogs)
+    ? d.reviewLogs.filter(
+        (r): r is ReviewLogRecord =>
+          Boolean(r && typeof r.cardId === 'string' && typeof r.domain === 'string' && typeof r.at === 'number')
+      )
+    : [];
+
+  const validTrainingSessions: TrainingSessionRecord[] = Array.isArray(d.trainingSessions)
+    ? d.trainingSessions.filter(
+        (s): s is TrainingSessionRecord =>
+          Boolean(s && typeof s.id === 'string' && typeof s.mode === 'string' && typeof s.completedAt === 'number')
+      )
+    : [];
+
   return {
     app: 'ELO-GO-UPP',
     schemaVersion: obj.schemaVersion,
+    openingsProgressVersion:
+      typeof obj.openingsProgressVersion === 'string' ? obj.openingsProgressVersion : undefined,
     exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : new Date().toISOString(),
     data: {
       games: d.games,
@@ -414,10 +549,13 @@ export function parseAndValidateBackup(rawJson: string): CrucibleBackupV1 {
       skillProfile: d.skillProfile,
       structureDepth: d.structureDepth,
       novelties: d.novelties,
-      sparringPositions: Array.isArray(d.sparringPositions) ? d.sparringPositions : [],
+      sparringPositions: hydratedSparring,
       woodpeckerSets: Array.isArray(d.woodpeckerSets) ? d.woodpeckerSets : [],
       repertoireProgress: hydratedRepProgress,
       customRepertoires: Array.isArray(d.customRepertoires) ? d.customRepertoires : [],
+      reviewLogs: validReviewLogs,
+      trainingSessions: validTrainingSessions,
+      sessionState: Array.isArray(d.sessionState) ? d.sessionState : [],
     },
   };
 }
@@ -436,7 +574,15 @@ export async function importDatabaseBackup(rawJson: string): Promise<RestoreSumm
     woodpeckerSets = [],
     repertoireProgress = [],
     customRepertoires = [],
+    reviewLogs = [],
+    trainingSessions = [],
+    sessionState = [],
   } = backup.data;
+
+  // Never revive stale v1 opening progress from older backups lacking openingsProgressVersion === '2'
+  const isCurrentOpeningsVersion = backup.openingsProgressVersion === OPENINGS_PROGRESS_VERSION;
+  const safeRepProgress = isCurrentOpeningsVersion ? repertoireProgress : [];
+  const droppedStaleOpeningProgress = !isCurrentOpeningsVersion && repertoireProgress.length > 0;
 
   await db.transaction(
     'rw',
@@ -452,6 +598,9 @@ export async function importDatabaseBackup(rawJson: string): Promise<RestoreSumm
       db.woodpeckerSets,
       db.repertoireProgress,
       db.customRepertoires,
+      db.reviewLogs,
+      db.trainingSessions,
+      db.sessionState,
     ],
     async () => {
       await Promise.all([
@@ -465,6 +614,9 @@ export async function importDatabaseBackup(rawJson: string): Promise<RestoreSumm
         db.woodpeckerSets.clear(),
         db.repertoireProgress.clear(),
         db.customRepertoires.clear(),
+        db.reviewLogs.clear(),
+        db.trainingSessions.clear(),
+        db.sessionState.clear(),
         db.corpus.filter((c) => c.source === 'user_mined').delete(),
       ]);
 
@@ -485,15 +637,27 @@ export async function importDatabaseBackup(rawJson: string): Promise<RestoreSumm
       if (novelties.length > 0) await db.novelties.bulkPut(novelties);
       if (sparringPositions.length > 0) await db.sparringPositions.bulkPut(sparringPositions);
       if (woodpeckerSets.length > 0) await db.woodpeckerSets.bulkPut(woodpeckerSets);
-      if (repertoireProgress.length > 0) await db.repertoireProgress.bulkPut(repertoireProgress);
+      if (safeRepProgress.length > 0) await db.repertoireProgress.bulkPut(safeRepProgress);
       if (customRepertoires.length > 0) await db.customRepertoires.bulkPut(customRepertoires);
+      if (reviewLogs.length > 0) await db.reviewLogs.bulkPut(reviewLogs);
+      if (trainingSessions.length > 0) await db.trainingSessions.bulkPut(trainingSessions);
+      if (sessionState.length > 0) await db.sessionState.bulkPut(sessionState);
     }
   );
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(OPENINGS_PROGRESS_VERSION_KEY, OPENINGS_PROGRESS_VERSION);
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   return {
     games: games.length,
     moments: moments.length,
     fsrsCards: fsrsCards.length,
     novelties: novelties.length,
+    droppedStaleOpeningProgress,
   };
 }

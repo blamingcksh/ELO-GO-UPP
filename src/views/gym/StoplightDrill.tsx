@@ -4,7 +4,8 @@ import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
 import { RotateCcw, Timer } from 'lucide-react';
 import { ChessBoard } from '../../components/ChessBoard';
-import { updateSkillDna } from '../../db/database';
+import { db } from '../../db/database';
+import { recordPillarEvidence } from '../../engine/learnerModel';
 import { formatMove, useNotationStyle } from '../../engine/notation';
 import { judgeStandardPuzzleMove } from '../../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../../engine/soundHaptics';
@@ -145,11 +146,38 @@ export const StoplightDrill: React.FC<StoplightDrillProps> = ({
     setDone(true);
     setResults(finalResults);
     const card = scoreStoplightSession(finalResults);
-    await updateSkillDna(
-      'blunderRadar',
-      card.clockIq >= 80 && card.accuracyPct >= 75 ? 20 : card.accuracyPct >= 50 ? 6 : -10,
-      card.accuracyPct >= 60
-    );
+    const now = Date.now();
+    if (db?.trainingSessions && typeof db.trainingSessions.put === 'function') {
+      await db.trainingSessions
+        .put({
+          id: `stoplight-${now}`,
+          mode: 'stoplight',
+          startedAt: now - Math.max(1, SHARED_CLOCK_MS - clockMs),
+          completedAt: now,
+          accuracyPct: card.accuracyPct,
+          itemsCompleted: finalResults.length,
+          clockIq: card.clockIq,
+          summary: {
+            avgGreenSec: card.avgGreenSec,
+            avgYellowSec: card.avgYellowSec,
+            avgRedSec: card.avgRedSec,
+          },
+        })
+        .catch(() => undefined);
+    }
+    await recordPillarEvidence('conversionClock', {
+      solved: card.accuracyPct >= 60,
+      quality:
+        card.clockIq >= 80 && card.accuracyPct >= 75
+          ? 'perfect'
+          : card.accuracyPct >= 50
+            ? 'hard'
+            : 'fail',
+      source: 'drill',
+      legacyDnaKey: 'blunderRadar',
+      legacyDelta:
+        card.clockIq >= 80 && card.accuracyPct >= 75 ? 20 : card.accuracyPct >= 50 ? 6 : -10,
+    });
     await onRefreshData();
   };
 

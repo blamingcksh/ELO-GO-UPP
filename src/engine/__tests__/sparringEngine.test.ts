@@ -8,8 +8,8 @@ import {
 } from '../sparringEngine';
 
 describe('sparringEngine & CORE_ENDGAMES', () => {
-  it('validates all 7 CORE_ENDGAMES FENs are legal, non-check, non-terminal, and oriented to userColor', () => {
-    expect(CORE_ENDGAMES).toHaveLength(7);
+  it('validates all CORE_ENDGAMES FENs are legal, non-check, non-terminal, and oriented to userColor', () => {
+    expect(CORE_ENDGAMES).toHaveLength(13);
     for (const eg of CORE_ENDGAMES) {
       const c = new Chess(eg.fen);
       expect(c.turn()).toBe(eg.userColor);

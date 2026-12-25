@@ -1,4 +1,4 @@
-import { createEmptyCard, fsrs, Rating, type Grade } from 'ts-fsrs';
+import { createEmptyCard, Rating, type Card, type Grade } from 'ts-fsrs';
 import { loadLazyPuzzlePool } from '../data/puzzlePool';
 import { db } from '../db/database';
 import type {
@@ -11,20 +11,26 @@ import type {
   PrecomputedBranchMap,
   PrecomputedLine,
 } from '../types';
-import { extractFingerprint, findIsomorphicSibling, type IsomorphicMatch } from './isomorphism';
-import type { OpeningLeakNode } from './openingLeaks';
-
-const scheduler = fsrs({
-  request_retention: 0.9,
-  enable_fuzz: false,
-  enable_short_term: true,
-});
+import { findIsomorphicSibling, type IsomorphicMatch } from './isomorphism';
+import {
+  computePostReviewCoolingMs,
+  computeTacticalGrade,
+  getCardRetrievability,
+  isLeechCard,
+  isPracticeAhead,
+  recordReviewLog,
+  scheduleCard,
+  scoreCardPriority,
+} from './srsCore';
 
 export interface GradeMetrics {
   solvedFirstTry: boolean;
   hintsUsed: number;
   timeTakenSec: number;
   timeLimitSec: number;
+  failed?: boolean;
+  targetUserPlies?: number;
+  tacticPerPlyMs?: number;
   failureMode?: FailureMode;
 }
 
@@ -46,13 +52,24 @@ export interface ResolvedFsrsDrill {
 export async function queueMomentToFsrs(
   moment: MomentRecord,
   failureMode?: FailureMode,
-  opts?: { skipAnchor?: boolean; userElo?: number }
+  opts?: { skipAnchor?: boolean; failed?: boolean; clean?: boolean; userElo?: number }
 ): Promise<FsrsCardRecord> {
+  const cardKind: FsrsCardRecord['cardKind'] =
+    moment.lens === 'STEELMAN_DUEL' ? 'steelman_defense' : 'tactical_transfer';
   const existing = await db.fsrsCards.where('originMomentId').equals(moment.id).first();
   if (existing) {
     const patch: Partial<FsrsCardRecord> = {};
     if (failureMode && existing.lastFailureMode !== failureMode) {
       patch.lastFailureMode = failureMode;
+    }
+    if (!existing.cardKind) {
+      patch.cardKind = cardKind;
+    }
+    if (!existing.maiaTag && moment.maiaInsight?.tag) {
+      patch.maiaTag = moment.maiaInsight.tag;
+    }
+    if (!existing.steelmanReplyUci && moment.steelmanReplyUci) {
+      patch.steelmanReplyUci = moment.steelmanReplyUci;
     }
     if (!existing.precomputedLines?.length && moment.precomputedLines?.length) {
       patch.analysisDepth = moment.analysisDepth;
@@ -68,7 +85,13 @@ export async function queueMomentToFsrs(
   }
 
   const now = new Date();
-  const emptyCard = createEmptyCard(now);
+  const isClean = Boolean(opts?.clean ?? opts?.skipAnchor);
+  const coolingMs = computePostReviewCoolingMs({
+    failed: Boolean(opts?.failed),
+    clean: isClean,
+  });
+  const dueMs = now.getTime() + coolingMs;
+  const emptyCard: Card = { ...createEmptyCard(now), due: new Date(dueMs) };
   const record: FsrsCardRecord = {
     id: `fsrs-${moment.id}`,
     originMomentId: moment.id,
@@ -76,10 +99,14 @@ export async function queueMomentToFsrs(
     originPvUci: moment.bestPvUci,
     fingerprint: moment.fingerprint,
     card: emptyCard,
-    stage: opts?.skipAnchor ? 'ISOMORPHIC_1' : 'ANCHOR',
+    stage: opts?.skipAnchor && cardKind !== 'steelman_defense' ? 'ISOMORPHIC_1' : 'ANCHOR',
     seenCorpusIds: [],
     lastFailureMode: failureMode ?? moment.failureMode,
-    due: now.getTime(),
+    due: dueMs,
+    coolingUntil: dueMs,
+    cardKind,
+    ...(moment.maiaInsight?.tag ? { maiaTag: moment.maiaInsight.tag } : {}),
+    ...(moment.steelmanReplyUci ? { steelmanReplyUci: moment.steelmanReplyUci } : {}),
     ...(moment.analysisDepth ? { analysisDepth: moment.analysisDepth } : {}),
     ...(moment.precomputedLines ? { precomputedLines: moment.precomputedLines } : {}),
     ...(moment.precomputedBranches ? { precomputedBranches: moment.precomputedBranches } : {}),
@@ -112,69 +139,19 @@ export async function queueMomentToFsrs(
   return record;
 }
 
-export async function queueOpeningLeakToFsrs(
-  leak: OpeningLeakNode,
-  bestPvUci: string[]
-): Promise<FsrsCardRecord> {
-  const existing = await db.fsrsCards.where('originMomentId').equals(leak.id).first();
-  if (existing) {
-    return existing;
-  }
-
-  const pv = bestPvUci.length > 0 ? bestPvUci : leak.suggestedPvUci ?? [leak.topPlayedMove.uci];
-  const fingerprint = extractFingerprint(leak.fen, pv);
-  const now = new Date();
-  const emptyCard = createEmptyCard(now);
-  const record: FsrsCardRecord = {
-    id: `fsrs-${leak.id}`,
-    originMomentId: leak.id,
-    originFen: leak.fen,
-    originPvUci: pv,
-    fingerprint,
-    card: emptyCard,
-    stage: 'ANCHOR',
-    seenCorpusIds: [],
-    due: now.getTime(),
-  };
-
-  await db.fsrsCards.put(record);
-
-  const leakTitle = leak.lineSan
-    ? `Opening Leak: ${leak.lineSan}`
-    : `Opening Leak (Move ${leak.moveNumber})`;
-  await db.corpus.put({
-    id: `mined-${leak.id}`,
-    fen: leak.fen,
-    pvUci: pv,
-    rating: 1350,
-    motifs: fingerprint.motifs,
-    title: leakTitle,
-    fingerprint,
-    source: 'user_mined',
-  });
-
-  return record;
-}
-
 export function computeStrictGrade(metrics: GradeMetrics): Grade {
-  if (!metrics.solvedFirstTry && metrics.hintsUsed >= 2) {
-    return Rating.Again;
-  }
-  if (!metrics.solvedFirstTry || metrics.hintsUsed > 0 || metrics.timeTakenSec > metrics.timeLimitSec * 0.8) {
-    return Rating.Hard;
-  }
-  if (metrics.timeTakenSec <= metrics.timeLimitSec * 0.4 && metrics.hintsUsed === 0 && metrics.solvedFirstTry) {
-    return Rating.Easy;
-  }
-  return Rating.Good;
+  return computeTacticalGrade(metrics);
 }
 
-function nextStage(current: FsrsStage, grade: Grade): FsrsStage {
+function nextStage(current: FsrsStage, grade: Grade, leech = false): FsrsStage {
+  if (leech) {
+    return 'ANCHOR';
+  }
   if (grade === Rating.Again) {
     return current === 'ANCHOR' ? 'ANCHOR' : 'ISOMORPHIC_1';
   }
   if (grade === Rating.Hard) {
-    return current === 'ANCHOR' ? 'ISOMORPHIC_1' : current;
+    return current;
   }
   switch (current) {
     case 'ANCHOR':
@@ -191,11 +168,46 @@ function nextStage(current: FsrsStage, grade: Grade): FsrsStage {
 export async function gradeAndAdvanceCard(
   record: FsrsCardRecord,
   metrics: GradeMetrics,
-  solvedCorpusId: string | null
-): Promise<{ updated: FsrsCardRecord; rating: Grade }> {
-  const grade = computeStrictGrade(metrics);
+  solvedCorpusId: string | null,
+  opts?: { practiceAheadSandbox?: boolean }
+): Promise<{ updated: FsrsCardRecord; rating: Grade; sandbox?: boolean }> {
   const now = new Date();
-  const result = scheduler.next(record.card, now, grade);
+  const domain =
+    record.cardKind === 'steelman_defense' ? 'steelman_defense' : 'tactical_transfer';
+  const pillar = domain === 'steelman_defense' ? 'conversionClock' : 'tacticalSpeed';
+  const retrievabilityBefore = getCardRetrievability(domain, record.card, now);
+  const grade = computeTacticalGrade({
+    ...metrics,
+    card: record.card,
+    now,
+  });
+
+  const sandbox = Boolean(opts?.practiceAheadSandbox || isPracticeAhead(record.card, now.getTime()));
+  const contextMode =
+    domain === 'steelman_defense'
+      ? 'steelman'
+      : record.stage === 'ANCHOR'
+        ? 'anchor'
+        : 'isomorphic';
+
+  if (sandbox) {
+    void recordReviewLog({
+      cardId: record.id,
+      domain,
+      pillar,
+      rating: grade as 1 | 2 | 3 | 4,
+      elapsedMs: Math.round(metrics.timeTakenSec * 1000),
+      hints: metrics.hintsUsed,
+      wasLapse: grade === Rating.Again,
+      retrievabilityBefore,
+      contextMode,
+      at: now.getTime(),
+    });
+    return { updated: record, rating: grade, sandbox: true };
+  }
+
+  const result = scheduleCard(domain, record.card, grade, now);
+  const leech = isLeechCard(result.card);
 
   const nextSeen = solvedCorpusId
     ? Array.from(new Set([...record.seenCorpusIds, solvedCorpusId]))
@@ -204,25 +216,65 @@ export async function gradeAndAdvanceCard(
   const updated: FsrsCardRecord = {
     ...record,
     card: result.card,
-    stage: nextStage(record.stage, grade),
+    stage: nextStage(record.stage, grade, leech),
     seenCorpusIds: nextSeen,
     lastFailureMode: metrics.failureMode ?? record.lastFailureMode,
     due: result.card.due.getTime(),
+    lastElapsedMs: Math.round(metrics.timeTakenSec * 1000),
+    leech,
   };
 
   await db.fsrsCards.put(updated);
-  return { updated, rating: grade };
+  void recordReviewLog({
+    cardId: updated.id,
+    domain,
+    pillar,
+    rating: grade as 1 | 2 | 3 | 4,
+    elapsedMs: Math.round(metrics.timeTakenSec * 1000),
+    hints: metrics.hintsUsed,
+    wasLapse: grade === Rating.Again,
+    retrievabilityBefore,
+    contextMode,
+    at: now.getTime(),
+  });
+  return { updated, rating: grade, sandbox: false };
+}
+
+export function sortDueFsrsCards(
+  cards: FsrsCardRecord[],
+  nowMs = Date.now()
+): FsrsCardRecord[] {
+  return [...cards].sort((a, b) => {
+    const scoreA = scoreCardPriority({
+      domain: a.cardKind === 'steelman_defense' ? 'steelman_defense' : 'tactical_transfer',
+      card: a.card,
+      now: nowMs,
+      maiaTag: a.maiaTag,
+      troubleScore: a.leech ? 80 : 0,
+    });
+    const scoreB = scoreCardPriority({
+      domain: b.cardKind === 'steelman_defense' ? 'steelman_defense' : 'tactical_transfer',
+      card: b.card,
+      now: nowMs,
+      maiaTag: b.maiaTag,
+      troubleScore: b.leech ? 80 : 0,
+    });
+    return scoreB - scoreA || a.due - b.due;
+  });
 }
 
 export async function resolveReviewDrill(
   record: FsrsCardRecord,
   targetRating?: number
 ): Promise<ResolvedFsrsDrill> {
-  if (record.stage === 'ANCHOR') {
+  if (record.stage === 'ANCHOR' || record.cardKind === 'steelman_defense') {
     return {
       fen: record.originFen,
       pvUci: record.originPvUci,
-      title: 'Anchor Position (Exact Game Blunder)',
+      title:
+        record.cardKind === 'steelman_defense'
+          ? 'Survival Defense (Hold the Line)'
+          : 'Anchor Position (Exact Game Blunder)',
       corpusId: null,
       motifs: record.fingerprint.motifs,
       structuralScore: 1,

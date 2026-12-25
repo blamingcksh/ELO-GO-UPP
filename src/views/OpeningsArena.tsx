@@ -22,10 +22,11 @@ import {
 import {
   buildActiveGameLeakMap,
   computePersonalPaceMs,
+  applySrsAttempt,
   summarizeSrsState,
 } from '../engine/openingSrs';
+import { applyOpeningOverlay } from '../engine/openingOverlay';
 import {
-  createInitialProgress,
   recommendBandForElo,
 } from '../engine/openingTrainer';
 import { sfx } from '../engine/soundHaptics';
@@ -33,9 +34,11 @@ import type {
   CompiledRepertoire,
   CustomRepertoireRecord,
   GameRecord,
+  NoveltyRecord,
   OpeningBandId,
   OpeningManifest,
   RepertoireProgressRecord,
+  ReviewLogRecord,
 } from '../types';
 import { BrowseView } from './openings/BrowseView';
 import {
@@ -52,6 +55,8 @@ import { StatsView } from './openings/StatsView';
 
 interface OpeningsArenaProps {
   games: GameRecord[];
+  novelties?: NoveltyRecord[];
+  reviewLogs?: ReviewLogRecord[];
   userElo?: number | null;
   eloSource?: GameRecord['source'] | null;
   onRefreshData?: () => Promise<void>;
@@ -64,6 +69,8 @@ const BAND_STORAGE_KEY = 'elo_go_upp_opening_band';
 
 export const OpeningsArena: React.FC<OpeningsArenaProps> = ({
   games,
+  novelties = [],
+  reviewLogs = [],
   userElo,
   eloSource,
   onRefreshData,
@@ -96,6 +103,7 @@ export const OpeningsArena: React.FC<OpeningsArenaProps> = ({
 
   const [progressRows, setProgressRows] = useState<RepertoireProgressRecord[]>([]);
   const [customReps, setCustomReps] = useState<CustomRepertoireRecord[]>([]);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -179,42 +187,58 @@ export const OpeningsArena: React.FC<OpeningsArenaProps> = ({
     };
   }, [selectedRepId, manifest]);
 
+  const hasFutureOpeningDue = useMemo(
+    () => progressRows.some((r) => r.due > nowTick),
+    [progressRows, nowTick]
+  );
+
+  useEffect(() => {
+    if (!hasFutureOpeningDue) return;
+    const id = window.setInterval(() => setNowTick(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [hasFutureOpeningDue]);
+
   const progressMap = useMemo(() => {
     const map = new Map<string, RepertoireProgressRecord>();
     for (const r of progressRows) map.set(r.id, r);
     return map;
   }, [progressRows]);
 
+  const effectiveRep = useMemo(
+    () => (rep ? applyOpeningOverlay(rep, customReps, novelties).rep : null),
+    [rep, customReps, novelties]
+  );
+
   const paceMs = useMemo(() => computePersonalPaceMs(progressRows), [progressRows]);
 
   const srsSummary = useMemo(
     () =>
-      rep
-        ? summarizeSrsState(rep, progressMap, paceMs)
+      effectiveRep
+        ? summarizeSrsState(effectiveRep, progressMap, paceMs, nowTick)
         : { learned: 0, total: 0, due: 0, troubleCount: 0, troubleNodes: [] },
-    [rep, progressMap, paceMs]
+    [effectiveRep, progressMap, paceMs, nowTick]
   );
 
   const gameLeakMap = useMemo(
-    () => (rep ? buildActiveGameLeakMap(games, rep, progressMap) : new Map()),
-    [games, rep, progressMap]
+    () => (effectiveRep ? buildActiveGameLeakMap(games, effectiveRep, progressMap) : new Map()),
+    [games, effectiveRep, progressMap]
   );
 
   const recentDeviationsCount = useMemo(() => {
-    if (!rep) return 0;
+    if (!effectiveRep) return 0;
     let count = 0;
     for (const g of games) {
-      const a = auditGameAgainstRepertoire(g, rep);
+      const a = auditGameAgainstRepertoire(g, effectiveRep, progressMap);
       if (a && a.exitReason !== 'completed') count++;
       if (count >= 12) break;
     }
     return count;
-  }, [games, rep]);
+  }, [games, effectiveRep, progressMap]);
 
   const doctorWhite = useMemo(() => runRepertoireDoctor(games, 'w'), [games]);
   const doctorBlack = useMemo(() => runRepertoireDoctor(games, 'b'), [games]);
 
-  const userPatchesCount = customReps.find((c) => c.repId === rep?.id)?.patches.length ?? 0;
+  const userPatchesCount = customReps.find((c) => c.repId === effectiveRep?.id)?.patches.length ?? 0;
 
   const handleSaveSrsRecord = async (updated: RepertoireProgressRecord) => {
     await db.repertoireProgress.put(updated);
@@ -223,14 +247,24 @@ export const OpeningsArena: React.FC<OpeningsArenaProps> = ({
   };
 
   const handleOverrideMove = async (nodeKey: string, uci: string) => {
-    if (!rep) return;
-    const id = `${rep.id}|${nodeKey}`;
-    const existing = progressMap.get(id) ?? createInitialProgress(rep.id, nodeKey);
+    if (!effectiveRep) return;
+    const id = `${effectiveRep.id}|${nodeKey}`;
+    const existing = progressMap.get(id);
+    const node = effectiveRep.nodes[nodeKey];
+    const scheduled = applySrsAttempt({
+      existing,
+      repId: effectiveRep.id,
+      nodeKey,
+      mode: 'unguided',
+      outcome: 'perfect',
+      elapsedMs: paceMs,
+      paceMs,
+      ply: node?.ply ?? 4,
+      now: new Date(),
+    }).record;
     const next: RepertoireProgressRecord = {
-      ...existing,
+      ...scheduled,
       overrideMoveUci: uci,
-      attempts: Math.max(1, existing.attempts),
-      correct: Math.max(1, existing.correct),
     };
     await db.repertoireProgress.put(next);
     setProgressRows((prev) => [...prev.filter((r) => r.id !== id), next]);
@@ -476,13 +510,13 @@ export const OpeningsArena: React.FC<OpeningsArenaProps> = ({
       )}
 
       {/* Active view */}
-      {loadingRep || !rep ? (
+      {loadingRep || !effectiveRep ? (
         <div className="kyoto-surface flex h-64 items-center justify-center text-sm text-[#a8b5ac]">
           Loading opening moves…
         </div>
       ) : view === 'practice' ? (
         <PracticeView
-          rep={rep}
+          rep={effectiveRep}
           band={band}
           progressMap={progressMap}
           paceMs={paceMs}
@@ -495,13 +529,15 @@ export const OpeningsArena: React.FC<OpeningsArenaProps> = ({
           onClearFocus={() => setFocusNodeKey(null)}
         />
       ) : view === 'browse' ? (
-        <BrowseView rep={rep} band={band} />
+        <BrowseView rep={effectiveRep} band={band} />
       ) : view === 'recent' ? (
         <RecentGamesView
           games={games}
-          rep={rep}
+          rep={effectiveRep}
+          progressMap={progressMap}
           customReps={customReps}
           onCustomRepsChange={setCustomReps}
+          onSaveProgress={handleSaveSrsRecord}
           onPracticeNode={(nodeKey) => {
             setFocusNodeKey(nodeKey);
             setView('practice');
@@ -509,10 +545,11 @@ export const OpeningsArena: React.FC<OpeningsArenaProps> = ({
         />
       ) : (
         <StatsView
-          rep={rep}
+          rep={effectiveRep}
           band={band}
           games={games}
           progressRows={progressRows}
+          reviewLogs={reviewLogs}
           userPatchesCount={userPatchesCount}
           paceMs={paceMs}
           troubleNodes={srsSummary.troubleNodes}

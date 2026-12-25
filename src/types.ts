@@ -46,6 +46,97 @@ export type Motif =
 
 export type FsrsStage = 'ANCHOR' | 'ISOMORPHIC_1' | 'ISOMORPHIC_2' | 'MASTERED';
 
+export type SrsCardKind =
+  | 'tactical_transfer'
+  | 'opening_node'
+  | 'opening_deviation_punish'
+  | 'steelman_defense'
+  | 'conversion_sparring';
+
+export type BrainPillarId =
+  | 'boardVision'
+  | 'calculation'
+  | 'impulseControl'
+  | 'tacticalSpeed'
+  | 'openingMastery'
+  | 'conversionClock';
+
+export interface BrainPillarState {
+  rating: number;
+  rd: number;
+  trend7d: number;
+  lastTrainedAt: number;
+  gameEvidenceCount: number;
+  drillEvidenceCount: number;
+}
+
+export type BrainPillars = Record<BrainPillarId, BrainPillarState>;
+
+export interface DailyBudgetConfig {
+  newCap: number;
+  reviewCap: number;
+  workoutMinutes: 5 | 15 | 25;
+}
+
+export interface PaceBaselines {
+  openingMs: number;
+  tacticPerPlyMs: number;
+}
+
+export type ReviewContextMode =
+  | 'path'
+  | 'cold'
+  | 'curveball'
+  | 'anchor'
+  | 'isomorphic'
+  | 'steelman'
+  | 'sparring'
+  | 'deviation';
+
+export interface ReviewLogRecord {
+  id?: number;
+  cardId: string;
+  domain: SrsCardKind;
+  pillar: BrainPillarId;
+  rating: 1 | 2 | 3 | 4;
+  elapsedMs: number;
+  hints: number;
+  wasLapse: boolean;
+  retrievabilityBefore: number;
+  contextMode?: ReviewContextMode;
+  at: number;
+}
+
+export interface TrainingSessionRecord {
+  id: string;
+  mode: 'daily_workout' | 'stoplight' | 'woodpecker' | 'opening_srs' | 'tactical_srs';
+  startedAt: number;
+  completedAt: number;
+  accuracyPct: number;
+  itemsCompleted: number;
+  clockIq?: number;
+  summary?: Record<string, number | string>;
+}
+
+export interface PersistedRetestEntry {
+  repId: string;
+  nodeKey: string;
+  readyAt: number;
+  readyAfterMs: number;
+  wasMiss: boolean;
+}
+
+export interface SessionStateRecord {
+  id: string;
+  updatedAt: number;
+  retestQueue?: PersistedRetestEntry[];
+  cardsDoneByRep?: Record<string, number>;
+  dailyDate?: string;
+  dailyNewCount?: number;
+  dailyReviewCount?: number;
+  activeWorkout?: unknown;
+}
+
 export interface TacticalFingerprint {
   motifs: Motif[];
   plyDepth: number;
@@ -188,6 +279,12 @@ export interface FsrsCardRecord {
   analysisDepth?: number;
   precomputedLines?: PrecomputedLine[];
   precomputedBranches?: PrecomputedBranchMap;
+  cardKind?: 'tactical_transfer' | 'steelman_defense';
+  maiaTag?: MaiaMomentTag;
+  coolingUntil?: number;
+  lastElapsedMs?: number;
+  leech?: boolean;
+  steelmanReplyUci?: string;
 }
 
 export interface CorpusItem {
@@ -256,6 +353,9 @@ export interface SkillProfileRecord {
   totalSolved: number;
   totalAttempted: number;
   lastUpdated: number;
+  pillars?: BrainPillars;
+  paceBaselines?: PaceBaselines;
+  dailyBudget?: DailyBudgetConfig;
 }
 
 export interface StructureDepthRecord {
@@ -307,6 +407,9 @@ export interface SparringPositionRecord {
   solvedCount: number;
   lastPlayedAt?: number;
   createdAt: number;
+  card?: Card;
+  due?: number;
+  leech?: boolean;
 }
 
 export interface WoodpeckerCycleStat {
@@ -337,6 +440,7 @@ export interface WoodpeckerSetRecord {
   currentTimesSec: number[];
   currentCorrect: number;
   cycleHistory: WoodpeckerCycleStat[];
+  completedAt?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -456,6 +560,10 @@ export interface RepertoireProgressRecord {
   lastWrongUci?: string;
   overrideMoveUci?: string;
   tagStats?: Partial<Record<DeviationTagName, { attempts: number; correct: number }>>;
+  source?: 'compiled' | 'custom_patch' | 'novelty' | 'deviation_card';
+  lastContext?: 'path' | 'cold' | 'curveball';
+  retestReadyAtCard?: number;
+  leech?: boolean;
 }
 
 export interface CustomRepertoirePatch {
@@ -466,7 +574,7 @@ export interface CustomRepertoirePatch {
   replyUci: string;
   pvUci: string[];
   deltaWinPct: number;
-  source: 'device_patch' | 'pgn_import';
+  source: 'device_patch' | 'pgn_import' | 'compiled_card' | 'novelty_promotion';
   createdAt: number;
   gameId?: string;
 }

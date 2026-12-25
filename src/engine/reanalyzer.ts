@@ -8,7 +8,7 @@ import type {
   WoodpeckerSetRecord,
 } from '../types';
 import { extractFingerprint } from './isomorphism';
-import { classifyMaiaMomentInsight } from './maiaAdapter';
+import { classifyMaiaMomentInsight, normalizeEloForMaia } from './maiaAdapter';
 import { maiaEngine } from './maiaEngine';
 import {
   MINING_PRESETS,
@@ -171,6 +171,14 @@ export async function reanalyzeAllStoredData(
       (m.analysisDepth ?? 0) < preset.refineDepth - 2
   );
 
+  const elos = allGames
+    .map((g) => g.userElo)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 300)
+    .sort((a, b) => a - b);
+  const medianGameElo = elos.length > 0 ? elos[Math.floor(elos.length / 2)] : null;
+  const eloSource = allGames.find((g) => g.source === 'chesscom' || g.source === 'lichess')?.source ?? null;
+  const orphanMaiaElo = normalizeEloForMaia(medianGameElo, eloSource);
+
   if (orphanMoments.length > 0) {
     const maiaAvailable = typeof maiaEngine?.isReady === 'function' && maiaEngine.isReady();
     let done = 0;
@@ -197,14 +205,14 @@ export async function reanalyzeAllStoredData(
           let maiaInsight = m.maiaInsight;
           if (maiaAvailable && !maiaInsight && dissected.bestPvUci.length > 0) {
             try {
-              const activePred = await maiaEngine.predict(m.fen, 1500, 1500);
+              const activePred = await maiaEngine.predict(m.fen, orphanMaiaElo, orphanMaiaElo);
               const playedPred =
                 m.lens === 'ROLE_REVERSAL' && m.fenBefore
-                  ? await maiaEngine.predict(m.fenBefore, 1500, 1500)
+                  ? await maiaEngine.predict(m.fenBefore, orphanMaiaElo, orphanMaiaElo)
                   : null;
               if (activePred) {
                 maiaInsight = classifyMaiaMomentInsight({
-                  elo: 1500,
+                  elo: orphanMaiaElo,
                   bestUci: dissected.bestPvUci[0],
                   playedUci: m.lens === 'STEELMAN_DUEL' || !m.userPlayedUci ? undefined : m.userPlayedUci,
                   activeMoves: activePred.moves,

@@ -19,6 +19,13 @@ import {
   type SyncResult,
 } from '../engine/importer';
 import { mineGamesDeepAutopsy, type MineProgress } from '../engine/miner';
+import {
+  ensureBrainPillars,
+  getCognitiveScaffolds,
+  getWeakestPillar,
+  PILLAR_META,
+  PILLAR_ORDER,
+} from '../engine/learnerModel';
 import { formatOpeningLeakLine, useNotationStyle } from '../engine/notation';
 import { summarizeOpeningBaseline } from '../engine/openingAccuracy';
 import {
@@ -27,17 +34,31 @@ import {
   type OpeningLeakNode,
 } from '../engine/openingLeaks';
 import type { RapidForensicsSummary } from '../engine/rapidForensics';
+import {
+  composeDailySession,
+  summarizeComposition,
+  type PersistedWorkoutState,
+  type WorkoutDuration,
+} from '../engine/sessionComposer';
 import { sfx } from '../engine/soundHaptics';
+import { computeTransferAnalytics } from '../engine/transferAnalytics';
 import type {
+  BrainPillarId,
   Color,
   FailureMode,
+  FsrsCardRecord,
   GameRecord,
   MiningMode,
   MomentRecord,
+  RepertoireProgressRecord,
+  ReviewLogRecord,
   SkillProfileRecord,
+  SparringPositionRecord,
   StructureDepthRecord,
   TimeControlFilter,
+  TrainingSessionRecord,
 } from '../types';
+import type { GymMode } from './CognitiveGym';
 
 export type NavTab = 'deck' | 'autopsy' | 'fsrs' | 'gym' | 'openings' | 'forge';
 
@@ -49,23 +70,25 @@ interface CommandDeckProps {
   noveltiesCount: number;
   pendingMomentsCount: number;
   dueFsrsCount: number;
+  openingDueCount?: number;
+  fsrsCards?: FsrsCardRecord[];
+  repertoireProgress?: RepertoireProgressRecord[];
+  sparringPositions?: SparringPositionRecord[];
+  reviewLogs?: ReviewLogRecord[];
+  trainingSessions?: TrainingSessionRecord[];
+  activeWorkoutState?: PersistedWorkoutState | null;
   structures: StructureDepthRecord[];
   onRefreshData: () => Promise<void>;
   onNavigate: (tab: NavTab) => void;
+  onStartWorkout?: (duration: WorkoutDuration) => void;
+  onResumeWorkout?: () => void;
+  onOpenTactics?: () => void;
+  onOpenDrillMode?: (mode: GymMode) => void;
+  onOpenLeakInOpenings?: (leak: OpeningLeakNode) => void;
   onOpenLeakInLab: (leak: OpeningLeakNode) => void;
   onOpenGameInReview: (gameId: string) => void;
   onOpenConvert?: () => void;
 }
-
-const DNA_LABELS: Array<{ key: keyof SkillProfileRecord['dna']; label: string; tip: string }> = [
-  { key: 'blunderRadar', label: 'Blunders', tip: 'Spotting hanging pieces and blunders' },
-  { key: 'plyDepth', label: 'Depth', tip: 'Visualizing multi-move sequences' },
-  { key: 'quietAttack', label: 'Attack', tip: 'Finding quiet attacking setups' },
-  { key: 'baitResistance', label: 'Traps', tip: 'Resisting tempting blunders and traps' },
-  { key: 'steelmanSurvival', label: 'Defense', tip: 'Finding tough defensive moves' },
-  { key: 'isomorphicTransfer', label: 'Transfer', tip: 'Spotting known patterns on fresh boards' },
-  { key: 'prophylaxis', label: 'Threats', tip: 'Preventing opponent threats' },
-];
 
 const FAILURE_PLAIN: Record<FailureMode, string> = {
   'Tunnel Vision': 'Missed Threat',
@@ -99,16 +122,28 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
   games,
   moments,
   forensics,
-  noveltiesCount,
   pendingMomentsCount,
   dueFsrsCount,
+  openingDueCount = 0,
+  fsrsCards = [],
+  repertoireProgress = [],
+  sparringPositions = [],
+  reviewLogs = [],
+  trainingSessions = [],
+  activeWorkoutState = null,
   structures,
   onRefreshData,
   onNavigate,
+  onStartWorkout,
+  onResumeWorkout,
+  onOpenTactics,
+  onOpenDrillMode,
+  onOpenLeakInOpenings,
   onOpenLeakInLab,
   onOpenGameInReview,
   onOpenConvert,
 }) => {
+  const [workoutMin, setWorkoutMin] = useState<WorkoutDuration>(15);
   const notationStyle = useNotationStyle();
   const [source, setSource] = useState<SyncSource>('lichess');
   const [lichessUser, setLichessUser] = useState(
@@ -139,15 +174,63 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
   const [showAllGames, setShowAllGames] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
-  const hasAttempts = profile.totalAttempted > 0;
-  const weakestDna = DNA_LABELS.reduce((min, item) =>
-    profile.dna[item.key] < profile.dna[min.key] ? item : min
+  const pillars = useMemo(
+    () => ensureBrainPillars(profile, games, moments),
+    [profile, games, moments]
+  );
+  const weakestPillar = useMemo(() => getWeakestPillar(pillars), [pillars]);
+  const scaffolds = useMemo(
+    () => getCognitiveScaffolds(games, moments, profile),
+    [games, moments, profile]
+  );
+  const analytics = useMemo(
+    () =>
+      computeTransferAnalytics({
+        reviewLogs,
+        trainingSessions,
+        games,
+        moments,
+      }),
+    [reviewLogs, trainingSessions, games, moments]
+  );
+  const previewSteps = useMemo(
+    () =>
+      composeDailySession({
+        duration: workoutMin,
+        fsrsCards,
+        repertoireProgress,
+      }),
+    [workoutMin, fsrsCards, repertoireProgress]
+  );
+  const dueConvertCount = useMemo(
+    () => sparringPositions.filter((s) => (s.due ?? 0) <= Date.now()).length,
+    [sparringPositions]
+  );
+  const avgDna = Math.round(
+    PILLAR_ORDER.reduce((sum, id) => sum + pillars[id].rating, 0) / PILLAR_ORDER.length
   );
 
-  const avgDna = Math.round(
-    Object.values(profile.dna).reduce((sum, v) => sum + v, 0) /
-      Object.values(profile.dna).length
-  );
+  const launchPillar = (id: BrainPillarId) => {
+    sfx.play('toggle');
+    if (id === 'boardVision') {
+      if (onOpenDrillMode) onOpenDrillMode('radar');
+      else onNavigate('gym');
+    } else if (id === 'calculation') {
+      if (onOpenDrillMode) onOpenDrillMode('viz');
+      else onNavigate('gym');
+    } else if (id === 'impulseControl') {
+      if (onOpenDrillMode) onOpenDrillMode('bait');
+      else onNavigate('gym');
+    } else if (id === 'tacticalSpeed') {
+      if (onOpenTactics) onOpenTactics();
+      else onNavigate('fsrs');
+    } else if (id === 'openingMastery') {
+      onNavigate('openings');
+    } else {
+      if (onOpenDrillMode) onOpenDrillMode('convert');
+      else onNavigate('gym');
+    }
+  };
 
   const momentStatsByGame = useMemo(() => {
     const map = new Map<string, { total: number; pending: number }>();
@@ -517,79 +600,238 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
         )}
       </section>
 
-      {/* 4 Sculptural Launch Tiles */}
-      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <button
-          type="button"
-          onClick={() => onNavigate('autopsy')}
-          className="kyoto-surface flex min-h-[96px] flex-col justify-between p-4 text-left transition hover:bg-[#1e2823] cursor-pointer"
-        >
-          <span className="text-[13px] font-medium text-[#a8b5ac]">Review</span>
-          <span className="font-mono text-[34px] font-semibold leading-none text-[#d96b52]">
-            {pendingMomentsCount}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('fsrs')}
-          className="kyoto-surface flex min-h-[96px] flex-col justify-between p-4 text-left transition hover:bg-[#1e2823] cursor-pointer"
-        >
-          <span className="text-[13px] font-medium text-[#a8b5ac]">Repeat</span>
-          <span className="font-mono text-[34px] font-semibold leading-none text-[#7fb069]">
-            {dueFsrsCount}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('gym')}
-          className="kyoto-surface flex min-h-[96px] flex-col justify-between p-4 text-left transition hover:bg-[#1e2823] cursor-pointer"
-        >
-          <span className="text-[13px] font-medium text-[#a8b5ac]">Gym</span>
-          <span className="font-mono text-[34px] font-semibold leading-none text-[#d4b483]">
-            5
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('forge')}
-          className="kyoto-surface flex min-h-[96px] flex-col justify-between p-4 text-left transition hover:bg-[#1e2823] cursor-pointer"
-        >
-          <span className="text-[13px] font-medium text-[#a8b5ac]">Lab</span>
-          <span className="font-mono text-[34px] font-semibold leading-none text-[#e8ece6]">
-            {noveltiesCount}
-          </span>
-        </button>
+      {/* Daily SRS Session Strip */}
+      <section className="kyoto-surface flex flex-wrap items-center justify-between gap-3 p-4">
+        <div className="min-w-0 space-y-1">
+          <div className="flex items-center gap-2">
+            <span className="text-[15px] font-semibold text-[#e8ece6]">Daily Session</span>
+            <div className="inline-flex rounded-full bg-[#111614] p-0.5 text-[11px]">
+              {([5, 15, 25] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => {
+                    sfx.play('toggle');
+                    setWorkoutMin(m);
+                  }}
+                  className={`rounded-full px-2.5 py-0.5 font-mono font-medium transition cursor-pointer ${
+                    workoutMin === m
+                      ? 'bg-[#2a3730] text-[#e8ece6]'
+                      : 'text-[#85948b] hover:text-[#e8ece6]'
+                  }`}
+                >
+                  {m}m
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="truncate font-mono text-[11px] text-[#a8b5ac]">
+            {activeWorkoutState
+              ? `In progress · ${activeWorkoutState.currentIndex}/${activeWorkoutState.steps.length} done`
+              : summarizeComposition(previewSteps)}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {activeWorkoutState && onResumeWorkout ? (
+            <button
+              type="button"
+              onClick={() => {
+                sfx.play('toggle');
+                onResumeWorkout();
+              }}
+              className="h-9 rounded-full bg-[#7fb069] px-5 text-xs font-semibold text-[#111614] transition hover:brightness-105 cursor-pointer"
+            >
+              Resume
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={previewSteps.length === 0}
+              onClick={() => {
+                sfx.play('toggle');
+                onStartWorkout?.(workoutMin);
+              }}
+              className="h-9 rounded-full bg-[#7fb069] px-5 text-xs font-semibold text-[#111614] transition hover:brightness-105 disabled:opacity-35 cursor-pointer"
+            >
+              Start
+            </button>
+          )}
+        </div>
       </section>
 
-      {/* Skills & Forensics Grid */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.08fr_1fr]">
-        {/* Skills */}
-        <section className="kyoto-surface p-5">
-          <div className="mb-4 flex items-center justify-between">
-            <span className="text-[15px] font-semibold text-[#e8ece6]">Skills</span>
-            {hasAttempts && (
-              <span className="text-xs font-medium text-[#d4b483]">
-                Focus: {weakestDna.label}
-              </span>
-            )}
+      {/* Quick Due Row + 1-Tap Drill Pills */}
+      <section className="space-y-2.5">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <button
+            type="button"
+            onClick={() => onNavigate('autopsy')}
+            className="kyoto-surface flex min-h-[82px] flex-col justify-between p-3.5 text-left transition hover:bg-[#1e2823] cursor-pointer"
+          >
+            <span className="text-[12px] font-medium text-[#a8b5ac]">Review</span>
+            <span className="font-mono text-[30px] font-semibold leading-none text-[#d96b52]">
+              {pendingMomentsCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (onOpenTactics) onOpenTactics();
+              else onNavigate('fsrs');
+            }}
+            className="kyoto-surface flex min-h-[82px] flex-col justify-between p-3.5 text-left transition hover:bg-[#1e2823] cursor-pointer"
+          >
+            <span className="text-[12px] font-medium text-[#a8b5ac]">Tactics</span>
+            <span className="font-mono text-[30px] font-semibold leading-none text-[#7fb069]">
+              {dueFsrsCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('openings')}
+            className="kyoto-surface flex min-h-[82px] flex-col justify-between p-3.5 text-left transition hover:bg-[#1e2823] cursor-pointer"
+          >
+            <span className="text-[12px] font-medium text-[#a8b5ac]">Openings</span>
+            <span className="font-mono text-[30px] font-semibold leading-none text-[#9ad082]">
+              {openingDueCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (onOpenDrillMode) onOpenDrillMode('convert');
+              else if (onOpenConvert) onOpenConvert();
+              else onNavigate('gym');
+            }}
+            className="kyoto-surface flex min-h-[82px] flex-col justify-between p-3.5 text-left transition hover:bg-[#1e2823] cursor-pointer"
+          >
+            <span className="text-[12px] font-medium text-[#a8b5ac]">Convert</span>
+            <span className="font-mono text-[30px] font-semibold leading-none text-[#d4b483]">
+              {dueConvertCount}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              { id: 'radar', label: 'Spot Loose' },
+              { id: 'viz', label: 'Look Ahead' },
+              { id: 'bait', label: 'Trap / Real' },
+              { id: 'stoplight', label: 'Stoplight' },
+              { id: 'sprint', label: 'Sprint' },
+            ] as const
+          ).map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              onClick={() => {
+                sfx.play('toggle');
+                if (onOpenDrillMode) onOpenDrillMode(d.id);
+                else onNavigate('gym');
+              }}
+              className="rounded-full bg-[#18201c] px-3 py-1.5 text-xs font-medium text-[#c5d1c9] transition hover:bg-[#2a3730] hover:text-[#e8ece6] cursor-pointer"
+            >
+              {d.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* Compact 3-Metric Retention / Clock IQ / Game Transfer Strip (shown only once logged) */}
+      {analytics.hasAnyData && (
+        <section className="grid grid-cols-3 gap-2.5">
+          <div className="kyoto-inset px-3.5 py-2.5">
+            <div className="text-[10px] text-[#85948b]">30d Retention</div>
+            <div className="mt-0.5 font-mono text-lg font-semibold text-[#7fb069]">
+              {analytics.retention30d ? `${analytics.retention30d.overallPct}%` : '—'}
+            </div>
           </div>
-          <div className="space-y-3">
-            {DNA_LABELS.map((item) => {
-              const score = profile.dna[item.key];
-              const pct = Math.min(100, Math.max(10, ((score - 400) / 1800) * 100));
-              const isWeakest = hasAttempts && item.key === weakestDna.key;
-              return (
-                <div key={item.key} title={item.tip} className="flex items-center gap-3">
+          <div className="kyoto-inset px-3.5 py-2.5">
+            <div className="text-[10px] text-[#85948b]">Clock IQ</div>
+            <div className="mt-0.5 font-mono text-lg font-semibold text-[#d4b483]">
+              {analytics.clockIq ? analytics.clockIq.latest : '—'}
+              {analytics.clockIq?.delta7d !== null &&
+                analytics.clockIq?.delta7d !== undefined &&
+                analytics.clockIq.delta7d !== 0 && (
                   <span
-                    className={`flex w-[72px] shrink-0 items-center gap-1.5 text-xs ${
+                    className={`ml-1.5 text-[11px] ${
+                      analytics.clockIq.delta7d > 0 ? 'text-[#7fb069]' : 'text-[#d96b52]'
+                    }`}
+                  >
+                    {analytics.clockIq.delta7d > 0 ? '+' : ''}
+                    {analytics.clockIq.delta7d}
+                  </span>
+                )}
+            </div>
+          </div>
+          <div className="kyoto-inset px-3.5 py-2.5">
+            <div className="text-[10px] text-[#85948b]">Game Transfer</div>
+            <div className="mt-0.5 truncate font-mono text-sm font-semibold text-[#e8ece6]">
+              {analytics.gameTransfer.label}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 6-Pillar Profile & Forensics Grid */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.08fr_1fr]">
+        {/* Clickable 6 Pillars */}
+        <section className="kyoto-surface p-5">
+          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[15px] font-semibold text-[#e8ece6]">Pillars</span>
+            <div className="flex items-center gap-1.5">
+              {scaffolds.suggestThinkLock && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    sfx.play('toggle');
+                    await updateCalibration({ thinkLockSeconds: 5 });
+                    await onRefreshData();
+                  }}
+                  className="rounded-full bg-[#7fb069]/18 px-2.5 py-0.5 text-[11px] font-semibold text-[#9ad082] hover:bg-[#7fb069]/28 cursor-pointer"
+                >
+                  Enable 5s Lock
+                </button>
+              )}
+              {scaffolds.suggestCommitMode && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    sfx.play('toggle');
+                    await updateCalibration({ commitMode: true });
+                    await onRefreshData();
+                  }}
+                  className="rounded-full bg-[#d4b483]/18 px-2.5 py-0.5 text-[11px] font-semibold text-[#d4b483] hover:bg-[#d4b483]/28 cursor-pointer"
+                >
+                  Enable Commit
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="space-y-2">
+            {PILLAR_ORDER.map((id) => {
+              const meta = PILLAR_META[id];
+              const p = pillars[id];
+              const pct = Math.min(100, Math.max(10, ((p.rating - 400) / 1800) * 100));
+              const isWeakest = id === weakestPillar;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  title={meta.tip}
+                  onClick={() => launchPillar(id)}
+                  className="flex w-full items-center gap-3 rounded-xl px-2 py-1 text-left transition hover:bg-white/[0.04] cursor-pointer"
+                >
+                  <span
+                    className={`flex w-[84px] shrink-0 items-center gap-1.5 text-xs ${
                       isWeakest ? 'font-semibold text-[#d96b52]' : 'font-medium text-[#a8b5ac]'
                     }`}
                   >
                     {isWeakest && <span className="h-1.5 w-1.5 rounded-full bg-[#d96b52]" />}
-                    {item.label}
+                    {meta.shortLabel}
                   </span>
                   <div className="h-2 flex-1 overflow-hidden rounded-full bg-[#212c26]">
                     <div
@@ -599,10 +841,10 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                       style={{ width: `${pct}%` }}
                     />
                   </div>
-                  <span className="w-9 text-right font-mono text-xs font-semibold text-[#e8ece6]">
-                    {score}
+                  <span className="w-10 text-right font-mono text-xs font-semibold text-[#e8ece6]">
+                    {p.rating}
                   </span>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -812,7 +1054,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                         </span>
                       </span>
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 items-center gap-1.5">
                       <span className="font-mono text-[11px] text-[#a8b5ac]">
                         {leak.visits}× · {leak.scorePct}%
                       </span>
@@ -820,9 +1062,23 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
                         type="button"
                         onClick={() => {
                           sfx.play('toggle');
+                          if (onOpenLeakInOpenings) {
+                            onOpenLeakInOpenings(leak);
+                          } else {
+                            onNavigate('openings');
+                          }
+                        }}
+                        className="rounded-full bg-[#7fb069]/20 px-2.5 py-1 text-[11px] font-semibold text-[#9ad082] transition hover:bg-[#7fb069] hover:text-[#111614] cursor-pointer"
+                      >
+                        Practice
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sfx.play('toggle');
                           onOpenLeakInLab(leak);
                         }}
-                        className="rounded-full bg-[#212c26] px-2.5 py-1 text-[11px] font-medium text-[#e8ece6] transition hover:bg-[#7fb069] hover:text-[#111614] cursor-pointer"
+                        className="rounded-full bg-[#212c26] px-2.5 py-1 text-[11px] font-medium text-[#e8ece6] transition hover:bg-[#2a3730] cursor-pointer"
                       >
                         Lab
                       </button>

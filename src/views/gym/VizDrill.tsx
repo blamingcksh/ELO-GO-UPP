@@ -5,7 +5,8 @@ import type { Key } from 'chessground/types';
 import { ChessBoard } from '../../components/ChessBoard';
 import { SwipeNextPill } from '../../components/GestureControls';
 import { InteractiveLinePlayer } from '../../components/InteractiveLinePlayer';
-import { updateCalibration, updateSkillDna } from '../../db/database';
+import { updateCalibration } from '../../db/database';
+import { recordPillarEvidence } from '../../engine/learnerModel';
 import { formatMove, formatUciMove, useNotationStyle } from '../../engine/notation';
 import { applyUciMove, moveToUci } from '../../engine/physics';
 import { judgeStandardPuzzleMove } from '../../engine/puzzleJudge';
@@ -16,6 +17,7 @@ import {
   buildBlindFinishChallenge,
   buildVizPrompt,
   type BlindFinishChallenge,
+  type VizPromptKind,
 } from '../../engine/vizPrompts';
 import { useSwipe } from '../../hooks/useGestures';
 import type { Color, CorpusItem, SkillProfileRecord } from '../../types';
@@ -29,6 +31,7 @@ interface VizDrillProps {
 }
 
 interface VizChallenge {
+  kind: VizPromptKind;
   startFen: string;
   orientation: Color;
   moveLabels: Array<{
@@ -56,7 +59,8 @@ async function buildVizChallenge(
   poolSource: GymPoolSource,
   targetPlyDepth: number,
   seenIds: Set<string>,
-  roundIdx: number
+  roundIdx: number,
+  preferredKinds?: VizPromptKind[]
 ): Promise<VizChallenge> {
   const basePool = resolveGymCandidatePool({
     libraryPool,
@@ -119,9 +123,11 @@ async function buildVizChallenge(
     orientation,
     pvUci,
     roundIdx,
+    preferredKinds,
   });
 
   return {
+    kind: q.kind,
     startFen: chosen.fen,
     orientation,
     moveLabels,
@@ -163,6 +169,37 @@ export const VizDrill: React.FC<VizDrillProps> = ({
   const loadedSourceRef = useRef<GymPoolSource>(poolSource);
   const activeRunIdRef = useRef(0);
   const judgeAbortRef = useRef<AbortController | null>(null);
+  const rollingWindowRef = useRef<boolean[]>([]);
+  const kindStatsRef = useRef<Partial<Record<VizPromptKind, { attempts: number; misses: number }>>>({});
+
+  // Reset the 6-round rolling window whenever vizPlyDepth changes (auto or manual)
+  // so old lower-depth solves can never trigger a second jump.
+  useEffect(() => {
+    rollingWindowRef.current = [];
+  }, [profile.calibration.vizPlyDepth]);
+
+  const recordRollingOutcome = async (hit: boolean) => {
+    const next = [...rollingWindowRef.current, hit];
+    if (next.length < 6) {
+      rollingWindowRef.current = next;
+      return;
+    }
+    const hits = next.filter(Boolean).length;
+    if (hits >= 5 && profile.calibration.vizPlyDepth < 8) {
+      const bumped = profile.calibration.vizPlyDepth + 1;
+      loadedDepthRef.current = bumped;
+      rollingWindowRef.current = [];
+      setVizStreak(0);
+      await updateCalibration({ vizPlyDepth: bumped });
+    } else if (hits <= 3 && profile.calibration.vizPlyDepth > 3) {
+      const lowered = profile.calibration.vizPlyDepth - 1;
+      loadedDepthRef.current = lowered;
+      rollingWindowRef.current = [];
+      await updateCalibration({ vizPlyDepth: lowered });
+    } else {
+      rollingWindowRef.current = next.slice(-5);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -241,13 +278,19 @@ export const VizDrill: React.FC<VizDrillProps> = ({
     setVizStatus(null);
     setWrongSquare(null);
     try {
+      const preferredKinds = (Object.entries(kindStatsRef.current) as Array<
+        [VizPromptKind, { attempts: number; misses: number }]
+      >)
+        .filter(([, st]) => st.attempts >= 1 && st.misses / st.attempts >= 0.4)
+        .map(([k]) => k);
       const next = await buildVizChallenge(
         libraryPool,
         userPool,
         sourceOverride,
         depth,
         seenIdsRef.current,
-        roundRef.current++
+        roundRef.current++,
+        preferredKinds
       );
       setViz(next);
     } finally {
@@ -352,7 +395,15 @@ export const VizDrill: React.FC<VizDrillProps> = ({
         setVizStatus(
           `Illegal in the pictured position (${from} → ${to}) · Winning move was ${expectedLabel}`
         );
-        await updateSkillDna('plyDepth', -10, false, 'Horizon Cut-off');
+        await recordRollingOutcome(false);
+        await recordPillarEvidence('calculation', {
+          solved: false,
+          quality: 'fail',
+          failureMode: 'Horizon Cut-off',
+          source: 'drill',
+          legacyDnaKey: 'plyDepth',
+          legacyDelta: -10,
+        });
         await onRefreshData();
         return;
       }
@@ -394,14 +445,29 @@ export const VizDrill: React.FC<VizDrillProps> = ({
         setVizStatus(
           `Exact blind finish! · ${formatMove(legalMv, { style: notationStyle })}`
         );
-        await updateSkillDna('plyDepth', 24, true);
+        await recordRollingOutcome(true);
+        await recordPillarEvidence('calculation', {
+          solved: true,
+          quality: 'perfect',
+          source: 'drill',
+          legacyDnaKey: 'plyDepth',
+          legacyDelta: 24,
+        });
       } else {
         sfx.play('wrong');
         setVizStreak(0);
         setVizStatus(
           `Missed · ${formatMove(legalMv, { style: notationStyle })} (best was ${expectedLabel})`
         );
-        await updateSkillDna('plyDepth', -10, false, 'Horizon Cut-off');
+        await recordRollingOutcome(false);
+        await recordPillarEvidence('calculation', {
+          solved: false,
+          quality: 'fail',
+          failureMode: 'Horizon Cut-off',
+          source: 'drill',
+          legacyDnaKey: 'plyDepth',
+          legacyDelta: -10,
+        });
       }
       await onRefreshData();
     } catch (err) {
@@ -423,30 +489,38 @@ export const VizDrill: React.FC<VizDrillProps> = ({
     if (!viz || vizRevealed) return;
     setVizRevealed(true);
     const hit = viz.targetSquares.includes(sq as Square);
+    const prevKind = kindStatsRef.current[viz.kind] ?? { attempts: 0, misses: 0 };
+    kindStatsRef.current[viz.kind] = {
+      attempts: prevKind.attempts + 1,
+      misses: prevKind.misses + (hit ? 0 : 1),
+    };
     if (hit) {
       sfx.play('solve');
       setWrongSquare(null);
-      const nextStreak = vizStreak + 1;
-      setVizStreak(nextStreak);
+      setVizStreak((s) => s + 1);
       setVizStatus(`Exact · ${sq} — ${viz.revealNote}`);
-      if (nextStreak >= 2 && profile.calibration.vizPlyDepth < 8) {
-        const bumped = profile.calibration.vizPlyDepth + 1;
-        loadedDepthRef.current = bumped;
-        await updateCalibration({ vizPlyDepth: bumped });
-        setVizStreak(0);
-      }
-      await updateSkillDna('plyDepth', 20, true);
+      await recordRollingOutcome(true);
+      await recordPillarEvidence('calculation', {
+        solved: true,
+        quality: 'good',
+        source: 'drill',
+        legacyDnaKey: 'plyDepth',
+        legacyDelta: 20,
+      });
     } else {
       sfx.play('wrong');
       setWrongSquare(sq);
       setVizStreak(0);
       setVizStatus(`Missed · tapped ${sq} (${viz.revealNote})`);
-      if (profile.calibration.vizPlyDepth > 3) {
-        const lowered = profile.calibration.vizPlyDepth - 1;
-        loadedDepthRef.current = lowered;
-        await updateCalibration({ vizPlyDepth: lowered });
-      }
-      await updateSkillDna('plyDepth', -10, false, 'Horizon Cut-off');
+      await recordRollingOutcome(false);
+      await recordPillarEvidence('calculation', {
+        solved: false,
+        quality: 'fail',
+        failureMode: 'Horizon Cut-off',
+        source: 'drill',
+        legacyDnaKey: 'plyDepth',
+        legacyDelta: -10,
+      });
     }
     await onRefreshData();
   };

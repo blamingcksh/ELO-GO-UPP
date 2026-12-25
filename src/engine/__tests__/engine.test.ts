@@ -231,7 +231,7 @@ describe('tacticsCorpus: motif preservation', () => {
 });
 
 describe('fsrsManager: computeStrictGrade', () => {
-  it('grades Again on failed solve with 2+ hints/strikes', () => {
+  it('grades Again on failed solve, hint usage, or 1-ply first-try miss', () => {
     expect(
       computeStrictGrade({
         solvedFirstTry: false,
@@ -240,22 +240,33 @@ describe('fsrsManager: computeStrictGrade', () => {
         timeLimitSec: 25,
       })
     ).toBe(Rating.Again);
-  });
-
-  it('grades Hard on retry, hint usage, or slow >80% clock usage', () => {
-    expect(
-      computeStrictGrade({
-        solvedFirstTry: false,
-        hintsUsed: 0,
-        timeTakenSec: 5,
-        timeLimitSec: 25,
-      })
-    ).toBe(Rating.Hard);
 
     expect(
       computeStrictGrade({
         solvedFirstTry: true,
         hintsUsed: 1,
+        timeTakenSec: 5,
+        timeLimitSec: 25,
+      })
+    ).toBe(Rating.Again);
+
+    expect(
+      computeStrictGrade({
+        solvedFirstTry: false,
+        hintsUsed: 0,
+        targetUserPlies: 1,
+        timeTakenSec: 5,
+        timeLimitSec: 25,
+      })
+    ).toBe(Rating.Again);
+  });
+
+  it('grades Hard on multi-ply second-try clean recovery or slow >80% clock usage', () => {
+    expect(
+      computeStrictGrade({
+        solvedFirstTry: false,
+        hintsUsed: 0,
+        targetUserPlies: 2,
         timeTakenSec: 5,
         timeLimitSec: 25,
       })
@@ -271,13 +282,14 @@ describe('fsrsManager: computeStrictGrade', () => {
     ).toBe(Rating.Hard);
   });
 
-  it('grades Easy for fast clean solves (<=40% time) and Good for normal clean solves', () => {
+  it('grades Easy for fast clean solves and Good for normal clean solves', () => {
     expect(
       computeStrictGrade({
         solvedFirstTry: true,
         hintsUsed: 0,
-        timeTakenSec: 8,
+        timeTakenSec: 4,
         timeLimitSec: 25,
+        targetUserPlies: 1,
       })
     ).toBe(Rating.Easy);
 

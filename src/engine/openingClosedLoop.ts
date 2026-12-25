@@ -1,14 +1,17 @@
 import { Chess } from 'chess.js';
 import type {
   Color,
+  CompactResponseCard,
   CompiledRepertoire,
   CustomRepertoirePatch,
   GameRecord,
   OpeningBandId,
   RepertoireOpponentNode,
+  RepertoireProgressRecord,
 } from '../types';
 import { applyUciMove, createChessFromPgnStart, moveToUci } from './physics';
 import { normalizePositionFen } from './openingLeaks';
+import { decodeResponseCard } from './openingTrainer';
 import { stockfish } from './stockfish';
 
 export interface GameRepertoireAudit {
@@ -23,17 +26,19 @@ export interface GameRepertoireAudit {
   exitNodeKey: string;
   exitMoveUci?: string;
   expectedMoveUci?: string;
+  compiledCard?: CompactResponseCard;
   exitMoveNumber: number;
   openingAccuracyPct?: number;
 }
 
 /**
- * Walks a synced game against a compiled repertoire DAG to pinpoint
- * exactly where you or your opponent left theory.
+ * Walks a synced game against a compiled (or overlaid) repertoire DAG to pinpoint
+ * exactly where you or your opponent left theory. Respects user `overrideMoveUci` choices.
  */
 export function auditGameAgainstRepertoire(
   game: GameRecord,
-  rep: CompiledRepertoire
+  rep: CompiledRepertoire,
+  progressMap?: Map<string, RepertoireProgressRecord>
 ): GameRepertoireAudit | null {
   if (game.userColor !== rep.color) return null;
   let chess: Chess;
@@ -58,7 +63,12 @@ export function auditGameAgainstRepertoire(
     const uci = moveToUci(mv);
 
     if (node.kind === 'player') {
-      const okSet = new Set([node.best.uci, ...node.alts.map((a) => a.uci)]);
+      const overrideUci = progressMap?.get(`${rep.id}|${nodeKey}`)?.overrideMoveUci;
+      const okSet = new Set([
+        node.best.uci,
+        ...node.alts.map((a) => a.uci),
+        ...(overrideUci ? [overrideUci] : []),
+      ]);
       if (!okSet.has(uci)) {
         return {
           gameId: game.id,
@@ -71,7 +81,7 @@ export function auditGameAgainstRepertoire(
           exitFen: sim.fen(),
           exitNodeKey: nodeKey,
           exitMoveUci: uci,
-          expectedMoveUci: node.best.uci,
+          expectedMoveUci: overrideUci || node.best.uci,
           exitMoveNumber: Math.floor(ply / 2) + 1,
           openingAccuracyPct: game.openingReport?.openingAccuracyPct,
         };
@@ -97,6 +107,7 @@ export function auditGameAgainstRepertoire(
           exitNodeKey: nodeKey,
           exitMoveUci: uci,
           expectedMoveUci: card ? card[0] : undefined,
+          compiledCard: card,
           exitMoveNumber: Math.floor(ply / 2) + 1,
           openingAccuracyPct: game.openingReport?.openingAccuracyPct,
         };
@@ -119,6 +130,34 @@ export function auditGameAgainstRepertoire(
     exitNodeKey: nodeKey,
     exitMoveNumber: Math.floor(inBookPlies / 2) + 1,
     openingAccuracyPct: game.openingReport?.openingAccuracyPct,
+  };
+}
+
+/**
+ * Creates a `CustomRepertoirePatch` in 0 ms directly from a compiled SF19-d22 response card.
+ */
+export function createPatchFromCompiledCard(
+  audit: GameRepertoireAudit,
+  card: CompactResponseCard
+): CustomRepertoirePatch | null {
+  if (audit.exitReason !== 'opponent_deviation' || !audit.exitMoveUci) return null;
+  const decoded = decodeResponseCard(card);
+  if (!decoded.replyUci) return null;
+  const sim = new Chess(audit.exitFen);
+  const mv = applyUciMove(sim, audit.exitMoveUci);
+  if (!mv) return null;
+  const afterFen = sim.fen();
+  return {
+    nodeKey: normalizePositionFen(afterFen),
+    fen: afterFen,
+    ply: (audit.exitMoveNumber - 1) * 2 + (audit.userColor === 'w' ? 2 : 1),
+    opponentMoveUci: audit.exitMoveUci,
+    replyUci: decoded.replyUci,
+    pvUci: decoded.pvUci.slice(0, 6),
+    deltaWinPct: decoded.deltaWinPct,
+    source: 'compiled_card',
+    createdAt: Date.now(),
+    gameId: audit.gameId,
   };
 }
 

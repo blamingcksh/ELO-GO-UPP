@@ -6,7 +6,8 @@ import type { Key } from 'chessground/types';
 import { ChessBoard } from '../components/ChessBoard';
 import { loadLazyPuzzlePool } from '../data/puzzlePool';
 import { CORE_CORPUS } from '../data/tacticsCorpus';
-import { db, updateSkillDna } from '../db/database';
+import { db } from '../db/database';
+import { recordPillarEvidence } from '../engine/learnerModel';
 import { formatMove, useNotationStyle } from '../engine/notation';
 import { seedCacheFromPrecomputed } from '../engine/positionCache';
 import { judgeStandardPuzzleMove } from '../engine/puzzleJudge';
@@ -16,13 +17,21 @@ import {
   advanceWoodpeckerProgress,
   buildWoodpeckerSet,
   computeCycleTargetSec,
+  extractWeakMotifsFromFsrs,
   prepareCycleBoard,
 } from '../engine/woodpecker';
-import type { Color, MomentRecord, WoodpeckerCycleStat, WoodpeckerSetRecord } from '../types';
+import type {
+  Color,
+  FsrsCardRecord,
+  MomentRecord,
+  WoodpeckerCycleStat,
+  WoodpeckerSetRecord,
+} from '../types';
 
 interface WoodpeckerSprintProps {
   moments: MomentRecord[];
   woodpeckerSets: WoodpeckerSetRecord[];
+  fsrsCards?: FsrsCardRecord[];
   targetRating: number;
   onRefreshData: () => Promise<void>;
 }
@@ -33,6 +42,7 @@ const MAX_STRIKES = 2;
 export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
   moments,
   woodpeckerSets,
+  fsrsCards = [],
   targetRating,
   onRefreshData,
 }) => {
@@ -40,8 +50,10 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
   const activeSet = woodpeckerSets[0] ?? null;
 
   const [setSize, setSetSize] = useState<16 | 24 | 32>(24);
+  const [buildMode, setBuildMode] = useState<'all' | 'weak_motifs'>('all');
   const [building, setBuilding] = useState(false);
   const [cycleToast, setCycleToast] = useState<WoodpeckerCycleStat | null>(null);
+  const weakMotifs = useMemo(() => extractWeakMotifsFromFsrs(fsrsCards), [fsrsCards]);
 
   const currentItem = activeSet ? activeSet.items[activeSet.currentIndex] : undefined;
   const prepared = useMemo(
@@ -145,8 +157,8 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
         libraryPool: merged,
         targetRating,
         size,
+        focusMotifs: buildMode === 'weak_motifs' ? weakMotifs : undefined,
       });
-      await db.woodpeckerSets.clear();
       await db.woodpeckerSets.put(nextSet);
       sfx.play('solve');
       await onRefreshData();
@@ -160,9 +172,31 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
     const sec = Math.max(0.2, Math.round(((performance.now() - startedAtRef.current) / 1000) * 10) / 10);
     const { updated, cycleCompleted } = advanceWoodpeckerProgress(activeSet, solved, sec);
     await db.woodpeckerSets.put(updated);
-    await updateSkillDna('isomorphicTransfer', solved ? 12 : -6, solved);
+    await recordPillarEvidence('tacticalSpeed', {
+      solved,
+      quality: solved ? 'good' : 'fail',
+      source: 'drill',
+      legacyDnaKey: 'isomorphicTransfer',
+      legacyDelta: solved ? 12 : -6,
+    });
     if (cycleCompleted) {
       setCycleToast(cycleCompleted);
+      if (cycleCompleted.cycle === 3 && db?.trainingSessions && typeof db.trainingSessions.put === 'function') {
+        await db.trainingSessions
+          .put({
+            id: `woodpecker-${updated.id}`,
+            mode: 'woodpecker',
+            startedAt: updated.createdAt,
+            completedAt: cycleCompleted.completedAt,
+            accuracyPct: cycleCompleted.accuracyPct,
+            itemsCompleted: updated.items.length * 3,
+            summary: {
+              finalMedianSec: cycleCompleted.medianSec,
+              setSize: updated.items.length,
+            },
+          })
+          .catch(() => undefined);
+      }
     }
     await onRefreshData();
   };
@@ -253,6 +287,32 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
     }
   };
 
+  if (activeSet?.completedAt) {
+    return (
+      <div className="kyoto-surface mx-auto max-w-md space-y-5 p-6 text-center">
+        <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-[#7fb069]/18 text-[#7fb069]">
+          <Flame className="h-5 w-5" />
+        </div>
+        <h3 className="text-lg font-semibold text-[#e8ece6]">Set complete</h3>
+        <div className="flex flex-wrap justify-center gap-2 font-mono text-xs text-[#d4b483]">
+          {activeSet.cycleHistory.map((h, i) => (
+            <span key={`${h.cycle}-${i}`} className="rounded-full bg-[#111614] px-3 py-1">
+              C{h.cycle} {h.medianSec}s ({h.accuracyPct}%)
+            </span>
+          ))}
+        </div>
+        <button
+          type="button"
+          disabled={building}
+          onClick={() => handleBuildNewSet(setSize)}
+          className="rounded-full bg-[#7fb069] px-6 py-2.5 text-xs font-semibold text-[#111614] transition hover:brightness-105 disabled:opacity-50 cursor-pointer"
+        >
+          {building ? 'Building...' : 'Start New Set'}
+        </button>
+      </div>
+    );
+  }
+
   if (!activeSet || !prepared || !currentItem) {
     return (
       <div className="kyoto-surface mx-auto max-w-md space-y-5 p-6 text-center">
@@ -265,6 +325,34 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
           <span className="rounded-full bg-[#111614] px-2.5 py-1">C2 Flipped</span>
           <span className="rounded-full bg-[#111614] px-2.5 py-1">C3 Mirrored</span>
         </div>
+        {weakMotifs.length > 0 && (
+          <div className="inline-flex rounded-full bg-[#111614] p-1 text-[11px]">
+            <button
+              type="button"
+              onClick={() => {
+                sfx.play('toggle');
+                setBuildMode('all');
+              }}
+              className={`rounded-full px-3 py-1 font-medium cursor-pointer ${
+                buildMode === 'all' ? 'bg-[#2a3730] text-[#e8ece6]' : 'text-[#a8b5ac]'
+              }`}
+            >
+              All Tactics
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                sfx.play('toggle');
+                setBuildMode('weak_motifs');
+              }}
+              className={`rounded-full px-3 py-1 font-medium cursor-pointer ${
+                buildMode === 'weak_motifs' ? 'bg-[#7fb069] font-semibold text-[#111614]' : 'text-[#a8b5ac]'
+              }`}
+            >
+              Weak Motifs
+            </button>
+          </div>
+        )}
         <div className="inline-flex rounded-full bg-[#111614] p-1 text-xs">
           {([16, 24, 32] as const).map((sz) => (
             <button
@@ -327,6 +415,12 @@ export const WoodpeckerSprint: React.FC<WoodpeckerSprintProps> = ({
               C{h.cycle}: {h.medianSec}s ({h.accuracyPct}%)
             </span>
           ))}
+          {Date.now() - activeSet.cycleHistory[activeSet.cycleHistory.length - 1].completedAt <
+            20 * 3_600_000 && (
+            <span className="rounded-full bg-[#212c26] px-2.5 py-1 text-[#a8b5ac]">
+              Best spaced 24h apart
+            </span>
+          )}
         </div>
       )}
 

@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { Chess } from 'chess.js';
+import { createEmptyCard } from 'ts-fsrs';
 import { CORE_CORPUS } from '../../data/tacticsCorpus';
+import type { FsrsCardRecord } from '../../types';
 import {
   advanceWoodpeckerProgress,
   buildWoodpeckerSet,
   computeCycleTargetSec,
   computeMedian,
+  extractWeakMotifsFromFsrs,
   prepareCycleBoard,
 } from '../woodpecker';
 import { applyUciMove } from '../physics';
@@ -24,7 +27,32 @@ describe('woodpecker speed-compression engine', () => {
     expect(computeCycleTargetSec(c1History, 3)).toBe(4);
   });
 
-  it('builds valid sets, transforms Cycle 2/3 legally, and rolls Cycle 1 -> 2 -> 3', () => {
+  it('extracts weak motifs from lapsed/low-stability FSRS cards and prioritizes them', () => {
+    const weakCard: FsrsCardRecord = {
+      id: 'f1',
+      originMomentId: 'm1',
+      originFen: '8/8/8/8/8/8/4K3/4k3 w - - 0 1',
+      originPvUci: ['e2e3'],
+      fingerprint: {
+        motifs: ['pin', 'fork'],
+        plyDepth: 1,
+        moveRoleSeq: [],
+        activePieces: [],
+        geometryVectors: [],
+        occupiedSquares: [],
+      },
+      card: { ...createEmptyCard(new Date()), lapses: 3, stability: 1.5 },
+      stage: 'ANCHOR',
+      seenCorpusIds: [],
+      due: Date.now(),
+      leech: true,
+    };
+    const weak = extractWeakMotifsFromFsrs([weakCard]);
+    expect(weak).toContain('pin');
+    expect(weak).toContain('fork');
+  });
+
+  it('builds valid sets, transforms Cycle 2/3 legally, and finishes Cycle 3 cleanly with completedAt', () => {
     const set = buildWoodpeckerSet({
       moments: [],
       libraryPool: CORE_CORPUS,
@@ -44,19 +72,15 @@ describe('woodpecker speed-compression engine', () => {
     }
 
     let cur = set;
-    const times = [12, 10, 14, 16];
-    let completed = undefined;
-    for (let i = 0; i < 4; i++) {
-      const res = advanceWoodpeckerProgress(cur, i < 3, times[i]);
-      cur = res.updated;
-      if (res.cycleCompleted) completed = res.cycleCompleted;
+    for (let cycle = 1; cycle <= 3; cycle++) {
+      for (let i = 0; i < 4; i++) {
+        const res = advanceWoodpeckerProgress(cur, i < 3, 12 - cycle * 2);
+        cur = res.updated;
+      }
     }
-    expect(completed).toBeDefined();
-    expect(completed!.cycle).toBe(1);
-    expect(completed!.accuracyPct).toBe(75);
-    expect(completed!.medianSec).toBe(13);
-    expect(cur.currentCycle).toBe(2);
-    expect(cur.currentIndex).toBe(0);
-    expect(cur.cycleHistory).toHaveLength(1);
+    expect(cur.cycleHistory).toHaveLength(3);
+    expect(cur.completedAt).toBeDefined();
+    expect(cur.currentCycle).toBe(3);
+    expect(cur.currentIndex).toBe(4);
   });
 });

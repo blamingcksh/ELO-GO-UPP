@@ -24,8 +24,8 @@ import {
   incrementSessionsCompleted,
   recordFailureModeTag,
   updateCalibration,
-  updateSkillDna,
 } from '../db/database';
+import { recordPillarEvidence } from '../engine/learnerModel';
 import { queueMomentToFsrs } from '../engine/fsrsManager';
 import { classifyMaiaMomentInsight, normalizeEloForMaia } from '../engine/maiaAdapter';
 import { maiaEngine } from '../engine/maiaEngine';
@@ -504,20 +504,51 @@ export const AutopsyArena: React.FC<AutopsyArenaProps> = ({
             ? 'prophylaxis'
             : 'plyDepth';
 
+    const pillar =
+      current.lens === 'STEELMAN_DUEL'
+        ? 'conversionClock'
+        : current.lens === 'INITIATIVE_DROP'
+          ? 'tacticalSpeed'
+          : current.lens === 'QUIET_IMPROVEMENT'
+            ? 'boardVision'
+            : 'calculation';
+
     const isNonFsrsLens =
       current.lens === 'QUIET_IMPROVEMENT' || current.lens === 'TIME_BLEED';
 
     if (failed) {
-      await updateSkillDna(dnaKey, -14, false);
+      await recordPillarEvidence(pillar, {
+        solved: false,
+        quality: 'fail',
+        source: 'srs',
+        legacyDnaKey: dnaKey,
+        legacyDelta: -14,
+      });
       if (!isNonFsrsLens) {
-        await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: false, userElo });
+        await queueMomentToFsrs(current, selectedFailureMode, {
+          skipAnchor: false,
+          failed: true,
+          clean: false,
+          userElo,
+        });
       }
     } else {
       sfx.play('solve');
       const clean = wrongAttempts === 0 && hintsUsed === 0 && secondsLeft > 0;
-      await updateSkillDna(dnaKey, clean ? 22 : 8, true);
+      await recordPillarEvidence(pillar, {
+        solved: true,
+        quality: clean ? 'perfect' : 'hard',
+        source: 'srs',
+        legacyDnaKey: dnaKey,
+        legacyDelta: clean ? 22 : 8,
+      });
       if (!isNonFsrsLens) {
-        await queueMomentToFsrs(current, selectedFailureMode, { skipAnchor: clean, userElo });
+        await queueMomentToFsrs(current, selectedFailureMode, {
+          skipAnchor: clean,
+          failed: false,
+          clean,
+          userElo,
+        });
       }
     }
 

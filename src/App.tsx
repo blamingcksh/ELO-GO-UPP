@@ -4,7 +4,6 @@ import {
   Brain,
   Crosshair,
   Home,
-  Layers,
   SlidersHorizontal,
   Sparkles,
   Volume2,
@@ -22,22 +21,33 @@ import { notation, useNotationStyle } from './engine/notation';
 import type { OpeningLeakNode } from './engine/openingLeaks';
 import { computeRapidForensics } from './engine/rapidForensics';
 import { ensureOpeningProgressVersion } from './engine/openingLoader';
+import {
+  composeDailySession,
+  loadActiveWorkout,
+  saveActiveWorkout,
+  type PersistedWorkoutState,
+  type WorkoutDuration,
+} from './engine/sessionComposer';
 import { sfx } from './engine/soundHaptics';
 import { stockfish, type EngineState } from './engine/stockfish';
 import type {
+  CustomRepertoireRecord,
   FsrsCardRecord,
   GameRecord,
   MomentRecord,
   NoveltyRecord,
   RepertoireProgressRecord,
+  ReviewLogRecord,
   SkillProfileRecord,
   SparringPositionRecord,
   StructureDepthRecord,
+  TrainingSessionRecord,
   WoodpeckerSetRecord,
 } from './types';
 import { AutopsyArena } from './views/AutopsyArena';
 import { CognitiveGym, type GymMode } from './views/CognitiveGym';
 import { CommandDeck, type NavTab } from './views/CommandDeck';
+import { DailyWorkoutView } from './views/DailyWorkoutView';
 import { IsomorphicQueue } from './views/IsomorphicQueue';
 import { NoveltyForge } from './views/NoveltyForge';
 import { OpeningsArena } from './views/OpeningsArena';
@@ -55,7 +65,12 @@ export function App() {
   const [novelties, setNovelties] = useState<NoveltyRecord[]>([]);
   const [sparringPositions, setSparringPositions] = useState<SparringPositionRecord[]>([]);
   const [woodpeckerSets, setWoodpeckerSets] = useState<WoodpeckerSetRecord[]>([]);
-  const [openingDueCount, setOpeningDueCount] = useState(0);
+  const [repertoireProgress, setRepertoireProgress] = useState<RepertoireProgressRecord[]>([]);
+  const [customRepertoires, setCustomRepertoires] = useState<CustomRepertoireRecord[]>([]);
+  const [reviewLogs, setReviewLogs] = useState<ReviewLogRecord[]>([]);
+  const [trainingSessions, setTrainingSessions] = useState<TrainingSessionRecord[]>([]);
+  const [activeWorkoutState, setActiveWorkoutState] = useState<PersistedWorkoutState | null>(null);
+  const [deckSubView, setDeckSubView] = useState<'home' | 'workout' | 'tactics'>('home');
   const [booted, setBooted] = useState(false);
   const [soundOn, setSoundOn] = useState(() => sfx.isEnabled());
   const notationStyle = useNotationStyle();
@@ -68,17 +83,22 @@ export function App() {
 
   const refreshData = useCallback(async () => {
     await ensureOpeningProgressVersion(() => db.repertoireProgress.clear()).catch(() => false);
-    const [p, g, m, f, s, n, sp, wp, repProg] = await Promise.all([
-      ensureSkillProfile(),
-      db.games.orderBy('playedAt').reverse().toArray(),
-      db.moments.toArray(),
-      db.fsrsCards.toArray(),
-      db.structureDepth.toArray(),
-      db.novelties.orderBy('createdAt').reverse().toArray(),
-      db.sparringPositions.orderBy('createdAt').reverse().toArray(),
-      db.woodpeckerSets.orderBy('updatedAt').reverse().toArray(),
-      db.repertoireProgress.toArray().catch(() => [] as RepertoireProgressRecord[]),
-    ]);
+    const [p, g, m, f, s, n, sp, wp, repProg, custReps, logs, sessions, savedWorkout] =
+      await Promise.all([
+        ensureSkillProfile(),
+        db.games.orderBy('playedAt').reverse().toArray(),
+        db.moments.toArray(),
+        db.fsrsCards.toArray(),
+        db.structureDepth.toArray(),
+        db.novelties.orderBy('createdAt').reverse().toArray(),
+        db.sparringPositions.orderBy('createdAt').reverse().toArray(),
+        db.woodpeckerSets.orderBy('updatedAt').reverse().toArray(),
+        db.repertoireProgress.toArray().catch(() => [] as RepertoireProgressRecord[]),
+        db.customRepertoires.toArray().catch(() => [] as CustomRepertoireRecord[]),
+        db.reviewLogs.toArray().catch(() => [] as ReviewLogRecord[]),
+        db.trainingSessions.toArray().catch(() => [] as TrainingSessionRecord[]),
+        loadActiveWorkout(),
+      ]);
     const gameTime = new Map(g.map((rec) => [rec.id, rec.playedAt]));
     const sortedMoments = [...m].sort((a, b) => {
       const gtDiff = (gameTime.get(b.gameId) ?? 0) - (gameTime.get(a.gameId) ?? 0);
@@ -94,9 +114,12 @@ export function App() {
     setNovelties(n);
     setSparringPositions(sp);
     setWoodpeckerSets(wp);
-    const ts = Date.now();
-    setOpeningDueCount(repProg.filter((r) => r.attempts > 0 && r.due <= ts).length);
-    setNowTick(ts);
+    setRepertoireProgress(repProg);
+    setCustomRepertoires(custReps);
+    setReviewLogs(logs);
+    setTrainingSessions(sessions);
+    setActiveWorkoutState(savedWorkout);
+    setNowTick(Date.now());
   }, []);
 
   useEffect(() => {
@@ -121,15 +144,21 @@ export function App() {
   }, [refreshData]);
 
   const pendingMomentsCount = moments.filter((m) => !m.solved).length;
-  const hasFutureFsrs = fsrsCards.some((c) => c.due > nowTick);
+  const hasFutureDue =
+    fsrsCards.some((c) => c.due > nowTick) ||
+    repertoireProgress.some((r) => r.due > nowTick) ||
+    sparringPositions.some((s) => typeof s.due === 'number' && s.due > nowTick);
 
   useEffect(() => {
-    if (!hasFutureFsrs) return;
+    if (!hasFutureDue) return;
     const id = window.setInterval(() => setNowTick(Date.now()), 5000);
     return () => window.clearInterval(id);
-  }, [hasFutureFsrs]);
+  }, [hasFutureDue]);
 
   const dueFsrsCount = fsrsCards.filter((c) => c.due <= nowTick).length;
+  const openingDueCount = repertoireProgress.filter(
+    (r) => r.stage === 'learning' || (r.attempts > 0 && r.due <= nowTick)
+  ).length;
   const avgDna = Math.round(
     Object.values(profile.dna).reduce((sum, v) => sum + v, 0) / Object.values(profile.dna).length
   );
@@ -142,13 +171,34 @@ export function App() {
     icon: typeof Home;
     badge?: number;
   }> = [
-    { id: 'deck', label: 'Home', icon: Home },
+    { id: 'deck', label: 'Train', icon: Home, badge: dueFsrsCount || undefined },
     { id: 'autopsy', label: 'Review', icon: Crosshair, badge: pendingMomentsCount || undefined },
-    { id: 'fsrs', label: 'Repeat', icon: Layers, badge: dueFsrsCount || undefined },
-    { id: 'gym', label: 'Gym', icon: Brain },
     { id: 'openings', label: 'Openings', icon: BookOpen, badge: openingDueCount || undefined },
+    { id: 'gym', label: 'Drills', icon: Brain },
     { id: 'forge', label: 'Lab', icon: Sparkles },
   ];
+
+  const handleStartWorkout = async (duration: WorkoutDuration) => {
+    const steps = composeDailySession({
+      duration,
+      fsrsCards,
+      repertoireProgress,
+    });
+    if (steps.length === 0) return;
+    const state: PersistedWorkoutState = {
+      duration,
+      steps,
+      currentIndex: 0,
+      solvedCount: 0,
+      totalMs: 0,
+      consecutiveMisses: 0,
+      startedAt: Date.now(),
+    };
+    await saveActiveWorkout(state);
+    setActiveWorkoutState(state);
+    setDeckSubView('workout');
+    setTab('deck');
+  };
 
   const dotColor =
     engineState === 'ready'
@@ -264,7 +314,39 @@ export function App() {
           </div>
         ) : (
           <ErrorBoundary inline scopeName={navItems.find((i) => i.id === tab)?.label} resetKey={tab}>
-            {tab === 'deck' && (
+            {tab === 'deck' && deckSubView === 'workout' && activeWorkoutState ? (
+              <DailyWorkoutView
+                workout={activeWorkoutState}
+                fsrsCards={fsrsCards}
+                repertoireProgress={repertoireProgress}
+                customReps={customRepertoires}
+                novelties={novelties}
+                targetRating={targetRating}
+                onFinish={async () => {
+                  await refreshData();
+                  setDeckSubView('home');
+                }}
+                onExit={async () => {
+                  await refreshData();
+                  setDeckSubView('home');
+                }}
+              />
+            ) : tab === 'deck' && deckSubView === 'tactics' ? (
+              <IsomorphicQueue
+                allCards={fsrsCards}
+                moments={moments}
+                woodpeckerSets={woodpeckerSets}
+                now={nowTick}
+                blindLensMode={profile.calibration.blindLensMode ?? true}
+                repeatSeconds={profile.calibration.repeatSeconds ?? 25}
+                thinkLockSeconds={profile.calibration.thinkLockSeconds ?? 0}
+                targetRating={targetRating}
+                hideModeBar
+                onBackToTrain={() => setDeckSubView('home')}
+                onRefreshData={refreshData}
+                onGoToAutopsy={() => setTab('autopsy')}
+              />
+            ) : tab === 'deck' ? (
               <CommandDeck
                 profile={profile}
                 games={games}
@@ -273,9 +355,26 @@ export function App() {
                 noveltiesCount={novelties.length}
                 pendingMomentsCount={pendingMomentsCount}
                 dueFsrsCount={dueFsrsCount}
+                openingDueCount={openingDueCount}
+                fsrsCards={fsrsCards}
+                repertoireProgress={repertoireProgress}
+                sparringPositions={sparringPositions}
+                reviewLogs={reviewLogs}
+                trainingSessions={trainingSessions}
+                activeWorkoutState={activeWorkoutState}
                 structures={structures}
                 onRefreshData={refreshData}
                 onNavigate={setTab}
+                onStartWorkout={(dur) => void handleStartWorkout(dur)}
+                onResumeWorkout={() => setDeckSubView('workout')}
+                onOpenTactics={() => setDeckSubView('tactics')}
+                onOpenDrillMode={(mode) => {
+                  setGymInitialMode(mode);
+                  setTab('gym');
+                }}
+                onOpenLeakInOpenings={() => {
+                  setTab('openings');
+                }}
                 onOpenLeakInLab={(leak) => {
                   setPendingLeak(leak);
                   setTab('forge');
@@ -289,7 +388,7 @@ export function App() {
                   setTab('gym');
                 }}
               />
-            )}
+            ) : null}
             {tab === 'autopsy' && (
               <AutopsyArena
                 moments={moments}
@@ -300,8 +399,14 @@ export function App() {
                 gameFilterId={reviewGameFilter}
                 onChangeGameFilter={setReviewGameFilter}
                 onRefreshData={refreshData}
-                onGoToCommandDeck={() => setTab('deck')}
-                onGoToRepeat={() => setTab('fsrs')}
+                onGoToCommandDeck={() => {
+                  setDeckSubView('home');
+                  setTab('deck');
+                }}
+                onGoToRepeat={() => {
+                  setDeckSubView('tactics');
+                  setTab('deck');
+                }}
               />
             )}
             {tab === 'fsrs' && (
@@ -324,6 +429,9 @@ export function App() {
                 games={games}
                 moments={moments}
                 sparringPositions={sparringPositions}
+                woodpeckerSets={woodpeckerSets}
+                fsrsCards={fsrsCards}
+                targetRating={targetRating}
                 userElo={forensics.estimatedUserElo}
                 eloSource={forensics.eloSource}
                 initialMode={gymInitialMode}
@@ -333,6 +441,8 @@ export function App() {
             {tab === 'openings' && (
               <OpeningsArena
                 games={games}
+                novelties={novelties}
+                reviewLogs={reviewLogs}
                 userElo={forensics.estimatedUserElo}
                 eloSource={forensics.eloSource}
                 onRefreshData={refreshData}
@@ -368,6 +478,7 @@ export function App() {
               type="button"
               onClick={() => {
                 if (tab !== item.id) sfx.play('toggle');
+                if (item.id === 'deck') setDeckSubView('home');
                 setTab(item.id);
               }}
               className={`relative flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] transition sm:px-4 cursor-pointer ${

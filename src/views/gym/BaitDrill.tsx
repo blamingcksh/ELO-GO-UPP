@@ -6,7 +6,8 @@ import { ChessBoard } from '../../components/ChessBoard';
 import { SwipeNextPill, SwipeVerdictRail } from '../../components/GestureControls';
 import { InteractiveLinePlayer } from '../../components/InteractiveLinePlayer';
 import { BAIT_DRILLS } from '../../data/tacticsCorpus';
-import { updateSkillDna } from '../../db/database';
+import { updateCalibration } from '../../db/database';
+import { recordPillarEvidence } from '../../engine/learnerModel';
 import {
   generateBaitChallenge,
   type DynamicBaitChallenge,
@@ -21,7 +22,7 @@ import {
 import { applyUciMove, oppositeColor } from '../../engine/physics';
 import { judgeBaitRefutationMove, judgeStandardPuzzleMove } from '../../engine/puzzleJudge';
 import { playChessMoveSound, sfx } from '../../engine/soundHaptics';
-import { stockfish } from '../../engine/stockfish';
+import { isConstrainedMobileDevice, stockfish } from '../../engine/stockfish';
 import type { GymPoolSource } from '../../engine/userGymPool';
 import { useSwipe } from '../../hooks/useGestures';
 import type { Color, CorpusItem, GameRecord, SkillProfileRecord } from '../../types';
@@ -91,13 +92,86 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
   const seenIdsRef = useRef<Set<string>>(new Set());
   const roundIdxRef = useRef(0);
   const loadedSourceRef = useRef<GymPoolSource>(poolSource);
+  const loadedFilterRef = useRef<'all' | 'trap_or_real' | 'beat_good_move'>(modeFilter);
   const activeRunIdRef = useRef(0);
   const judgeAbortRef = useRef<AbortController | null>(null);
+  const prefetchQueueRef = useRef<DynamicBaitChallenge[]>([]);
+  const prefetchAbortRef = useRef<AbortController | null>(null);
+  const prefetchGenRef = useRef(0);
+  const timeoutStreakRef = useRef(0);
+  const fastSolveStreakRef = useRef(0);
+  const prefetchCap = isConstrainedMobileDevice() ? 1 : 2;
+
+  const cancelPrefetch = () => {
+    prefetchGenRef.current++;
+    prefetchAbortRef.current?.abort();
+    prefetchAbortRef.current = null;
+    prefetchQueueRef.current = [];
+  };
+
+  const adaptBaitSeconds = async (kind: 'timeout' | 'fast' | 'normal') => {
+    if (kind === 'timeout') {
+      fastSolveStreakRef.current = 0;
+      timeoutStreakRef.current++;
+      if (timeoutStreakRef.current >= 2 && profile.calibration.baitSeconds < 16) {
+        timeoutStreakRef.current = 0;
+        await updateCalibration({ baitSeconds: Math.min(16, profile.calibration.baitSeconds + 2) });
+      }
+    } else if (kind === 'fast') {
+      timeoutStreakRef.current = 0;
+      fastSolveStreakRef.current++;
+      if (fastSolveStreakRef.current >= 4 && profile.calibration.baitSeconds > 6) {
+        fastSolveStreakRef.current = 0;
+        await updateCalibration({ baitSeconds: Math.max(6, profile.calibration.baitSeconds - 1) });
+      }
+    } else {
+      timeoutStreakRef.current = 0;
+    }
+  };
+
+  const fillPrefetch = (
+    src: GymPoolSource,
+    flt: 'all' | 'trap_or_real' | 'beat_good_move'
+  ) => {
+    if (prefetchQueueRef.current.length >= prefetchCap || prefetchAbortRef.current) return;
+    if (libraryPool.length === 0 && userBaits.length === 0 && BAIT_DRILLS.length === 0) return;
+    const gen = ++prefetchGenRef.current;
+    const controller = new AbortController();
+    prefetchAbortRef.current = controller;
+    const idx = roundIdxRef.current++;
+    void generateBaitChallenge({
+      libraryPool,
+      userPool,
+      userBaits,
+      curatedBaits: BAIT_DRILLS,
+      source: src,
+      roundIdx: idx,
+      seenIds: seenIdsRef.current,
+      modeFilter: flt,
+      userElo,
+      eloSource,
+      maiaPredictor: maiaEngine.isReady()
+        ? (fen, eloSelf, eloOppo) => maiaEngine.predict(fen, eloSelf, eloOppo)
+        : undefined,
+      signal: controller.signal,
+    })
+      .then((item) => {
+        if (controller.signal.aborted || gen !== prefetchGenRef.current) return;
+        prefetchQueueRef.current.push(item);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (gen === prefetchGenRef.current) {
+          prefetchAbortRef.current = null;
+        }
+      });
+  };
 
   useEffect(() => {
     return () => {
       activeRunIdRef.current++;
       judgeAbortRef.current?.abort();
+      cancelPrefetch();
       if (replySoundTimerRef.current !== null) {
         window.clearTimeout(replySoundTimerRef.current);
       }
@@ -108,11 +182,16 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
     sourceOverride: GymPoolSource = poolSource,
     filterOverride: 'all' | 'trap_or_real' | 'beat_good_move' = modeFilter
   ) => {
+    const contextChanged =
+      loadedSourceRef.current !== sourceOverride || loadedFilterRef.current !== filterOverride;
+    if (contextChanged) {
+      cancelPrefetch();
+    }
     activeRunIdRef.current++;
     judgeAbortRef.current?.abort();
     judgeAbortRef.current = null;
     loadedSourceRef.current = sourceOverride;
-    setLoading(true);
+    loadedFilterRef.current = filterOverride;
     finishedRef.current = false;
     verdictLockedRef.current = false;
     lastTickRef.current = null;
@@ -126,6 +205,25 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
     setBaitStatusState(null);
     setBaitTimeLeft(profile.calibration.baitSeconds);
 
+    const applyNext = (next: DynamicBaitChallenge, roundNumber: number) => {
+      setBait(next);
+      setBaitFen(next.fen);
+      setBoardOrientation(new Chess(next.fen).turn() as Color);
+      setExpectedPv(next.betterPvUci ?? next.refutationPvUci);
+      if (next.kind === 'beat_good_move') {
+        setBaitPhase('PROVE_REFUTE');
+      }
+      setRoundCount(roundNumber);
+    };
+
+    const prefetched = !contextChanged ? prefetchQueueRef.current.shift() : undefined;
+    if (prefetched) {
+      applyNext(prefetched, roundCount + 1);
+      fillPrefetch(sourceOverride, filterOverride);
+      return;
+    }
+
+    setLoading(true);
     try {
       const idx = roundIdxRef.current++;
       const next = await generateBaitChallenge({
@@ -143,14 +241,8 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
           ? (fen, eloSelf, eloOppo) => maiaEngine.predict(fen, eloSelf, eloOppo)
           : undefined,
       });
-      setBait(next);
-      setBaitFen(next.fen);
-      setBoardOrientation(new Chess(next.fen).turn() as Color);
-      setExpectedPv(next.betterPvUci ?? next.refutationPvUci);
-      if (next.kind === 'beat_good_move') {
-        setBaitPhase('PROVE_REFUTE');
-      }
-      setRoundCount(idx + 1);
+      applyNext(next, idx + 1);
+      fillPrefetch(sourceOverride, filterOverride);
     } finally {
       setLoading(false);
     }
@@ -195,7 +287,15 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
       setBaitPhase('DONE');
       setBaitStatusState({ kind: 'timeout' });
       (async () => {
-        await updateSkillDna('baitResistance', -10, false, 'Hope Chess');
+        await adaptBaitSeconds('timeout');
+        await recordPillarEvidence('impulseControl', {
+          solved: false,
+          quality: 'fail',
+          failureMode: 'Hope Chess',
+          source: 'drill',
+          legacyDnaKey: 'baitResistance',
+          legacyDelta: -10,
+        });
         await onRefreshData();
       })();
     }
@@ -231,7 +331,14 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
         setBaitStreak((s) => s + 1);
         setBaitPhase('DONE');
         setBaitStatusState({ kind: 'real' });
-        await updateSkillDna('baitResistance', 18, true);
+        await adaptBaitSeconds(baitTimeLeft >= profile.calibration.baitSeconds * 0.5 ? 'fast' : 'normal');
+        await recordPillarEvidence('impulseControl', {
+          solved: true,
+          quality: 'good',
+          source: 'drill',
+          legacyDnaKey: 'baitResistance',
+          legacyDelta: 18,
+        });
         await onRefreshData();
       }
     } else {
@@ -240,7 +347,14 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
       setBaitStreak(0);
       setBaitPhase('DONE');
       setBaitStatusState({ kind: 'wrong_verdict' });
-      await updateSkillDna('baitResistance', -12, false, 'Hope Chess');
+      await recordPillarEvidence('impulseControl', {
+        solved: false,
+        quality: 'fail',
+        failureMode: 'Hope Chess',
+        source: 'drill',
+        legacyDnaKey: 'baitResistance',
+        legacyDelta: -12,
+      });
       await onRefreshData();
     }
   };
@@ -326,8 +440,26 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
             setBaitStreak(0);
             setBaitPhase('DONE');
             setBaitStatusState({ kind: 'out_of_tries' });
+            await recordPillarEvidence('impulseControl', {
+              solved: false,
+              quality: 'fail',
+              failureMode: 'Hope Chess',
+              source: 'drill',
+              legacyDnaKey: 'baitResistance',
+              legacyDelta: -12,
+            });
+            await onRefreshData();
           } else {
             setBaitStatusState({ kind: 'wrong_move', move: res.move });
+            await recordPillarEvidence('impulseControl', {
+              solved: false,
+              quality: 'hard',
+              failureMode: 'Hope Chess',
+              source: 'drill',
+              countAttempt: false,
+              legacyDnaKey: 'baitResistance',
+              legacyDelta: -4,
+            });
           }
           return;
         }
@@ -339,7 +471,13 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
         setBaitLastMove(res.lastMove);
         setBaitPhase('DONE');
         setBaitStatusState({ kind: 'beat_solved' });
-        await updateSkillDna('baitResistance', 26, true);
+        await recordPillarEvidence('impulseControl', {
+          solved: true,
+          quality: 'perfect',
+          source: 'drill',
+          legacyDnaKey: 'baitResistance',
+          legacyDelta: 26,
+        });
         await onRefreshData();
         return;
       }
@@ -370,7 +508,14 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
         setSnapVersion((v) => v + 1);
         const nextWrong = baitWrongCount + 1;
         setBaitWrongCount(nextWrong);
-        await updateSkillDna('baitResistance', -6, false, 'Hope Chess');
+        await recordPillarEvidence('impulseControl', {
+          solved: false,
+          quality: 'fail',
+          failureMode: 'Hope Chess',
+          source: 'drill',
+          legacyDnaKey: 'baitResistance',
+          legacyDelta: -6,
+        });
         if (nextWrong >= 2) {
           finishedRef.current = true;
           setBaitStreak(0);
@@ -401,7 +546,13 @@ export const BaitDrill: React.FC<BaitDrillProps> = ({
         setBaitLastMove(res.oppLastMove ?? res.lastMove);
         setBaitPhase('DONE');
         setBaitStatusState({ kind: 'refuted' });
-        await updateSkillDna('baitResistance', 24, true);
+        await recordPillarEvidence('impulseControl', {
+          solved: true,
+          quality: 'perfect',
+          source: 'drill',
+          legacyDnaKey: 'baitResistance',
+          legacyDelta: 24,
+        });
         await onRefreshData();
         return;
       }

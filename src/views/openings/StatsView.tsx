@@ -4,11 +4,13 @@ import { formatUciMove, useNotationStyle } from '../../engine/notation';
 import { bandLabel, runRepertoireDoctor } from '../../engine/openingClosedLoop';
 import type { TroubleNodeSummary } from '../../engine/openingSrs';
 import { computeRepertoireEfd } from '../../engine/openingTrainer';
+import { computeTransferAnalytics } from '../../engine/transferAnalytics';
 import type {
   CompiledRepertoire,
   GameRecord,
   OpeningBandId,
   RepertoireProgressRecord,
+  ReviewLogRecord,
 } from '../../types';
 
 interface StatsViewProps {
@@ -16,6 +18,7 @@ interface StatsViewProps {
   band: OpeningBandId;
   games: GameRecord[];
   progressRows: RepertoireProgressRecord[];
+  reviewLogs?: ReviewLogRecord[];
   userPatchesCount: number;
   paceMs: number;
   troubleNodes: TroubleNodeSummary[];
@@ -28,6 +31,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
   band,
   games,
   progressRows,
+  reviewLogs = [],
   userPatchesCount,
   paceMs,
   troubleNodes,
@@ -54,6 +58,16 @@ export const StatsView: React.FC<StatsViewProps> = ({
   const bandStats = rep.bands[band];
   const doctorWhite = useMemo(() => runRepertoireDoctor(games, 'w'), [games]);
   const doctorBlack = useMemo(() => runRepertoireDoctor(games, 'b'), [games]);
+  const openingAnalytics = useMemo(
+    () =>
+      computeTransferAnalytics({
+        reviewLogs,
+        trainingSessions: [],
+        games,
+        moments: [],
+      }),
+    [reviewLogs, games]
+  );
 
   return (
     <div className="space-y-4">
@@ -135,7 +149,10 @@ export const StatsView: React.FC<StatsViewProps> = ({
               {rep.playerNodes}
             </div>
             <div className="text-[11px] text-[#85948b]">
-              {userPatchesCount} added {userPatchesCount === 1 ? 'fix' : 'fixes'} from your games
+              {openingAnalytics.retention30d?.openingsPct !== null &&
+              openingAnalytics.retention30d?.openingsPct !== undefined
+                ? `30d retention ${openingAnalytics.retention30d.openingsPct}%`
+                : `${userPatchesCount} added ${userPatchesCount === 1 ? 'fix' : 'fixes'} from your games`}
             </div>
           </div>
         </div>

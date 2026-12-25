@@ -15,10 +15,17 @@ import {
 } from 'lucide-react';
 import type { DrawShape } from 'chessground/draw';
 import type { Key } from 'chessground/types';
+import { createEmptyCard } from 'ts-fsrs';
 import { ChessBoard } from '../components/ChessBoard';
+import {
+  closestSfPreset,
+  EngineOpponentControl,
+  MAIA_ELO_OPTIONS,
+  STOCKFISH_ELO_OPTIONS,
+} from '../components/EngineOpponentControl';
 import { InteractiveLinePlayer, type ReplayStep } from '../components/InteractiveLinePlayer';
 import { db, updateSkillDna } from '../db/database';
-import { queueOpeningLeakToFsrs } from '../engine/fsrsManager';
+import { extractFingerprint } from '../engine/isomorphism';
 import { normalizeEloForMaia } from '../engine/maiaAdapter';
 import { maiaEngine } from '../engine/maiaEngine';
 import { lookupMaiaOpeningBook } from '../engine/maiaOpeningBook';
@@ -29,7 +36,8 @@ import {
   formatUciMove,
   useNotationStyle,
 } from '../engine/notation';
-import { detectOpeningLeaks, type OpeningLeakNode } from '../engine/openingLeaks';
+import { detectOpeningLeaks, normalizePositionFen, type OpeningLeakNode } from '../engine/openingLeaks';
+import { loadCompiledRepertoire, loadOpeningManifest } from '../engine/openingLoader';
 import {
   applyUciMove,
   computeBoardPhysics,
@@ -38,8 +46,17 @@ import {
   oppositeColor,
 } from '../engine/physics';
 import { playChessMoveSound, sfx } from '../engine/soundHaptics';
+import { computePostReviewCoolingMs } from '../engine/srsCore';
 import { scoreCpForColor, stockfish, type EngineLine } from '../engine/stockfish';
-import type { Color, GameRecord, MomentRecord, NoveltyRecord, NoveltyTelemetry } from '../types';
+import type {
+  Color,
+  CustomRepertoirePatch,
+  CustomRepertoireRecord,
+  GameRecord,
+  MomentRecord,
+  NoveltyRecord,
+  NoveltyTelemetry,
+} from '../types';
 
 interface NoveltyForgeProps {
   novelties: NoveltyRecord[];
@@ -53,21 +70,6 @@ interface NoveltyForgeProps {
 }
 
 const EMPTY_SHAPES: DrawShape[] = [];
-const MAIA_ELO_OPTIONS = [1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900] as const;
-const STOCKFISH_ELO_OPTIONS: Array<number | 'max'> = [
-  800,
-  1000,
-  1200,
-  1350,
-  1500,
-  1650,
-  1800,
-  2000,
-  2200,
-  2400,
-  2600,
-  'max',
-];
 const LAB_MAIA_ELO_KEY = 'elo_go_upp_lab_maia_elo';
 const LAB_SF_ELO_KEY = 'elo_go_upp_lab_sf_elo';
 
@@ -87,14 +89,8 @@ function readInitialMaiaElo(
     // ignore storage errors
   }
   const normalized = normalizeEloForMaia(userElo, eloSource);
-  return Math.min(1900, Math.max(1100, Math.round(normalized / 100) * 100));
-}
-
-function closestSfPreset(target: number): number {
-  const numeric = STOCKFISH_ELO_OPTIONS.filter((v): v is number => typeof v === 'number');
-  return numeric.reduce((best, cur) =>
-    Math.abs(cur - target) < Math.abs(best - target) ? cur : best
-  );
+  const clamped = Math.min(1900, Math.max(1100, Math.round(normalized / 100) * 100));
+  return MAIA_ELO_OPTIONS.includes(clamped as (typeof MAIA_ELO_OPTIONS)[number]) ? clamped : 1500;
 }
 
 function readInitialSfElo(userElo?: number | null): number | 'max' {
@@ -104,7 +100,7 @@ function readInitialSfElo(userElo?: number | null): number | 'max' {
     if (raw) {
       const parsed = Number(raw);
       if (Number.isFinite(parsed) && parsed >= 800 && parsed <= 2600) {
-        return closestSfPreset(parsed);
+        return STOCKFISH_ELO_OPTIONS.includes(parsed) ? parsed : closestSfPreset(parsed);
       }
     }
   } catch {
@@ -873,72 +869,18 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
             vs Engine
           </button>
 
-          {sparMode && maiaReady && !is960 && (
-            <div className="inline-flex rounded-full bg-[#18201c] p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => {
-                  if (sparEngine !== 'stockfish') sfx.play('toggle');
-                  setSparEngine('stockfish');
-                }}
-                className={`rounded-full px-2.5 py-1 font-medium transition cursor-pointer ${
-                  sparEngine === 'stockfish' ? 'bg-[#2a3730] text-[#e8ece6]' : 'text-[#a8b5ac]'
-                }`}
-              >
-                Stockfish
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (sparEngine !== 'maia') sfx.play('toggle');
-                  setSparEngine('maia');
-                }}
-                className={`rounded-full px-2.5 py-1 font-medium transition cursor-pointer ${
-                  sparEngine === 'maia' ? 'bg-[#7fb069] font-semibold text-[#111614]' : 'text-[#a8b5ac]'
-                }`}
-              >
-                Maia
-              </button>
-            </div>
+          {sparMode && (
+            <EngineOpponentControl
+              engine={sparEngine}
+              maiaReady={maiaReady}
+              maiaElo={maiaTargetElo}
+              sfElo={sfTargetElo}
+              disableMaia={is960}
+              onChangeEngine={setSparEngine}
+              onChangeMaiaElo={setMaiaTargetElo}
+              onChangeSfElo={setSfTargetElo}
+            />
           )}
-
-          {sparMode &&
-            (!is960 && maiaReady && sparEngine === 'maia' ? (
-              <select
-                value={maiaTargetElo}
-                onChange={(e) => {
-                  sfx.play('toggle');
-                  setMaiaTargetElo(Number(e.target.value));
-                }}
-                aria-label="Maia Elo"
-                title="Maia-2 Elo (Lichess scale: ~1500 ≈ ~1250 Chess.com)"
-                className="h-8 rounded-full bg-[#18201c] px-2.5 font-mono text-[11px] font-semibold text-[#d4b483] outline-none ring-1 ring-white/10 transition hover:bg-[#2a3730] focus:ring-[#d4b483]/50 cursor-pointer"
-              >
-                {MAIA_ELO_OPTIONS.map((elo) => (
-                  <option key={elo} value={elo} className="bg-[#18201c] text-[#e8ece6]">
-                    {elo}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <select
-                value={sfTargetElo}
-                onChange={(e) => {
-                  sfx.play('toggle');
-                  const val = e.target.value;
-                  setSfTargetElo(val === 'max' ? 'max' : Number(val));
-                }}
-                aria-label="Stockfish sparring Elo"
-                title="Stockfish opponent strength (Lab eval lines stay full strength)"
-                className="h-8 rounded-full bg-[#18201c] px-2.5 font-mono text-[11px] font-semibold text-[#d4b483] outline-none ring-1 ring-white/10 transition hover:bg-[#2a3730] focus:ring-[#d4b483]/50 cursor-pointer"
-              >
-                {STOCKFISH_ELO_OPTIONS.map((elo) => (
-                  <option key={elo} value={elo} className="bg-[#18201c] text-[#e8ece6]">
-                    {elo === 'max' ? 'Max' : elo}
-                  </option>
-                ))}
-              </select>
-            ))}
 
           <button
             type="button"
@@ -1218,15 +1160,107 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                     }
                     onClick={async () => {
                       const pv = leakFixPv.length > 0 ? leakFixPv : activeLeak.suggestedPvUci ?? [];
-                      await queueOpeningLeakToFsrs(activeLeak, pv);
+                      if (pv.length === 0) return;
+                      const nodeKey = normalizePositionFen(activeLeak.fen);
+                      const now = new Date();
+                      let promotedToOpenings = false;
+
+                      try {
+                        const manifest = await loadOpeningManifest();
+                        const matchEntry = manifest?.repertoires.find(
+                          (r) => r.color === activeLeak.userColor
+                        );
+                        if (matchEntry) {
+                          const rep = await loadCompiledRepertoire(matchEntry.file);
+                          if (rep && rep.nodes[nodeKey]) {
+                            const id = `${rep.id}|${nodeKey}`;
+                            const existing = await db.repertoireProgress.get(id);
+                            await db.repertoireProgress.put({
+                              id,
+                              repId: rep.id,
+                              nodeKey,
+                              card: existing?.card ?? createEmptyCard(now),
+                              recentResults: existing?.recentResults ?? [],
+                              attempts: existing?.attempts ?? 0,
+                              correct: existing?.correct ?? 0,
+                              locked: false,
+                              due: now.getTime(),
+                              stage: 'learning',
+                              overrideMoveUci: pv[0],
+                              source: existing?.source ?? 'custom_patch',
+                            });
+                            promotedToOpenings = true;
+                          } else if (rep && activeLeak.moveNumber <= 12) {
+                            const customId = `custom-${rep.id}`;
+                            const existingCust = await db.customRepertoires.get(customId);
+                            const patch: CustomRepertoirePatch = {
+                              nodeKey,
+                              fen: activeLeak.fen,
+                              ply: activeLeak.ply,
+                              opponentMoveUci: activeLeak.movesUci[activeLeak.movesUci.length - 1] ?? '',
+                              replyUci: pv[0],
+                              pvUci: pv.slice(0, 6),
+                              deltaWinPct: 0,
+                              source: 'novelty_promotion',
+                              createdAt: now.getTime(),
+                            };
+                            const nextCust: CustomRepertoireRecord = {
+                              id: customId,
+                              repId: rep.id,
+                              color: rep.color,
+                              name: `${rep.name} (Added fixes)`,
+                              patches: [
+                                ...(existingCust?.patches ?? []).filter((p) => p.nodeKey !== nodeKey),
+                                patch,
+                              ],
+                              updatedAt: now.getTime(),
+                            };
+                            await db.customRepertoires.put(nextCust);
+                            await db.repertoireProgress.put({
+                              id: `${rep.id}|${nodeKey}`,
+                              repId: rep.id,
+                              nodeKey,
+                              card: createEmptyCard(now),
+                              recentResults: [],
+                              attempts: 0,
+                              correct: 0,
+                              locked: false,
+                              due: now.getTime(),
+                              stage: 'learning',
+                              source: 'custom_patch',
+                            });
+                            promotedToOpenings = true;
+                          }
+                        }
+                      } catch {
+                        // fallback to tactical card below
+                      }
+
+                      if (!promotedToOpenings) {
+                        const dueMs = now.getTime() + computePostReviewCoolingMs({ failed: true, clean: false });
+                        await db.fsrsCards.put({
+                          id: `fsrs-${activeLeak.id}`,
+                          originMomentId: activeLeak.id,
+                          originFen: activeLeak.fen,
+                          originPvUci: pv,
+                          fingerprint: extractFingerprint(activeLeak.fen, pv),
+                          card: { ...createEmptyCard(now), due: new Date(dueMs) },
+                          stage: 'ANCHOR',
+                          seenCorpusIds: [],
+                          due: dueMs,
+                          coolingUntil: dueMs,
+                          cardKind: 'tactical_transfer',
+                        });
+                      }
+
                       sfx.play('solve');
-                      setLeakQueuedMsg('Queued');
+                      setLeakQueuedMsg(promotedToOpenings ? 'In Openings' : 'Queued');
                       await onRefreshData();
                     }}
                     className="flex items-center gap-1 rounded-full bg-[#7fb069] px-3 py-1 text-[11px] font-semibold text-[#111614] hover:brightness-105 disabled:opacity-40 cursor-pointer"
                   >
                     <Layers className="h-3 w-3" />
-                    {leakQueuedMsg ?? 'Repeat'}
+                    {leakQueuedMsg ?? 'Send to Openings'}
                   </button>
                   <button
                     type="button"
@@ -1396,6 +1430,55 @@ export const NoveltyForge: React.FC<NoveltyForgeProps> = ({
                         {n.evalCp >= 0 ? `+${(n.evalCp / 100).toFixed(1)}` : (n.evalCp / 100).toFixed(1)}
                       </span>
                     </button>
+                    {n.soundnessVerdict === 'SOUND' && !n.is960 && n.movesUci.length <= 16 && (
+                      <button
+                        type="button"
+                        title="Train this line in Openings SRS"
+                        onClick={async () => {
+                          try {
+                            const manifest = await loadOpeningManifest();
+                            const targetColor = n.userColor ?? 'w';
+                            const entry = manifest?.repertoires.find((r) => r.color === targetColor);
+                            if (!entry) return;
+                            const now = Date.now();
+                            const sim = new Chess(n.startFen);
+                            let lastOpp = '';
+                            for (let i = 0; i < n.movesUci.length; i++) {
+                              const mv = applyUciMove(sim, n.movesUci[i]);
+                              if (!mv) break;
+                              if (mv.color !== targetColor) lastOpp = n.movesUci[i];
+                            }
+                            const nodeKey = normalizePositionFen(sim.fen());
+                            const id = `${entry.id}|${nodeKey}`;
+                            await db.repertoireProgress.put({
+                              id,
+                              repId: entry.id,
+                              nodeKey,
+                              card: createEmptyCard(new Date(now)),
+                              recentResults: [],
+                              attempts: 0,
+                              correct: 0,
+                              locked: false,
+                              due: now,
+                              stage: 'learning',
+                              source: 'novelty',
+                            });
+                            if (lastOpp) {
+                              setSavedNotice('Added to Openings SRS');
+                            } else {
+                              setSavedNotice('Added to Openings SRS');
+                            }
+                            sfx.play('solve');
+                            await onRefreshData();
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        className="rounded-full bg-[#7fb069]/18 px-2 py-0.5 text-[10px] font-semibold text-[#9ad082] hover:bg-[#7fb069]/30 cursor-pointer"
+                      >
+                        Train
+                      </button>
+                    )}
                     <button
                       type="button"
                       aria-label={`Delete ${n.name}`}

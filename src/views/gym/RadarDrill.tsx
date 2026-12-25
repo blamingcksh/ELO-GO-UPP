@@ -5,7 +5,8 @@ import type { Key } from 'chessground/types';
 import { ChessBoard } from '../../components/ChessBoard';
 import { SwipeNextPill } from '../../components/GestureControls';
 import { InteractiveLinePlayer } from '../../components/InteractiveLinePlayer';
-import { updateCalibration, updateSkillDna } from '../../db/database';
+import { updateCalibration } from '../../db/database';
+import { recordPillarEvidence } from '../../engine/learnerModel';
 import { formatMove, formatUciMove, useNotationStyle } from '../../engine/notation';
 import { computeBoardPhysics, moveToUci, withFlippedTurn } from '../../engine/physics';
 import { selectSpotLooseCandidate } from '../../engine/radarFilter';
@@ -65,9 +66,12 @@ async function buildRadarChallenge(
   userPool: CorpusItem[],
   poolSource: GymPoolSource,
   roundIdx: number,
-  seenIds: Set<string>
-): Promise<RadarChallenge> {
-  const preferNullMove = roundIdx % 2 === 1;
+  seenIds: Set<string>,
+  profile?: SkillProfileRecord
+): Promise<RadarChallenge | null> {
+  const tunnelVision = profile?.failureHistogram['Tunnel Vision'] ?? 0;
+  const nullMoveProb = tunnelVision >= 3 ? 0.65 : (profile?.dna.prophylaxis ?? 1000) < 1000 ? 0.6 : 0.45;
+  const preferNullMove = Math.random() < nullMoveProb;
   if (preferNullMove) {
     const rawCandidates = resolveGymCandidatePool({
       libraryPool,
@@ -121,13 +125,20 @@ async function buildRadarChallenge(
     source: poolSource,
     roundIdx,
   });
+  const strictActiveOnly = poolSource === 'my_games';
   const selected = selectSpotLooseCandidate({
     activePool,
     libraryPool,
     seenIds,
+    strictActiveOnly,
   });
 
+  if (!selected && strictActiveOnly) {
+    return null;
+  }
+
   const pick = selected?.item ?? activePool[0] ?? libraryPool[0];
+  if (!pick) return null;
   seenIds.add(pick.id);
   const turn = new Chess(pick.fen).turn() as Color;
   const finalTargets =
@@ -228,12 +239,15 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
         userPool,
         sourceOverride,
         nextRound,
-        seenIdsRef.current
+        seenIdsRef.current,
+        profile
       );
       setRadar(ch);
-      setRadarBoardFen(
-        ch.kind === 'NULL_MOVE_THREAT' ? (withFlippedTurn(ch.fen) ?? ch.fen) : ch.fen
-      );
+      if (ch) {
+        setRadarBoardFen(
+          ch.kind === 'NULL_MOVE_THREAT' ? (withFlippedTurn(ch.fen) ?? ch.fen) : ch.fen
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -304,7 +318,14 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
           await updateCalibration({ radarSeconds: nextSec });
         }
         const dnaKey = radar.kind === 'NULL_MOVE_THREAT' ? 'prophylaxis' : 'blunderRadar';
-        await updateSkillDna(dnaKey, -10, false, 'Tunnel Vision');
+        await recordPillarEvidence('boardVision', {
+          solved: false,
+          quality: 'fail',
+          failureMode: 'Tunnel Vision',
+          source: 'drill',
+          legacyDnaKey: dnaKey,
+          legacyDelta: -10,
+        });
         await onRefreshData();
       })();
     }
@@ -326,7 +347,14 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
         const nextSec = Math.min(12, Math.round((profile.calibration.radarSeconds + 0.5) * 10) / 10);
         await updateCalibration({ radarSeconds: nextSec });
       }
-      await updateSkillDna('blunderRadar', -10, false, 'Tunnel Vision');
+      await recordPillarEvidence('boardVision', {
+        solved: false,
+        quality: 'fail',
+        failureMode: 'Tunnel Vision',
+        source: 'drill',
+        legacyDnaKey: 'blunderRadar',
+        legacyDelta: -10,
+      });
       await onRefreshData();
       return;
     }
@@ -348,7 +376,13 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
         const nextSec = Math.max(2.5, Math.round((profile.calibration.radarSeconds - 0.5) * 10) / 10);
         await updateCalibration({ radarSeconds: nextSec });
       }
-      await updateSkillDna('blunderRadar', 18, true);
+      await recordPillarEvidence('boardVision', {
+        solved: true,
+        quality: 'good',
+        source: 'drill',
+        legacyDnaKey: 'blunderRadar',
+        legacyDelta: 18,
+      });
       await onRefreshData();
     } else {
       sfx.play('toggle');
@@ -450,7 +484,13 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
           const nextSec = Math.max(2.5, Math.round((profile.calibration.radarSeconds - 0.5) * 10) / 10);
           await updateCalibration({ radarSeconds: nextSec });
         }
-        await updateSkillDna('prophylaxis', 20, true);
+        await recordPillarEvidence('boardVision', {
+          solved: true,
+          quality: 'perfect',
+          source: 'drill',
+          legacyDnaKey: 'prophylaxis',
+          legacyDelta: 20,
+        });
       } else {
         solveStreakRef.current = 0;
         missStreakRef.current += 1;
@@ -475,7 +515,14 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
           flippedFen: flipped,
           killerUci: radar.killerUci ?? '',
         });
-        await updateSkillDna('prophylaxis', -10, false, 'Tunnel Vision');
+        await recordPillarEvidence('boardVision', {
+          solved: false,
+          quality: 'fail',
+          failureMode: 'Tunnel Vision',
+          source: 'drill',
+          legacyDnaKey: 'prophylaxis',
+          legacyDelta: -10,
+        });
       }
       await onRefreshData();
     } catch (err) {
@@ -503,6 +550,13 @@ export const RadarDrill: React.FC<RadarDrillProps> = ({
   });
 
   if (!radar) {
+    if (!loading && poolSource === 'my_games') {
+      return (
+        <div className="kyoto-surface mx-auto max-w-md p-6 text-center text-xs text-[#a8b5ac]">
+          No loose-piece boards left in your games — switch to Mix or sync more games.
+        </div>
+      );
+    }
     return (
       <div className="flex h-64 items-center justify-center">
         <div className="h-2.5 w-2.5 rounded-full bg-[#7fb069] animate-ping" />

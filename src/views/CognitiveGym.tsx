@@ -8,24 +8,30 @@ import { sfx } from '../engine/soundHaptics';
 import { extractUserGameGymPositions, type GymPoolSource } from '../engine/userGymPool';
 import type {
   CorpusItem,
+  FsrsCardRecord,
   GameRecord,
   MomentRecord,
   SkillProfileRecord,
   SparringPositionRecord,
+  WoodpeckerSetRecord,
 } from '../types';
+import { WoodpeckerSprint } from './WoodpeckerSprint';
 import { BaitDrill } from './gym/BaitDrill';
 import { ConversionDrill } from './gym/ConversionDrill';
 import { RadarDrill } from './gym/RadarDrill';
 import { StoplightDrill } from './gym/StoplightDrill';
 import { VizDrill } from './gym/VizDrill';
 
-export type GymMode = 'viz' | 'radar' | 'bait' | 'convert' | 'stoplight';
+export type GymMode = 'viz' | 'radar' | 'bait' | 'convert' | 'stoplight' | 'sprint';
 
 interface CognitiveGymProps {
   profile: SkillProfileRecord;
   games: GameRecord[];
   moments: MomentRecord[];
   sparringPositions?: SparringPositionRecord[];
+  woodpeckerSets?: WoodpeckerSetRecord[];
+  fsrsCards?: FsrsCardRecord[];
+  targetRating?: number;
   userElo?: number | null;
   eloSource?: GameRecord['source'] | null;
   initialMode?: GymMode;
@@ -37,6 +43,9 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
   games,
   moments,
   sparringPositions = [],
+  woodpeckerSets = [],
+  fsrsCards = [],
+  targetRating = 1400,
   userElo = null,
   eloSource = null,
   initialMode,
@@ -104,6 +113,7 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
               { id: 'bait', label: 'Trap / Real' },
               { id: 'convert', label: 'Convert' },
               { id: 'stoplight', label: 'Stoplight' },
+              { id: 'sprint', label: 'Sprint' },
             ] as const
           ).map((tab) => (
             <button
@@ -257,6 +267,15 @@ export const CognitiveGym: React.FC<CognitiveGymProps> = ({
           userPool={userPool}
           libraryPool={pool}
           targetRating={userElo ?? 1400}
+          onRefreshData={onRefreshData}
+        />
+      )}
+      {mode === 'sprint' && (
+        <WoodpeckerSprint
+          moments={moments}
+          woodpeckerSets={woodpeckerSets}
+          fsrsCards={fsrsCards}
+          targetRating={targetRating}
           onRefreshData={onRefreshData}
         />
       )}

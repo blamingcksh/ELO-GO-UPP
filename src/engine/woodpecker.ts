@@ -1,7 +1,9 @@
 import { Chess } from 'chess.js';
 import type {
   CorpusItem,
+  FsrsCardRecord,
   MomentRecord,
+  Motif,
   WoodpeckerCycleStat,
   WoodpeckerSetRecord,
 } from '../types';
@@ -47,16 +49,39 @@ export function computeCycleTargetSec(
 }
 
 /**
+ * Extracts weak/lapsed motifs from the user's FSRS cards to build targeted Sprint sets.
+ */
+export function extractWeakMotifsFromFsrs(cards: FsrsCardRecord[]): Motif[] {
+  const counts = new Map<Motif, number>();
+  for (const c of cards) {
+    const isWeak = Boolean(c.leech) || (c.card?.lapses ?? 0) > 0 || (c.card?.stability ?? 0) < 3;
+    if (!isWeak) continue;
+    for (const m of c.fingerprint?.motifs ?? []) {
+      counts.set(m, (counts.get(m) ?? 0) + 1);
+    }
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([m]) => m);
+}
+
+/**
  * Builds a compact Woodpecker Speed-Compression set (default 24 boards)
- * prioritizing the user's own tactical moments, filled out with rating-matched corpus items.
+ * prioritizing weak motifs (when provided) and the user's own tactical moments,
+ * filled out with rating-matched corpus items.
  */
 export function buildWoodpeckerSet(params: {
   moments: MomentRecord[];
   libraryPool: CorpusItem[];
   targetRating: number;
   size?: number;
+  focusMotifs?: Motif[];
 }): WoodpeckerSetRecord {
-  const { moments, libraryPool, targetRating, size = 24 } = params;
+  const { moments, libraryPool, targetRating, size = 24, focusMotifs = [] } = params;
+  const focusSet = new Set<Motif>(focusMotifs);
+  const matchesFocus = (motifs: Motif[]) =>
+    focusSet.size === 0 || motifs.some((m) => focusSet.has(m));
   const seenNorm = new Set<string>();
   const items: WoodpeckerSetRecord['items'] = [];
 
@@ -68,15 +93,23 @@ export function buildWoodpeckerSet(params: {
     return true;
   };
 
-  // 1. Prioritize unique user tactical moments
-  const userTactics = shuffleCopy(
-    moments.filter(
-      (m) =>
-        m.lens !== 'QUIET_IMPROVEMENT' &&
-        m.lens !== 'TIME_BLEED' &&
-        m.bestPvUci.length >= 2
-    )
+  // 1. Prioritize unique user tactical moments (exclude STEELMAN_DUEL defensive boards)
+  const validUserTactics = moments.filter(
+    (m) =>
+      m.lens !== 'QUIET_IMPROVEMENT' &&
+      m.lens !== 'TIME_BLEED' &&
+      m.lens !== 'STEELMAN_DUEL' &&
+      m.bestPvUci.length >= 2
   );
+  const focusedUser =
+    focusSet.size > 0
+      ? validUserTactics.filter((m) => matchesFocus(m.fingerprint.motifs))
+      : validUserTactics;
+  const restUser =
+    focusSet.size > 0
+      ? validUserTactics.filter((m) => !matchesFocus(m.fingerprint.motifs))
+      : [];
+  const userTactics = [...shuffleCopy(focusedUser), ...shuffleCopy(restUser)];
   for (const m of userTactics) {
     if (items.length >= size) break;
     pushUnique({
@@ -86,13 +119,23 @@ export function buildWoodpeckerSet(params: {
       motifs: m.fingerprint.motifs,
       rating: targetRating,
       title: `Your game · Move ${m.moveNumber}`,
+      ...(m.analysisDepth ? { analysisDepth: m.analysisDepth } : {}),
+      ...(m.precomputedLines ? { precomputedLines: m.precomputedLines } : {}),
+      ...(m.precomputedBranches ? { precomputedBranches: m.precomputedBranches } : {}),
     });
   }
 
-  // 2. Fill remaining slots with rating-matched corpus puzzles
+  // 2. Fill remaining slots with focus-matched, rating-matched corpus puzzles
   const nearRating = [...libraryPool]
     .filter((c) => c.pvUci.length >= 2)
-    .sort((a, b) => Math.abs(a.rating - targetRating) - Math.abs(b.rating - targetRating));
+    .sort((a, b) => {
+      if (focusSet.size > 0) {
+        const fa = matchesFocus(a.motifs) ? 0 : 1;
+        const fb = matchesFocus(b.motifs) ? 0 : 1;
+        if (fa !== fb) return fa - fb;
+      }
+      return Math.abs(a.rating - targetRating) - Math.abs(b.rating - targetRating);
+    });
   const poolSlice = shuffleCopy(nearRating.slice(0, Math.min(200, nearRating.length)));
   for (const c of poolSlice) {
     if (items.length >= size) break;
@@ -164,7 +207,20 @@ export function advanceWoodpeckerProgress(
       medianSec: computeMedian(nextTimes),
       accuracyPct: Math.round((nextCorrect / set.items.length) * 100),
     };
-    const nextCycle = (set.currentCycle < 3 ? set.currentCycle + 1 : 3) as 1 | 2 | 3;
+    if (set.currentCycle === 3) {
+      const updated: WoodpeckerSetRecord = {
+        ...set,
+        currentCycle: 3,
+        currentIndex: set.items.length,
+        currentTimesSec: nextTimes,
+        currentCorrect: nextCorrect,
+        cycleHistory: [...set.cycleHistory, stat],
+        completedAt: now,
+        updatedAt: now,
+      };
+      return { updated, cycleCompleted: stat };
+    }
+    const nextCycle = (set.currentCycle + 1) as 1 | 2 | 3;
     const updated: WoodpeckerSetRecord = {
       ...set,
       items: shuffleCopy(set.items),
