@@ -1,5 +1,5 @@
 // Zero-dependency offline Service Worker for ELO GO UPP (GitHub Pages base: './' safe)
-const SHELL_CACHE = 'elo-go-upp-shell-v1';
+const SHELL_CACHE = 'elo-go-upp-shell-v2';
 
 const CORE_PRECACHE_URLS = [
   './',
@@ -108,6 +108,11 @@ self.addEventListener('fetch', (event) => {
         }
       })()
     );
+    return;
+  }
+
+  // Let openingLoader.ts manage versioned /openings/ caching so bundle updates never serve stale JSON
+  if (url.pathname.includes('/openings/')) {
     return;
   }
 

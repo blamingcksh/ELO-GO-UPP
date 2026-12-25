@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { Play } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Play, RotateCcw } from 'lucide-react';
 import { formatUciMove, useNotationStyle } from '../../engine/notation';
 import { bandLabel, runRepertoireDoctor } from '../../engine/openingClosedLoop';
 import type { TroubleNodeSummary } from '../../engine/openingSrs';
@@ -20,6 +20,7 @@ interface StatsViewProps {
   paceMs: number;
   troubleNodes: TroubleNodeSummary[];
   onPracticeNode: (nodeKey: string) => void;
+  onResetAllProgress?: () => Promise<void> | void;
 }
 
 export const StatsView: React.FC<StatsViewProps> = ({
@@ -31,8 +32,10 @@ export const StatsView: React.FC<StatsViewProps> = ({
   paceMs,
   troubleNodes,
   onPracticeNode,
+  onResetAllProgress,
 }) => {
   const notationStyle = useNotationStyle();
+  const [confirmReset, setConfirmReset] = useState(false);
 
   const lockedKeys = useMemo(() => {
     const s = new Set<string>();
@@ -55,11 +58,45 @@ export const StatsView: React.FC<StatsViewProps> = ({
   return (
     <div className="space-y-4">
       <section className="kyoto-surface space-y-4 p-5">
-        <div className="space-y-1">
-          <h2 className="text-base font-semibold text-[#e8ece6]">Detailed stats</h2>
-          <p className="text-xs text-[#a8b5ac]">
-            Against <span className="font-mono text-[#d4b483]">{bandLabel(band)}</span> opponents (Lichess Rapid scale).
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-[#e8ece6]">Detailed stats</h2>
+            <p className="text-xs text-[#a8b5ac]">
+              Against <span className="font-mono text-[#d4b483]">{bandLabel(band)}</span> opponents (Lichess Rapid scale).
+            </p>
+          </div>
+          {onResetAllProgress && (
+            confirmReset ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(false)}
+                  className="h-8 rounded-full border border-[#2a3730] px-3 text-xs text-[#a8b5ac] transition hover:text-[#e8ece6] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onResetAllProgress();
+                    setConfirmReset(false);
+                  }}
+                  className="h-8 rounded-full bg-[#c96a5d] px-3.5 text-xs font-semibold text-[#111614] transition hover:bg-[#d87c6f] cursor-pointer"
+                >
+                  Confirm reset
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                className="flex h-8 items-center gap-1.5 rounded-full border border-[#2a3730] px-3 text-xs text-[#a8b5ac] transition hover:border-[#c96a5d]/60 hover:text-[#e8ece6] cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset all opening progress
+              </button>
+            )
+          )}
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">

@@ -14,7 +14,11 @@ import {
   bandTooltip,
   runRepertoireDoctor,
 } from '../engine/openingClosedLoop';
-import { loadCompiledRepertoire, loadOpeningManifest } from '../engine/openingLoader';
+import {
+  loadCompiledRepertoire,
+  loadOpeningManifest,
+  ensureOpeningProgressVersion,
+} from '../engine/openingLoader';
 import {
   buildActiveGameLeakMap,
   computePersonalPaceMs,
@@ -129,6 +133,7 @@ export const OpeningsArena: React.FC<OpeningsArenaProps> = ({
     let cancelled = false;
     (async () => {
       try {
+        await ensureOpeningProgressVersion(() => db.repertoireProgress.clear());
         const [prog, cust] = await Promise.all([
           db.repertoireProgress.toArray(),
           db.customRepertoires.toArray(),
@@ -230,6 +235,14 @@ export const OpeningsArena: React.FC<OpeningsArenaProps> = ({
     await db.repertoireProgress.put(next);
     setProgressRows((prev) => [...prev.filter((r) => r.id !== id), next]);
     sfx.play('solve');
+    void onRefreshData?.();
+  };
+
+  const handleResetAllOpeningProgress = async () => {
+    await db.repertoireProgress.clear();
+    setProgressRows([]);
+    setFocusNodeKey(null);
+    sfx.play('toggle');
     void onRefreshData?.();
   };
 
@@ -507,6 +520,7 @@ export const OpeningsArena: React.FC<OpeningsArenaProps> = ({
             setFocusNodeKey(nodeKey);
             setView('practice');
           }}
+          onResetAllProgress={handleResetAllOpeningProgress}
         />
       )}
     </div>

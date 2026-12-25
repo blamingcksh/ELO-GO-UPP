@@ -21,6 +21,7 @@ import { maiaEngine } from './engine/maiaEngine';
 import { notation, useNotationStyle } from './engine/notation';
 import type { OpeningLeakNode } from './engine/openingLeaks';
 import { computeRapidForensics } from './engine/rapidForensics';
+import { ensureOpeningProgressVersion } from './engine/openingLoader';
 import { sfx } from './engine/soundHaptics';
 import { stockfish, type EngineState } from './engine/stockfish';
 import type {
@@ -66,6 +67,7 @@ export function App() {
   const [gymInitialMode, setGymInitialMode] = useState<GymMode | undefined>(undefined);
 
   const refreshData = useCallback(async () => {
+    await ensureOpeningProgressVersion(() => db.repertoireProgress.clear()).catch(() => false);
     const [p, g, m, f, s, n, sp, wp, repProg] = await Promise.all([
       ensureSkillProfile(),
       db.games.orderBy('playedAt').reverse().toArray(),
