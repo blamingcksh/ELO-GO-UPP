@@ -15,7 +15,7 @@ except ImportError:  # pragma: no cover
 
 from . import OPENING_SCHEMA_VERSION
 from .config import BAND_PROFILES, TAG_CODES, BandId, BandProfile, RepertoireSpec
-from .engines import Lc0Oracle, Maia2Oracle, StockfishOracle, normalize_castling_uci, normalize_fen
+from .engines import Lc0Oracle, Maia2Oracle, StockfishOracle, normalize_castling_uci, normalize_fen, sf_line_win_pct
 from .freq_builder import PositionFreqTable
 
 BAND_IDS: Tuple[BandId, ...] = ("b1", "b2", "b3", "b4")
@@ -54,12 +54,23 @@ def select_best_player_move(
         uci = str(c["uci"])
         win = float(c["win_stm"])
         delta = max(0.0, best_win - win)
-        row = {**c, "uci": uci, "win_stm": round(win, 3), "deltaWin": round(delta, 3)}
+        sf_delta = max(0.0, float(c.get("sf_delta", 0.0)))
+        row = {
+            **c,
+            "uci": uci,
+            "win_stm": round(win, 3),
+            "deltaWin": round(delta, 3),
+            "sfDeltaWin": round(sf_delta, 3),
+        }
         scored_all.append(row)
 
-    sound = [c for c in scored_all if c["deltaWin"] <= profile.delta_max_win_pct + 1e-9]
+    sound = [
+        c for c in scored_all
+        if c["deltaWin"] <= profile.delta_max_win_pct + 1e-9
+        and c["sfDeltaWin"] <= profile.delta_max_win_pct + 1e-9
+    ]
     if not sound:
-        sound = [max(scored_all, key=lambda r: r["win_stm"])]
+        sound = [min(scored_all, key=lambda r: (r["sfDeltaWin"], r["deltaWin"], -r["win_stm"]))]
 
     reply_stats_by_move = reply_stats_by_move or {}
     transposes_by_move = transposes_by_move or {}
@@ -98,6 +109,7 @@ def select_best_player_move(
             if hit_any is not None:
                 warnings.append(
                     f"Locked move {locked_uci} has deltaWin={hit_any['deltaWin']:.2f}% "
+                    f"(sfDeltaWin={hit_any['sfDeltaWin']:.2f}%) "
                     f"> {profile.delta_max_win_pct}% — keeping sound move {chosen['uci']}"
                 )
 
@@ -105,7 +117,9 @@ def select_best_player_move(
     alts = [
         {"uci": c["uci"], "deltaWin": c["deltaWin"], "cp": c.get("cp", 0)}
         for c in scored_all
-        if c["uci"] != chosen["uci"] and c["deltaWin"] <= alt_limit + 1e-9
+        if c["uci"] != chosen["uci"]
+        and c["deltaWin"] <= alt_limit + 1e-9
+        and c["sfDeltaWin"] <= alt_limit + 1e-9
     ]
     alts.sort(key=lambda a: a["deltaWin"])
     return chosen, alts, warnings
@@ -334,7 +348,11 @@ class OpeningCompiler:
         u_prob = round(1.0 / len(legal), 5)
         return {u: u_prob for u in sorted(legal)}
 
-    def _merge_oracle_candidates(self, fen: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    def _merge_oracle_candidates(
+        self,
+        fen: str,
+        locked_uci: Optional[str] = None,
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         # Overlap CPU Stockfish MultiPV and A100 GPU Lc0 BT4 search concurrently.
         def _run_sf():
             t0 = time.perf_counter()
@@ -361,40 +379,100 @@ class OpeningCompiler:
 
         by_uci: Dict[str, Dict[str, Any]] = {}
         for l in sf_lines:
-            u = l["uci"]
+            u = str(l["uci"])
+            sfw = sf_line_win_pct(l)
             by_uci[u] = {
                 "uci": u,
-                "pv": l.get("pv", [u]),
-                "cp": l.get("cp", 0),
-                "sf_win": float(l["win_stm"]),
-                "lc0_win": float(l["win_stm"]),
-                "win_stm": float(l["win_stm"]),
+                "pv": list(l.get("pv") or [u]),
+                "cp": int(l.get("cp", 0)),
+                "mate": l.get("mate"),
+                "sf_win": sfw,
+                "lc0_win": None,
+                "sf_delta": 0.0,
+                "win_stm": sfw,
             }
 
         board_for_norm = chess.Board(fen)
+        lc0_top_map: Dict[str, float] = {}
         for m in lc0_res.get("top_moves", []) or []:
             u = normalize_castling_uci(board_for_norm, str(m["uci"]))
-            if u in by_uci:
-                # Conservative soundness check: average SF & Lc0 WDL, penalizing big divergence.
-                sf_w = by_uci[u]["sf_win"]
-                lc0_w = float(m["win_stm"])
-                by_uci[u]["lc0_win"] = lc0_w
-                by_uci[u]["win_stm"] = min(0.5 * (sf_w + lc0_w), max(sf_w, lc0_w) - 0.1)
+            lc0_top_map[u] = float(m["win_stm"])
+
+        def _ensure_sf_verified(extra_uci: Optional[str]) -> None:
+            if not extra_uci or extra_uci in by_uci:
+                return
+            try:
+                mv_obj = chess.Move.from_uci(extra_uci)
+                if mv_obj not in board_for_norm.legal_moves:
+                    return
+            except Exception:
+                return
+            b2 = board_for_norm.copy()
+            b2.push_uci(extra_uci)
+            if b2.is_checkmate():
+                my_cp, my_mate, my_sfw, pv = 9990, 1, 99.9, [extra_uci]
+            elif b2.is_game_over():
+                my_cp, my_mate, my_sfw, pv = 0, None, 50.0, [extra_uci]
             else:
-                bm = normalize_castling_uci(board_for_norm, str(lc0_res.get("bestmove", "")))
-                by_uci[u] = {
-                    "uci": u,
-                    "pv": lc0_res.get("pv", [u]) if u == bm else [u],
-                    "cp": 0,
-                    "sf_win": float(m["win_stm"]),
-                    "lc0_win": float(m["win_stm"]),
-                    "win_stm": float(m["win_stm"]),
-                }
+                t_v = time.perf_counter()
+                opp = self.sf.verify_move(b2.fen(), depth=max(18, self.profile.sf_depth - 2))
+                self.timings["sf_main"] += time.perf_counter() - t_v
+                my_cp = -int(opp.get("cp", 0))
+                opp_mate = opp.get("mate")
+                my_mate = -int(opp_mate) if isinstance(opp_mate, int) and opp_mate != 0 else None
+                my_sfw = round(100.0 - sf_line_win_pct(opp), 3)
+                pv = [extra_uci] + list(opp.get("pv") or [])[:7]
+            by_uci[extra_uci] = {
+                "uci": extra_uci,
+                "pv": pv,
+                "cp": my_cp,
+                "mate": my_mate,
+                "sf_win": my_sfw,
+                "lc0_win": None,
+                "sf_delta": 0.0,
+                "win_stm": my_sfw,
+            }
 
-        candidates = sorted(by_uci.values(), key=lambda r: r["win_stm"], reverse=True)
+        # Only ever admit Lc0's visited bestmove or an explicit locked spine after real SF verification.
+        bm = normalize_castling_uci(board_for_norm, str(lc0_res.get("bestmove", "")))
+        if bm and bm in lc0_top_map:
+            _ensure_sf_verified(bm)
+        if locked_uci:
+            _ensure_sf_verified(locked_uci)
 
-        # Escalate to 25k-node Lc0 ONLY on close tie-breaks (gap <= tiebreak_gap_win_pct).
-        if len(candidates) >= 2 and (candidates[0]["win_stm"] - candidates[1]["win_stm"]) <= self.profile.tiebreak_gap_win_pct:
+        for u, lw in lc0_top_map.items():
+            if u in by_uci:
+                by_uci[u]["lc0_win"] = lw
+
+        if not by_uci:
+            return [], sf_lines
+
+        def _score_relative(sf_weight: float, lc0_weight: float) -> List[Dict[str, Any]]:
+            best_sf_win = max(float(c["sf_win"]) for c in by_uci.values())
+            lc0_present = [float(c["lc0_win"]) for c in by_uci.values() if c["lc0_win"] is not None]
+            best_lc0_win = max(lc0_present) if lc0_present else None
+            for c in by_uci.values():
+                sf_delta = max(0.0, best_sf_win - float(c["sf_win"]))
+                c["sf_delta"] = round(sf_delta, 3)
+                if best_lc0_win is not None and c["lc0_win"] is not None:
+                    lc0_delta = max(0.0, best_lc0_win - float(c["lc0_win"]))
+                    c["lc0_delta"] = round(lc0_delta, 3)
+                    combined_delta = sf_weight * sf_delta + lc0_weight * lc0_delta
+                else:
+                    c["lc0_delta"] = None
+                    combined_delta = sf_delta + (0.15 if best_lc0_win is not None else 0.0)
+                c["win_stm"] = round(best_sf_win - combined_delta, 3)
+            return sorted(by_uci.values(), key=lambda r: (r["win_stm"], -r["sf_delta"]), reverse=True)
+
+        candidates = _score_relative(0.55, 0.45)
+
+        # Escalate to 25k-node Lc0 ONLY when >= 2 Stockfish-sound candidates are close.
+        sf_sound = sorted(
+            [c for c in candidates if c["sf_delta"] <= self.profile.delta_max_win_pct + 1e-9],
+            key=lambda r: r["sf_win"],
+            reverse=True,
+        )
+        if len(sf_sound) >= 2 and (sf_sound[0]["sf_win"] - sf_sound[1]["sf_win"]) <= self.profile.tiebreak_gap_win_pct:
             t2 = time.perf_counter()
             tb = self.lc0.analyze(fen, nodes=self.profile.lc0_tiebreak_nodes)
             self.timings["lc0_tiebreak"] += time.perf_counter() - t2
@@ -406,8 +484,7 @@ class OpeningCompiler:
             for c in candidates:
                 if c["uci"] in tb_map:
                     c["lc0_win"] = tb_map[c["uci"]]
-                    c["win_stm"] = round(0.45 * c["sf_win"] + 0.55 * tb_map[c["uci"]], 3)
-            candidates.sort(key=lambda r: r["win_stm"], reverse=True)
+            candidates = _score_relative(0.45, 0.55)
 
         return candidates, sf_lines
 
@@ -452,7 +529,7 @@ class OpeningCompiler:
                 float(probs_by_band.get("b1", {}).get(uci, 0.0)),
                 float(probs_by_band.get("b2", {}).get(uci, 0.0)),
             )
-            is_priority_club = club_prob >= 0.05
+            is_priority_club = club_prob >= 0.02
             is_non_trivial = is_priority_club or approx_drop < 12.0
 
             reply_uci = c_screen.get("bestmove") or ""
@@ -473,22 +550,25 @@ class OpeningCompiler:
                     " ".join(pv_list[:5]),
                 ]
 
-        # Stage 2: run deep SF + Lc0 checks in parallel across the Stockfish worker pool.
+        # Stage 2: run deep same-engine Stockfish checks in parallel across the SF worker pool.
         if deep_queue:
             deep_workers = max(1, int(getattr(self.sf, "num_workers", 1)))
+            parent_sf = self.sf.verify_move(board.fen(), depth=14)
+            parent_sf_opp_win = sf_line_win_pct(parent_sf)
 
             def _verify_one(item):
                 uci, b2, child_fen, is_priority_club, approx_drop, reply_uci, pv_list = item
                 sf_depth = self.profile.response_deep_sf_depth if is_priority_club else max(12, self.profile.response_deep_sf_depth - 2)
-                lc0_nodes = self.profile.response_deep_lc0_nodes if is_priority_club else max(1000, self.profile.response_deep_lc0_nodes // 2)
                 sf_chk = self.sf.verify_move(child_fen, depth=sf_depth)
-                lc0_chk = self.lc0.analyze(child_fen, nodes=lc0_nodes)
+                if is_priority_club:
+                    lc0_nodes = self.profile.response_deep_lc0_nodes
+                    self.lc0.analyze(child_fen, nodes=lc0_nodes)
                 delta_win = approx_drop
                 if sf_chk.get("uci"):
                     reply_uci = sf_chk["uci"]
                     pv_list = sf_chk.get("pv", [reply_uci])[:5]
-                    deep_you_win = 0.5 * (float(sf_chk["win_stm"]) + float(lc0_chk.get("win_stm", sf_chk["win_stm"])))
-                    delta_win = max(0.0, parent_opp_win - (100.0 - deep_you_win))
+                    sf_you_win = sf_line_win_pct(sf_chk)
+                    delta_win = max(0.0, parent_sf_opp_win - (100.0 - sf_you_win))
                 if not reply_uci or chess.Move.from_uci(reply_uci) not in b2.legal_moves:
                     first_legal = next(iter(b2.legal_moves)).uci()
                     reply_uci = first_legal
@@ -606,7 +686,8 @@ class OpeningCompiler:
                 if fut is not None:
                     fut.result()
                 _schedule_prefetch()
-                candidates, sf_lines = self._merge_oracle_candidates(fen)
+                locked_uci = locked_map.get(key)
+                candidates, sf_lines = self._merge_oracle_candidates(fen, locked_uci=locked_uci)
                 # Compute transposition & structure fit bonuses
                 transposes: Dict[str, bool] = {}
                 struct_fit: Dict[str, float] = {}
@@ -638,7 +719,6 @@ class OpeningCompiler:
                         "probs": probs_b,
                     }
 
-                locked_uci = locked_map.get(key)
                 chosen, alts, w_list = select_best_player_move(
                     candidates,
                     self.profile,
@@ -669,6 +749,7 @@ class OpeningCompiler:
                         "cp": chosen.get("cp", 0),
                         "winStm": chosen["win_stm"],
                         "deltaWin": chosen["deltaWin"],
+                        "sfDeltaWin": chosen.get("sfDeltaWin", 0.0),
                         "pv": chosen.get("pv", [])[:6],
                     },
                     "alts": alts,

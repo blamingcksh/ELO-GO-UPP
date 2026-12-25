@@ -108,6 +108,31 @@ def validate_repertoire(
                     f"Player node {key}: best move {best_uci} deltaWin={delta} exceeds strict_delta={strict_delta}"
                 )
 
+            if "sfDeltaWin" in best:
+                sf_delta = best.get("sfDeltaWin")
+                if not isinstance(sf_delta, (int, float)) or sf_delta > strict_delta + 1e-6:
+                    errors.append(
+                        f"Player node {key}: best move {best_uci} sfDeltaWin={sf_delta} exceeds strict_delta={strict_delta}"
+                    )
+
+            pv = best.get("pv", [])
+            if not isinstance(pv, list) or len(pv) < 2:
+                is_terminal = False
+                if isinstance(pv, list) and len(pv) == 1 and board is not None and best_uci and legal_set is not None and best_uci in legal_set:
+                    b_term = board.copy()
+                    b_term.push_uci(best_uci)
+                    is_terminal = b_term.is_game_over()
+                if not is_terminal:
+                    errors.append(
+                        f"Player node {key}: best move {best_uci} has short PV {pv!r} (unverified oracle output)"
+                    )
+
+            cp = best.get("cp")
+            if isinstance(cp, (int, float)) and cp <= -200:
+                errors.append(
+                    f"Player node {key}: best move {best_uci} has losing eval cp={cp} <= -200"
+                )
+
             for alt in node.get("alts", []) or []:
                 alt_uci = alt.get("uci", "")
                 if legal_set is not None and alt_uci not in legal_set:
@@ -179,6 +204,27 @@ def validate_repertoire(
                         )
         else:
             errors.append(f"Node {key}: invalid kind {kind!r}")
+
+    # Minimax blunder plunge check across player -> opponent -> player edges.
+    for key, node in nodes.items():
+        if node.get("kind") != "player":
+            continue
+        parent_cp = (node.get("best") or {}).get("cp")
+        nxt = node.get("next")
+        if not isinstance(parent_cp, (int, float)) or parent_cp < -50 or nxt not in nodes:
+            continue
+        opp_node = nodes[nxt]
+        if opp_node.get("kind") != "opponent":
+            continue
+        for opp_mv, child_k in (opp_node.get("children") or {}).items():
+            if child_k not in nodes or nodes[child_k].get("kind") != "player":
+                continue
+            child_cp = (nodes[child_k].get("best") or {}).get("cp")
+            if isinstance(child_cp, (int, float)) and child_cp <= -150:
+                errors.append(
+                    f"Blunder plunge: player {key} (cp={parent_cp}) -> "
+                    f"{(node.get('best') or {}).get('uci')} {opp_mv} -> {child_k} (cp={child_cp})"
+                )
 
     return errors
 

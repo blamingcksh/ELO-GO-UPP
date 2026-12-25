@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.openings.compiler import select_best_player_move
+from scripts.openings.compiler import OpeningCompiler, select_best_player_move
 from scripts.openings.config import (
     BAND_PROFILES,
     REPERTOIRE_SPECS,
@@ -26,6 +26,8 @@ from scripts.openings.engines import (
     move_accuracy,
     normalize_castling_uci,
     normalize_fen,
+    parse_lc0_verbose_move_line,
+    sf_line_win_pct,
 )
 from scripts.openings.freq_builder import PositionFreqTable, blend_tables, fnv1a_64
 from scripts.openings.validator import validate_repertoire
@@ -46,7 +48,7 @@ def _make_valid_rep() -> dict:
                 "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
                 "ply": 0,
                 "reach": {"b4": 1.0},
-                "best": {"uci": "e2e4", "cp": 25, "winStm": 52.3, "deltaWin": 0.0, "pv": ["e2e4"]},
+                "best": {"uci": "e2e4", "cp": 25, "winStm": 52.3, "deltaWin": 0.0, "sfDeltaWin": 0.0, "pv": ["e2e4", "e7e5"]},
                 "alts": [{"uci": "d2d4", "deltaWin": 0.3, "cp": 22}],
                 "next": "after_e4 b KQkq",
             },
@@ -179,6 +181,115 @@ class TestOpeningCompilerCore(unittest.TestCase):
             n = blended.save_binary(bp, min_games=10)
             self.assertEqual(n, 1)
             self.assertEqual(bp.read_bytes()[:4], b"EGUF")
+
+    def test_parse_lc0_verbose_move_line(self) -> None:
+        line_pos = "info string e2e4  (332 ) N:    4211 (+12) (P: 21.45%) (WL:  0.04231) (D: 0.812) (M: 42.1) (Q:  0.04231) (U: 0.004)"
+        self.assertEqual(parse_lc0_verbose_move_line(line_pos), ("e2e4", 4211, 0.2145, 0.04231))
+
+        line_neg = "info string h7h5  (12  ) N:      18 (+0 ) (P:  0.32%) (WL: -0.28410) (D: 0.510) (M: 31.2) (Q: -0.28410)"
+        self.assertEqual(parse_lc0_verbose_move_line(line_neg), ("h7h5", 18, 0.0032, -0.28410))
+
+        # Unvisited moves have WL: -.----- and a placeholder FPU Q: — MUST return q_val=None!
+        line_unvisited = "info string a2a4  (1   ) N:       0 (+0 ) (P:  1.10%) (WL: -.-----) (D: -.---) (M: -.--) (Q: -0.15200)"
+        self.assertEqual(parse_lc0_verbose_move_line(line_unvisited), ("a2a4", 0, 0.011, None))
+
+        # Non-move info string lines must be ignored cleanly.
+        self.assertIsNone(parse_lc0_verbose_move_line("info string Creating backend [cuda-fp16]..."))
+        self.assertEqual(sf_line_win_pct({"cp": 0, "mate": None}), 50.0)
+        self.assertEqual(sf_line_win_pct({"cp": 9990, "mate": 2}), 99.9)
+
+    def test_merge_oracle_candidates_rejects_unverified_blunder_and_scale_offset(self) -> None:
+        import scripts.openings.engines as eng_mod
+
+        b4 = BAND_PROFILES["b4"]
+        if eng_mod.chess is None:
+            # Fallback check on select_best_player_move sf_delta floor without python-chess
+            cands = [
+                {"uci": "d7d5", "win_stm": 50.2, "sf_delta": 0.0, "cp": 2},
+                {"uci": "f6h5", "win_stm": 50.1, "sf_delta": 18.0, "cp": -350},
+            ]
+            chosen, alts, _ = select_best_player_move(cands, b4)
+            self.assertEqual(chosen["uci"], "d7d5")
+            self.assertEqual(alts, [])
+            return
+
+        # Real Fried Liver position after 1.e4 e5 2.Nf3 Nc6 3.Bc4 Nf6 4.Ng5 — Black to move.
+        fen = "r1bqkb1r/pppp1ppp/2n2n2/4p1N1/2B1P3/8/PPPP1PPP/RNBQK2R b KQkq - 5 4"
+
+        class FakeSF:
+            num_workers = 1
+
+            def analyze_multipv(self, f, depth=22, multipv=5):
+                return [
+                    {"uci": "d7d5", "pv": ["d7d5", "e4d5", "c6a5"], "cp": 10, "mate": None, "win_stm": cp_to_win_pct(10)},
+                    {"uci": "f8c5", "pv": ["f8c5", "g5f7", "c5f2"], "cp": -30, "mate": None, "win_stm": cp_to_win_pct(-30)},
+                ]
+
+            def verify_move(self, child_fen, depth=18):
+                # Pushing 4...Nh5?? hands White a crushing advantage (+350 cp => Black -350 cp)
+                return {"uci": "g5f7", "pv": ["g5f7", "d8h4", "e1g1"], "cp": 350, "mate": None, "win_stm": cp_to_win_pct(350)}
+
+        class FakeLc0:
+            def analyze(self, f, nodes=10000):
+                # Simulate a +7% global WDL offset AND a hallucinated Nh5 bestmove + unvisited blunder.
+                return {
+                    "bestmove": "f6h5",
+                    "pv": ["f6h5"],
+                    "win_stm": 57.0,
+                    "policy": {"d7d5": 0.4, "f6h5": 0.2, "a7a6": 0.01},
+                    "top_moves": [
+                        {"uci": "f6h5", "visits": 400, "policy": 0.2, "win_stm": 57.5},
+                        {"uci": "d7d5", "visits": 380, "policy": 0.4, "win_stm": 57.3},
+                    ],
+                }
+
+        comp = OpeningCompiler(b4, {}, FakeSF(), FakeLc0())
+        candidates, _ = comp._merge_oracle_candidates(fen, locked_uci="d7d5")
+        ucis = {c["uci"] for c in candidates}
+        self.assertNotIn("a7a6", ucis)  # unvisited move never enters candidates
+        nh5 = next(c for c in candidates if c["uci"] == "f6h5")
+        self.assertEqual(nh5["cp"], -350)
+        self.assertGreater(nh5["sf_delta"], 20.0)
+
+        chosen, alts, _ = select_best_player_move(candidates, b4, locked_uci="d7d5")
+        self.assertEqual(chosen["uci"], "d7d5")
+        self.assertFalse(any(a["uci"] == "f6h5" for a in alts))
+
+    def test_validator_catches_short_pv_sf_delta_losing_cp_and_blunder_plunge(self) -> None:
+        # 1. Short PV (< 2 plies) on non-terminal node
+        short_pv = _make_valid_rep()
+        short_pv["nodes"]["start w KQkq"]["best"]["pv"] = ["e2e4"]
+        errs_pv = validate_repertoire(short_pv, strict_delta=0.5)
+        self.assertTrue(any("short PV" in e for e in errs_pv))
+
+        # 2. sfDeltaWin > strict_delta
+        bad_sf = _make_valid_rep()
+        bad_sf["nodes"]["start w KQkq"]["best"]["sfDeltaWin"] = 0.8
+        errs_sf = validate_repertoire(bad_sf, strict_delta=0.5)
+        self.assertTrue(any("sfDeltaWin" in e for e in errs_sf))
+
+        # 3. Losing eval (cp <= -200)
+        bad_cp = _make_valid_rep()
+        bad_cp["nodes"]["start w KQkq"]["best"]["cp"] = -250
+        errs_cp = validate_repertoire(bad_cp, strict_delta=0.5)
+        self.assertTrue(any("losing eval" in e for e in errs_cp))
+
+        # 4. Minimax blunder plunge (parent cp >= -50 -> child cp <= -150)
+        plunge = _make_valid_rep()
+        plunge["nodes"]["start w KQkq"]["best"]["cp"] = 15
+        plunge["nodes"]["after_e4 b KQkq"]["children"] = {"e7e5": "after_e5 w KQkq"}
+        plunge["nodes"]["after_e4 b KQkq"]["cards"].pop("e7e5")
+        plunge["nodes"]["after_e5 w KQkq"] = {
+            "kind": "player",
+            "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+            "ply": 2,
+            "reach": {"b4": 0.5},
+            "best": {"uci": "g1f3", "cp": -180, "winStm": 34.0, "deltaWin": 0.0, "sfDeltaWin": 0.0, "pv": ["g1f3", "b8c6"]},
+            "alts": [],
+            "next": None,
+        }
+        errs_p = validate_repertoire(plunge, strict_delta=0.5)
+        self.assertTrue(any("Blunder plunge" in e for e in errs_p))
 
     def test_validator_catches_delta_cycle_and_size(self) -> None:
         # 1. Soundness violation (> 0.5%)

@@ -40,6 +40,14 @@ def mate_to_win_pct(mate: int) -> float:
     return 50.0
 
 
+def sf_line_win_pct(line: Dict[str, Any]) -> float:
+    """Computes Stockfish win% strictly on Lichess's `cp_to_win_pct` scale."""
+    mate = line.get("mate")
+    if mate is not None:
+        return round(mate_to_win_pct(int(mate)), 3)
+    return round(cp_to_win_pct(float(line.get("cp", 0))), 3)
+
+
 def normalize_fen(fen: str) -> str:
     """Strips halfmove/fullmove/ep counters so transpositions merge identically."""
     parts = fen.strip().split()
@@ -189,14 +197,6 @@ def _score_to_cp_mate_win(score: Any, turn: bool) -> Tuple[int, Optional[int], f
         return cp, mate, mate_to_win_pct(mate)
     cp = int(pov.score() or 0)
     win = cp_to_win_pct(cp)
-    try:
-        wdl = pov.wdl()
-        if wdl is not None:
-            total = wdl.wins + wdl.draws + wdl.losses
-            if total > 0:
-                win = ((wdl.wins + 0.5 * wdl.draws) / total) * 100.0
-    except Exception:
-        pass
     return cp, None, round(win, 3)
 
 
@@ -253,7 +253,9 @@ class StockfishOracle:
         key = f"{normalize_fen(fen)}|sf|d={depth}|pv={multipv}"
         cached = self.cache.get(key)
         if cached is not None:
-            return cached
+            normalized = [{**l, "win_stm": sf_line_win_pct(l)} for l in cached]
+            normalized.sort(key=lambda r: r["win_stm"], reverse=True)
+            return normalized
 
         self.start()
         board = chess.Board(fen)
@@ -333,9 +335,39 @@ class StockfishOracle:
 
 _INFO_WDL_RE = re.compile(r"wdl\s+(\d+)\s+(\d+)\s+(\d+)")
 _INFO_PV_RE = re.compile(r"\bpv\s+(.+)$")
-_VERB_MOVE_RE = re.compile(
-    r"info string\s+([a-h][1-8][a-h][1-8][qrbn]?)\s+.*?N:\s*(\d+).*?P:\s*([\d.]+)%.*?(?:Q:\s*([-\d.]+))?"
-)
+_VERB_HEADER_RE = re.compile(r"^info string\s+([a-h][1-8][a-h][1-8][qrbn]?)\b")
+_VERB_N_RE = re.compile(r"\bN:\s*(\d+)")
+_VERB_P_RE = re.compile(r"\bP:\s*([\d.]+)%")
+_VERB_WL_RE = re.compile(r"\bWL:\s*([+-]?\d+(?:\.\d+)?)")
+_VERB_Q_RE = re.compile(r"\bQ:\s*([+-]?\d+(?:\.\d+)?)")
+
+
+def parse_lc0_verbose_move_line(line: str) -> Optional[Tuple[str, int, float, Optional[float]]]:
+    """Parses one Lc0 v0.32.1 verbose move-stats `info string` line.
+
+    Returns `(uci, visits, policy_prob, q_val)` where `q_val` is strictly `None`
+    for unvisited (`N: 0`) moves so FPU placeholders never leak into search scoring.
+    """
+    hm = _VERB_HEADER_RE.match(line)
+    if hm is None:
+        return None
+    nm = _VERB_N_RE.search(line)
+    pm = _VERB_P_RE.search(line)
+    if nm is None or pm is None:
+        return None
+    uci = hm.group(1)
+    visits = int(nm.group(1))
+    policy_prob = round(float(pm.group(1)) / 100.0, 5)
+    q_val: Optional[float] = None
+    if visits >= 1:
+        wlm = _VERB_WL_RE.search(line)
+        if wlm is not None:
+            q_val = max(-1.0, min(1.0, float(wlm.group(1))))
+        else:
+            qm = _VERB_Q_RE.search(line)
+            if qm is not None:
+                q_val = max(-1.0, min(1.0, float(qm.group(1))))
+    return uci, visits, policy_prob, q_val
 
 
 class Lc0Oracle:
@@ -433,7 +465,7 @@ class Lc0Oracle:
 
     def analyze(self, fen: str, nodes: int = 8000) -> Dict[str, Any]:
         """Runs Lc0 BT4 search returning WDL win%, policy priors, and top moves."""
-        key = f"{normalize_fen(fen)}|lc0|n={nodes}"
+        key = f"{normalize_fen(fen)}|lc0v2|n={nodes}"
         cached = self.cache.get(key)
         if cached is not None:
             return _normalize_lc0_result(fen, cached)
@@ -458,13 +490,13 @@ class Lc0Oracle:
                     break
                 s = line.strip()
                 if s.startswith("info string"):
-                    m = _VERB_MOVE_RE.match(s)
-                    if m:
-                        uci = m.group(1)
-                        visits_by_move[uci] = int(m.group(2))
-                        policy[uci] = round(float(m.group(3)) / 100.0, 5)
-                        if m.group(4) is not None:
-                            q_by_move[uci] = float(m.group(4))
+                    parsed = parse_lc0_verbose_move_line(s)
+                    if parsed is not None:
+                        uci, visits, policy_prob, q_val = parsed
+                        visits_by_move[uci] = visits
+                        policy[uci] = policy_prob
+                        if q_val is not None and visits >= 1:
+                            q_by_move[uci] = q_val
                 elif s.startswith("info "):
                     wm = _INFO_WDL_RE.search(s)
                     if wm:
@@ -481,10 +513,15 @@ class Lc0Oracle:
                         bestmove = parts[1]
                     break
 
-        # Sort candidate moves by Q when visited, else policy prior.
-        moves = sorted(
-            policy.keys() | visits_by_move.keys(),
-            key=lambda u: (visits_by_move.get(u, 0), q_by_move.get(u, -2.0), policy.get(u, 0.0)),
+        # Strictly retain only visited moves with real parsed WL/Q values.
+        # NEVER fall back to root win_stm for unvisited moves.
+        min_visits = 1 if int(nodes) <= 10 else max(10, min(50, int(nodes) // 200))
+        visited_moves = [
+            u for u in (policy.keys() | visits_by_move.keys())
+            if visits_by_move.get(u, 0) >= min_visits and u in q_by_move
+        ]
+        visited_moves.sort(
+            key=lambda u: (q_by_move[u], visits_by_move.get(u, 0), policy.get(u, 0.0)),
             reverse=True,
         )
         top_moves = [
@@ -492,14 +529,9 @@ class Lc0Oracle:
                 "uci": u,
                 "visits": visits_by_move.get(u, 0),
                 "policy": policy.get(u, 0.0),
-                "win_stm": round(
-                    max(0.0, min(100.0, (q_by_move[u] * 0.5 + 0.5) * 100.0))
-                    if u in q_by_move
-                    else win_stm,
-                    3,
-                ),
+                "win_stm": round(max(0.0, min(100.0, (q_by_move[u] * 0.5 + 0.5) * 100.0)), 3),
             }
-            for u in moves[:8]
+            for u in visited_moves[:8]
         ]
 
         out = _normalize_lc0_result(
